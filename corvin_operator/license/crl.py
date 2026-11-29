@@ -80,10 +80,14 @@ def load_crl_state(crl_path: Path) -> CRLState:
     return CRLState(pages={}, last_fetched_at=None)
 
 
-def merge_crl_delta(state: CRLState, delta: Dict) -> CRLState:
+def merge_crl_delta(state: CRLState, delta: Dict, *, signature_verified: bool = False) -> CRLState:
     """Merge a signed delta feed into the CRL state.
 
-    Enforces monotonic issued_at per page, verifies root signature.
+    Enforces monotonic issued_at per page. This function does NOT verify the
+    feed signature itself (the ADR-0702 §2.4 signed feed and its verifier are
+    not built yet): the caller must verify it and pass
+    ``signature_verified=True``. Anything else is refused and the state is
+    returned unchanged — an unverified delta must never enter the CRL.
 
     Args:
         state: Current CRLState
@@ -95,6 +99,9 @@ def merge_crl_delta(state: CRLState, delta: Dict) -> CRLState:
     Audit:
         Emits license.crl_updated
     """
+    if signature_verified is not True:
+        _log.error("CRL delta refused: signature not verified by the caller")
+        return state
     try:
         pages = dict(state.pages)  # Copy current pages
 
@@ -168,35 +175,18 @@ def crl_age_seconds(state: CRLState) -> int | None:
 # ── Audit Helpers ──────────────────────────────────────────────────
 
 def _audit_crl_stale(age_seconds: int) -> None:
-    """Emit license.crl_stale audit event (fail-closed)."""
+    """Emit license.crl_stale through the licence package's audit helper."""
     try:
-        from forge.audit import tenant_audit_chain
-
-        chain = tenant_audit_chain("_default")
-        if chain:
-            event = {
-                "event_type": "license.crl_stale",
-                "age_seconds": age_seconds,
-                "threshold_seconds": 604800,  # 7 days
-                "timestamp": int(time.time()),
-            }
-            chain.write_event(event)
-    except Exception as e:
+        from .validator import _audit
+        _audit("license.crl_stale", age_seconds=int(age_seconds), threshold_seconds=604800)
+    except Exception as e:  # noqa: BLE001
         _log.warning("Failed to audit crl_stale: %s", e)
 
 
 def _audit_crl_updated(num_pages: int) -> None:
-    """Emit license.crl_updated audit event (fail-closed)."""
+    """Emit license.crl_updated through the licence package's audit helper."""
     try:
-        from forge.audit import tenant_audit_chain
-
-        chain = tenant_audit_chain("_default")
-        if chain:
-            event = {
-                "event_type": "license.crl_updated",
-                "num_pages": num_pages,
-                "timestamp": int(time.time()),
-            }
-            chain.write_event(event)
-    except Exception as e:
+        from .validator import _audit
+        _audit("license.crl_updated", num_pages=int(num_pages))
+    except Exception as e:  # noqa: BLE001
         _log.warning("Failed to audit crl_updated: %s", e)

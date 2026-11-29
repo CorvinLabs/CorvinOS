@@ -56,7 +56,7 @@ class ContextEngineeringConfigSchema(BaseModel):
 
     # Top-level
     enabled: bool = True
-    license_tier: str = Field("free", pattern="^(free|paid)$")
+    license_tier: str = Field("free", pattern="^(free|member|paid)$")
 
     # Stages configuration
     stages: Dict[str, Dict[str, Any]] = Field(

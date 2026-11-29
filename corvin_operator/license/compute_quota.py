@@ -107,18 +107,30 @@ def _load(path: Path) -> dict[str, int]:
             )
         raw: Any = json.loads(path.read_text(encoding="utf-8"))
         if not isinstance(raw, dict):
-            return {}
+            return _exhausted_today()
         # Q1/Q2 (ADR-0144): exclude non-finite floats (inf/nan) — int(inf) → OverflowError,
         # int(nan) → ValueError, both would be caught by the outer except and return {},
         # which silently resets the quota. Explicit finite-check prevents the bypass.
-        return {
-            k: int(v) for k, v in raw.items()
-            if (isinstance(v, int) and not isinstance(v, bool))  # explicit parens: and > or
-            or (isinstance(v, float) and v == v and abs(v) != float("inf"))
-        }
+        _ok = lambda v: ((isinstance(v, int) and not isinstance(v, bool))  # noqa: E731
+                         or (isinstance(v, float) and v == v and abs(v) != float("inf")))
+        today = _today_utc()
+        if today in raw and not _ok(raw[today]):
+            # TODAY's entry present but not a finite number: exhausted
+            # (fail-closed) — dropping it read as 0 used (review 2026-11-27 R2-A12).
+            return _exhausted_today()
+        return {k: int(v) for k, v in raw.items() if _ok(v)}
     except Exception as exc:
-        _log.warning("compute_quota: load failed (%s) — starting fresh", exc)
-        return {}
+        # A PRESENT but unreadable/corrupt counter counts as exhausted for today
+        # (fail-closed). "Starting fresh" let anyone who could corrupt the file
+        # reset the daily pool (review 2026-11-27 B13). Writes are atomic
+        # renames, so a concurrent writer never produces a torn read here.
+        _log.warning("compute_quota: load failed (%s) — treating today as exhausted", exc)
+        return _exhausted_today()
+
+
+def _exhausted_today() -> dict[str, int]:
+    """Counter contents that read as 'daily limit reached' for any finite limit."""
+    return {_today_utc(): 2 ** 31}
 
 
 def _save(path: Path, data: dict[str, int]) -> None:

@@ -9,7 +9,7 @@ description = "CorvinOS — universal, self-contained, cross-platform AI assista
 readme = "README.md"
 license = { text = "Apache-2.0" }
 authors = [
-    { name = "Shumway", email = "silvio.jurk@googlemail.com" }
+    { name = "Shumway", email = "contact@corvin-labs.com" }
 ]
 keywords = [
     "ai",

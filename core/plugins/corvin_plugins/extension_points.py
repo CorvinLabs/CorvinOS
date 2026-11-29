@@ -283,6 +283,11 @@ _NEVER_EXTENSIBLE: Dict[str, str] = {
     "audit.write_event": "the core audit writer (GDPR Art. 30/32, L16)",
     "a2a.signature_verification": "Ed25519 signature verification (A2A, L38)",
     "a2a.attestation_verify": "A2A instance attestation (L38)",
+    # A2A stays in the core: its member-only licence gate and its transport
+    # are never a plugin surface (operator rule 2026-11-27; ADR-0702).
+    "a2a.license_gate": "the A2A member-only licence gate (ADR-0702 §3)",
+    "a2a.transport": "the core A2A sender/receiver/relay (L38)",
+    "license.capability": "the licence capability resolver (free | member, ADR-0700)",
     "tde.token_accounting": "TDE token accounting",
     "consent.gate": "the per-user consent gate (GDPR Art. 6/7, L16)",
     "house_rules.gate": "the house-rules gate (EU AI Act Art. 5/50, L44)",

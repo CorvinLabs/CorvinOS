@@ -75,6 +75,12 @@ class TrustLevel(IntEnum):
 
     The ordering is significant: higher value = stricter requirement.
     UNVERIFIED < COMMUNITY < VERIFIED < ENTERPRISE.
+
+    These are CA-attested INSTANCE TRUST levels (ADR-0078 IAC), not licence
+    tiers: they decide which peers an operator accepts, never a licence
+    capability. The licence has exactly two
+    tiers, free and member (ADR-0700 §1), and A2A membership is decided only by
+    the ``a2a.network`` capability (``a2a_license_gate``).
     """
     UNVERIFIED = 0
     COMMUNITY  = 1

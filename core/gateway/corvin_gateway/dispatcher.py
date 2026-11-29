@@ -890,8 +890,7 @@ class RunDispatcher:
         # run (REST POST /v1/tenants/{tid}/runs AND gRPC SubmitRun both funnel
         # through _run_one) but charged no compute_units_per_day — a second EXECUTE
         # path bypassing the meter the console routes + ACS chokepoint enforce.
-        # Charge fail-CLOSED here, before the spawn. License-module-absent is
-        # fail-open (boot self_test B1 covers genuine absence).
+        # Charge fail-CLOSED here, before the spawn — license-module-absent too.
         try:
             _gw_op = Path(__file__).resolve().parents[3] / "corvin_operator"
             for _gw_p in (str(_gw_op / "forge"), str(_gw_op)):
@@ -901,8 +900,15 @@ class RunDispatcher:
             from license.limits import LicenseLimitError as _GwCQErr  # type: ignore
             from forge import paths as _gw_paths  # type: ignore
         except ImportError:
-            _gw_cq = None  # type: ignore[assignment]
-            _GwCQErr = None  # type: ignore[assignment]
+            # Fail CLOSED (ADR-0700 §4 / ADR-0703 §2.2: an enforcement failure
+            # resolves to the free allowance — it never skips the meter). A
+            # missing/shadowed licence module used to run the spawn unmetered
+            # (review 2026-11-27 B9).
+            self._set_terminal(
+                tenant_id, run_id, "failed",
+                error="compute_units_per_day: licence module unavailable (fail-closed)",
+            )
+            return
         if _gw_cq is not None:
             try:
                 # File-locked counter write — short, but off-loop for the same

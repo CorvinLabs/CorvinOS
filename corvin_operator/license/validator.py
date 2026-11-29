@@ -40,6 +40,7 @@ import hmac
 import json
 import logging
 import os
+import re
 import sys
 import threading
 import time
@@ -211,6 +212,13 @@ SESSION_SERVER_KEY_RING: "types.MappingProxyType[str, str]" = types.MappingProxy
 # Convenience alias — the primary key used by the current server.
 SESSION_SERVER_PUBLIC_KEY_B64: str = SESSION_SERVER_KEY_RING["sess-v1"]
 
+# Legacy licence-token kids that are DEFINED as aliases of a session key
+# (ADR-0704 §2 key table: "lic-v1, ibc-v1 — legacy aliases of the sess-v1
+# public key"). This is the only way a lic-* kid reaches a sess-* key.
+_LIC_KID_ALIASES: "types.MappingProxyType[str, str]" = types.MappingProxyType({
+    "lic-v1": "sess-v1",
+})
+
 _GRACE_PERIOD_SECONDS = 6 * 3600   # ADR-0098: reduced from 7d to 6h to match session TTL
 
 # ── Module-level active licence (set once at boot) ───────────────────────────
@@ -273,6 +281,21 @@ _PLACEHOLDER_KEY_WARNED: bool = False
 # permanently deny a legitimate licence holder.
 _FEATURES_BASE_URL_DEFAULT: str = "https://corvin-features-production.up.railway.app"
 _REVOCATION_CACHE_TTL_SECONDS: float = 3600.0  # 1 hour
+_REVOCATION_CLOCK_SKEW_S: float = 300.0
+_REVOCATION_PAGE_LIMIT: int = 1000     # Corvin-Features default page size
+_REVOCATION_MAX_PAGES: int = 200       # bound: 200k revocations  # cache ts may lead the clock by at most this
+# Timestamp of the revocation list the current decision rests on (fresh fetch
+# or cache), None when no list was obtained. Read by revocation_status_fresh().
+_REVOCATION_LIST_TS: "float | None" = None
+# Revocation fingerprints of the licence behind _ACTIVE_LICENSE (the active
+# token + the licence JWT on disk), set on activation; see _licence_fps().
+_ACTIVE_TOKEN_FP: "frozenset[str] | None" = None
+# Monotonic time of the last FAILED revocation fetch (backoff for class N).
+_REVOCATION_FETCH_FAILED_AT: float = float("-inf")  # no failure yet
+_REVOCATION_FETCH_BACKOFF_S: float = 300.0
+# Wall-clock end of the active licence's validity (exp, subscription end, or the
+# grace end); None for a licence set without an exp (test seams only).
+_ACTIVE_VALID_UNTIL: "float | None" = None
 
 # ── Env-var snapshots — write-once at load_license_from_env() time ────────────
 # ADR-0138 M1 C1/C2/C4: freeze path derivation so post-boot env mutations
@@ -432,14 +455,22 @@ def _make_compute_canary() -> "Any":
 _compute_canary = _make_compute_canary()
 
 
-def _set_active_license(raw: "dict[str, Any] | None") -> None:
+def _set_active_license(raw: "dict[str, Any] | None", token: "str | None" = None) -> None:
     """Atomically set _ACTIVE_LICENSE and its tamper-canary.
 
     ALWAYS call this instead of assigning _ACTIVE_LICENSE directly — the canary
     must stay in sync with the value or get_limit() detects tampering, falls back
     to FREE_TIER, and emits a CRITICAL audit event.
+
+    ``token`` (the signed token the claims came from) records the revocation
+    fingerprint of the active licence; the claims' ``exp`` (plus the session
+    permit grace window when already past) and ``subscription_active_until``
+    record when it stops being valid, so a long-running process drops to Free
+    at that moment instead of at its next restart.
     """
-    global _ACTIVE_LICENSE, _ACTIVE_LICENSE_CANARY
+    global _ACTIVE_LICENSE, _ACTIVE_LICENSE_CANARY, _ACTIVE_TOKEN_FP, _ACTIVE_VALID_UNTIL
+    _ACTIVE_TOKEN_FP = _licence_fps(token) if (raw is not None and token) else None
+    _ACTIVE_VALID_UNTIL = _valid_until(raw) if raw is not None else None
     if raw is not None:
         try:
             _ACTIVE_LICENSE = _freeze_license(raw)
@@ -454,7 +485,24 @@ def _set_active_license(raw: "dict[str, Any] | None") -> None:
             _ACTIVE_LICENSE = None
     else:
         _ACTIVE_LICENSE = None
+    if _ACTIVE_LICENSE is None:
+        _ACTIVE_TOKEN_FP = None
+        _ACTIVE_VALID_UNTIL = None
     _ACTIVE_LICENSE_CANARY = _compute_canary(_ACTIVE_LICENSE)
+
+
+def _valid_until(claims: "dict[str, Any]") -> "float | None":
+    """Wall-clock end of validity for a set of claims (None = no exp claim)."""
+    exp = claims.get("exp")
+    if isinstance(exp, bool) or not isinstance(exp, (int, float)):
+        return None
+    end = float(exp)
+    if end < time.time() and claims.get("type") == "session_permit":
+        end += _GRACE_PERIOD_SECONDS  # activated inside the permit grace window
+    sal = claims.get("subscription_active_until")
+    if isinstance(sal, (int, float)) and not isinstance(sal, bool):
+        end = min(end, float(sal))
+    return end
 
 
 # ── Audit helper ─────────────────────────────────────────────────────────────
@@ -561,6 +609,11 @@ def _verify_ed25519(token: str) -> dict[str, Any] | None:
         kid = header.get("kid")  # no default — absent kid routes to operator key (CVE-CORVIN-003)
     except Exception:  # noqa: BLE001
         return None
+    # A non-string or empty kid is refused here, before any routing (R3-A6): it
+    # used to raise AttributeError at kid.startswith, after the reload had already
+    # updated its token hash.
+    if kid is not None and (not isinstance(kid, str) or not kid):
+        return None
 
     # Key routing (ADR-0098 P3 + ADR-0102, CVE-CORVIN-003):
     #   kid absent       → CORVIN_PUBLIC_KEY_B64 (operator-issued tokens from signer.py)
@@ -589,9 +642,25 @@ def _verify_ed25519(token: str) -> dict[str, Any] | None:
             _audit("license.invalid_token", reason="placeholder_session_key")
             return None
     elif kid.startswith("lic-"):
-        pub_key_b64 = SESSION_SERVER_KEY_RING.get(kid) or SESSION_SERVER_KEY_RING.get("sess-v1")
+        # ADR-0704 §2: a lic-* kid never resolves to sess-* by default. Only the
+        # explicitly listed legacy alias (lic-v1 = the sess-v1 public key) does;
+        # any other lic-* kid must be present in the ring itself. The former
+        # catch-all fallback let ANY "lic-<anything>" verify against sess-v1.
+        # Version-exact: lic-vN is the licence-token name of the sess-vN key
+        # (Corvin-Features derives it from CURRENT_SESSION_KID), so a rotation
+        # that adds sess-v2 to the ring also accepts lic-v2 — but lic-v2 never
+        # falls back to sess-v1 (review 2026-11-27 R2-A7).
+        _alias = _LIC_KID_ALIASES.get(kid)
+        if _alias is None:
+            _m = re.fullmatch(r"lic-v(\d+)", kid)
+            if _m:
+                _alias = f"sess-v{_m.group(1)}"
+        pub_key_b64 = SESSION_SERVER_KEY_RING.get(kid) or (
+            SESSION_SERVER_KEY_RING.get(_alias) if _alias else None
+        )
         if pub_key_b64 is None:
-            log.warning("license: lic-* token but session key ring is empty — key ring may need update")
+            log.warning("license: unknown licence key kid=%r — key ring may need update", kid)
+            _audit("license.invalid_token", reason="unknown_kid")
             return None
         # LIC-4: refuse a placeholder/test session key — mirrors the operator guard.
         if _is_placeholder_session_key(pub_key_b64):
@@ -603,7 +672,7 @@ def _verify_ed25519(token: str) -> dict[str, Any] | None:
             return None
         # ADR-0138 review: if lic-* fell back to sess-v1, track both so the
         # revocation check below also tests the resolved key identity.
-        _extra_revocation_kid = None if kid in SESSION_SERVER_KEY_RING else "sess-v1"
+        _extra_revocation_kid = None if kid in SESSION_SERVER_KEY_RING else _alias
     else:
         pub_key_b64 = _get_operator_pubkey_b64()
 
@@ -615,21 +684,21 @@ def _verify_ed25519(token: str) -> dict[str, Any] | None:
     # permanently bypasses revocation of the underlying sess-v1 key.
     if kid is not None:
         try:
-            from .manifest import load_cached_manifest as _lcm
-            _mfst = _lcm(_CORVIN_HOME_SNAPSHOT)
-            if _mfst is not None:
-                _rk = _mfst.get("revoked_kids", [])
-                if isinstance(_rk, list):
-                    _kids_to_check = {kid}
-                    if _extra_revocation_kid is not None:
-                        _kids_to_check.add(_extra_revocation_kid)
-                    if _kids_to_check & set(_rk):
-                        log.warning(
-                            "license: kid=%r (resolved: %s) in manifest revoked_kids — rejecting token",
-                            kid, sorted(_kids_to_check),
-                        )
-                        _audit("license.invalid_token")
-                        return None
+            # The union of every kid any verified manifest ever revoked
+            # (manifest.revoked_kids) — a rollback or a stale cache cannot
+            # un-revoke a kid (review 2026-11-27 A4).
+            from .manifest import revoked_kids as _rkids
+            _rk = _rkids(_CORVIN_HOME_SNAPSHOT)
+            _kids_to_check = {kid}
+            if _extra_revocation_kid is not None:
+                _kids_to_check.add(_extra_revocation_kid)
+            if _kids_to_check & _rk:
+                log.warning(
+                    "license: kid=%r (resolved: %s) in manifest revoked_kids — rejecting token",
+                    kid, sorted(_kids_to_check),
+                )
+                _audit("license.invalid_token")
+                return None
         except Exception as _e_rev:  # noqa: BLE001
             # P2-B (security review 2026-06-18): emit a WARNING when the
             # revocation manifest is unreachable. A persistent failure may
@@ -673,16 +742,26 @@ def _verify_ed25519(token: str) -> dict[str, Any] | None:
 def _check_instance_id_bound(claims: dict[str, Any]) -> bool:
     """Return True when the token's instance_id_bound matches the local installation.
 
-    The Personal tier embeds ``limits.instance_id_bound`` in the SesT to
-    enforce one-installation-per-licence.  If the claim is absent the token
-    is not bound (Pro/Business/Enterprise are never instance-bound).
+    A licence may embed ``limits.instance_id_bound`` (legacy) or the ADR-0704
+    §4.5 ``instance_id`` claim to enforce one installation per seat. If neither
+    claim is present the token is not bound to an installation.
 
     Fail-closed: if the local instance_id cannot be read the binding check
     fails and the caller degrades to Free tier.
+
+    Two claim shapes bind a token to an installation and BOTH are enforced
+    when present: the legacy ``limits.instance_id_bound`` and the ADR-0704
+    §4.5 licence-JWT claim ``instance_id`` (top level, in clear). Reading only
+    the legacy name left a contract-conformant licence JWT unbound.
     """
-    bound_id: str | None = claims.get("limits", {}).get("instance_id_bound")
-    if bound_id is None:
+    _limits = claims.get("limits")
+    _legacy = _limits.get("instance_id_bound") if isinstance(_limits, dict) else None
+    _adr = claims.get("instance_id")
+    bound_ids = [b for b in (_legacy, _adr) if b is not None]
+    if not bound_ids:
         return True  # not bound — valid on any installation
+    if not all(isinstance(b, str) and b for b in bound_ids):
+        return False  # a present but malformed binding claim never passes
     try:
         corvin_home = _CORVIN_HOME_SNAPSHOT or _corvin_home_resolved()
         iid_file = corvin_home / "global" / "instance_id.json"
@@ -700,9 +779,27 @@ def _check_instance_id_bound(claims: dict[str, Any]) -> bool:
             return False
         data: dict[str, Any] = json.loads(iid_file.read_text(encoding="utf-8"))
         local_id: str = data.get("instance_id", "")
-        return hmac.compare_digest(local_id or "", bound_id or "")
+        if not isinstance(local_id, str) or not local_id:
+            return False
+        return all(hmac.compare_digest(local_id, b) for b in bound_ids)
     except Exception:  # noqa: BLE001
         return False  # cannot verify → reject
+
+
+def _device_fp_module() -> Any:
+    """Import the sibling ``device_fp`` module under whichever name this
+    package was loaded as (``license.*`` or ``corvin_operator.license.*``).
+
+    A bare ``from device_fp import ...`` only worked when the package directory
+    itself happened to be on ``sys.path``; in a package import it raised
+    ModuleNotFoundError and every device-bound session permit was rejected.
+    """
+    try:
+        from . import device_fp as _m  # type: ignore[no-redef]
+        return _m
+    except ImportError:
+        import device_fp as _m  # type: ignore[no-redef]
+        return _m
 
 
 def _local_device_fp() -> str:
@@ -711,8 +808,7 @@ def _local_device_fp() -> str:
     Delegates to device_fp.compute_device_fp() — single source of truth
     shared with sob.py and session_refresh.py (FND-LIC-07 fix).
     """
-    from device_fp import compute_device_fp as _cfp  # type: ignore
-    return _cfp()
+    return _device_fp_module().compute_device_fp()
 
 
 def _check_device_fp(claims: dict[str, Any]) -> bool:
@@ -721,7 +817,30 @@ def _check_device_fp(claims: dict[str, Any]) -> bool:
     If the permit contains no device_fp claim (pre-ADR-0098 subscriptions or
     free-tier tokens) the check is skipped and True is returned.
     Fail-closed: if the local fingerprint cannot be computed, returns False.
+
+    The ADR-0700 §1 / ADR-0704 §4.5 claim ``device_fp_hash`` (domain-separated
+    machine-identity hash) is enforced whenever a token carries it, on every
+    token type; the legacy ``device_fp`` claim is enforced as before. A token
+    carrying both must match both.
     """
+    if "device_fp_hash" in claims:
+        _want = claims.get("device_fp_hash")
+        try:
+            _have = _device_fp_module().compute_device_fp_hash()
+            _ok = (isinstance(_want, str) and bool(_want)
+                   and hmac.compare_digest(_want, _have))
+        except Exception as exc:  # noqa: BLE001 — cannot compute → reject
+            log.warning("license: device_fp_hash check failed (%s) — Free tier active.", exc)
+            _ok = False
+        if not _ok:
+            _audit(
+                "license.device_fp_mismatch",
+                jti=str(claims.get("jti", ""))[:8],
+                tier=claims.get("tier", ""),
+            )
+            return False
+        if not claims.get("device_fp"):
+            return True
     permit_device_fp: str | None = claims.get("device_fp")
     if not permit_device_fp:
         # member is single-device (ADR-0098), but ONLY the device-bound
@@ -787,7 +906,7 @@ def _check_device_fp(claims: dict[str, Any]) -> bool:
         return False
 
 
-def _fetch_revoked_fps() -> list[str] | None:
+def _fetch_revoked_fps_uncached(force: bool = False) -> list[str] | None:
     """Fetch the per-token fingerprint revocation list from Corvin-Features.
 
     Returns the list of revoked token fingerprints on success, or None when
@@ -804,51 +923,206 @@ def _fetch_revoked_fps() -> list[str] | None:
     import urllib.request as _urllib_req  # stdlib — no extra deps
     import urllib.error as _urllib_err
 
+    global _REVOCATION_LIST_TS
     corvin_home = _CORVIN_HOME_SNAPSHOT or _corvin_home_resolved()
     cache_dir = corvin_home / "global" / "license"
     cache_file = cache_dir / ".revoked_fps_cache.json"
 
-    # Try to serve from a fresh-enough cache first.
-    try:
-        if cache_file.exists():
-            cached = json.loads(cache_file.read_text(encoding="utf-8"))
-            age = time.time() - float(cached.get("ts", 0))
-            if age < _REVOCATION_CACHE_TTL_SECONDS:
-                return list(cached.get("fps", []))
-    except Exception:
-        pass
+    # Try to serve from a fresh-enough cache first (skipped when ``force``).
+    cached = _read_revocation_cache(cache_file)
+    if not force and cached is not None:
+        fps_c, ts_c = cached
+        if time.time() - ts_c < _REVOCATION_CACHE_TTL_SECONDS:
+            _REVOCATION_LIST_TS = ts_c
+            _set_fetch_outcome(True)
+            return fps_c
 
     # Fetch a fresh list from Corvin-Features. Enforcement path: the base URL is
     # test-mode-gated + import-snapshotted (see _features_base_url) so a post-boot
     # CORVIN_FEATURES_URL mutation cannot redirect revocation to a mock/dead host.
     base_url = _features_base_url()
-    url = f"{base_url}/v1/licenses/revoked"
     try:
-        with _urllib_req.urlopen(url, timeout=5) as resp:  # noqa: S310 (http allowed for internal endpoint)
-            data = json.loads(resp.read())
-        fps: list[str] = data.get("revoked", [])
+        # Keyset-paginated (Corvin-Features FEAT-B2: since + since_id, next_since
+        # + next_id). One un-paged request saw only the oldest page, so every
+        # newer revocation was invisible once the list outgrew it (review
+        # 2026-11-27 R2-A4). Bounded: a list longer than the page cap is
+        # treated as unusable (fail-closed for class N), never as complete.
+        from urllib.parse import urlencode as _urlencode
+        fps = []
+        since, since_id = 0, None
+        for _page in range(_REVOCATION_MAX_PAGES):
+            q = {"since": since, "limit": _REVOCATION_PAGE_LIMIT}
+            if since_id is not None:
+                q["since_id"] = since_id
+            url = f"{base_url}/v1/licenses/revoked?{_urlencode(q)}"
+            with _urllib_req.urlopen(url, timeout=5) as resp:  # noqa: S310 (http allowed for internal endpoint)
+                data = json.loads(resp.read())
+            page = data.get("revoked") if isinstance(data, dict) else None
+            # A malformed answer is NOT "nothing is revoked" — treat it as no answer.
+            if not isinstance(page, list) or not all(isinstance(x, str) for x in page):
+                raise ValueError("malformed revocation list")
+            fps.extend(page)
+            nxt = data.get("next_since")
+            if nxt is None:
+                break
+            since, since_id = nxt, data.get("next_id")
+        else:
+            raise ValueError("revocation list exceeds the page cap")
+        fps = sorted(set(fps))
+        now_ts = time.time()
         try:
             cache_dir.mkdir(parents=True, exist_ok=True)
-            cache_file.write_text(
-                json.dumps({"ts": time.time(), "fps": fps}),
-                encoding="utf-8",
-            )
+            # Atomic: a concurrent reader never sees a torn file (R3-A5).
+            _tmp = cache_file.with_name(f".revoked_fps_cache.{os.getpid()}.tmp")
+            _tmp.write_text(json.dumps({"ts": now_ts, "fps": fps}), encoding="utf-8")
+            os.replace(_tmp, cache_file)
         except Exception:
             pass
-        return fps
+        _REVOCATION_LIST_TS = now_ts
+        _set_fetch_outcome(True)
+        return list(fps)
     except Exception as exc:
+        _set_fetch_outcome(False)
         log.warning(
             "license: revocation list unavailable (%s) — using stale cache if available",
             type(exc).__name__,
         )
-        # Fall back to stale cache regardless of age.
-        try:
-            if cache_file.exists():
-                cached = json.loads(cache_file.read_text(encoding="utf-8"))
-                return list(cached.get("fps", []))
-        except Exception:
-            pass
+        # Fall back to the stale cache. Its real age is recorded, so a caller
+        # that needs a FRESH list (class N, see revocation_status_fresh) can
+        # refuse it; class L accepts it (ADR-0700 §3: an authority outage never
+        # affects features on the member's own machine).
+        if cached is not None:
+            _REVOCATION_LIST_TS = cached[1]
+            return cached[0]
+        _REVOCATION_LIST_TS = None
         return None  # no cache, no network → caller decides
+
+
+_REVOC_FETCH_LOCK = threading.RLock()
+_LAST_FETCH_OK: bool = True
+
+
+def _set_fetch_outcome(ok: bool) -> None:
+    global _LAST_FETCH_OK
+    _LAST_FETCH_OK = ok
+
+
+def _fetch_revoked_fps(force: bool = False) -> list[str] | None:
+    """The revocation list, fetched at most once per backoff window.
+
+    One lock covers the fetch AND the timestamp it sets, so a caller always
+    reads the timestamp of the list it was given (review 2026-11-27 R3-A10).
+    After a failed fetch no further network call is made for
+    _REVOCATION_FETCH_BACKOFF_S (R3-A4): a blackholed authority costs one
+    timeout per window, not one per licence read under _RELOAD_LOCK.
+    """
+    global _REVOCATION_FETCH_FAILED_AT
+    with _REVOC_FETCH_LOCK:
+        if time.monotonic() - _REVOCATION_FETCH_FAILED_AT < _REVOCATION_FETCH_BACKOFF_S:
+            corvin_home = _CORVIN_HOME_SNAPSHOT or _corvin_home_resolved()
+            cached = _read_revocation_cache(corvin_home / "global" / "license" / ".revoked_fps_cache.json")
+            if cached is not None:
+                global _REVOCATION_LIST_TS
+                _REVOCATION_LIST_TS = cached[1]
+                return list(cached[0])
+            return None
+        result = _fetch_revoked_fps_uncached(force=force)
+        if not _LAST_FETCH_OK:
+            _REVOCATION_FETCH_FAILED_AT = time.monotonic()
+        return result
+
+
+def _read_revocation_cache(cache_file: Path) -> "tuple[list[str], float] | None":
+    """(fps, ts) from the local revocation cache, or None when absent/unusable.
+
+    A timestamp in the future (beyond clock skew) or a non-list body is rejected:
+    either would otherwise make a hand-edited cache look fresh forever.
+    """
+    try:
+        if not cache_file.exists():
+            return None
+        cached = json.loads(cache_file.read_text(encoding="utf-8"))
+        ts = float(cached.get("ts", 0))
+        fps = cached.get("fps", [])
+        if not isinstance(fps, list) or not all(isinstance(x, str) for x in fps):
+            return None
+        if ts <= 0:
+            return None
+        if ts > time.time() + _REVOCATION_CLOCK_SKEW_S:
+            # Future-dated (clock rollback or a bad write): its revoked fps still
+            # count — a revocation never becomes invalid — but its age is unknown,
+            # so the caller must refetch (age 0 = stale). Review 2026-11-27 R3-A5.
+            return list(fps), 0.0
+        return list(fps), ts
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _token_fp(token: str) -> str:
+    """The per-token revocation fingerprint (SHA-256[:32]) Corvin-Features lists."""
+    import hashlib as _hl_fp
+    return _hl_fp.sha256(token.encode()).hexdigest()[:32]
+
+
+def _licence_fps(token: str) -> "frozenset[str]":
+    """Revocation fingerprints that stand for the licence behind ``token``.
+
+    Corvin-Features lists LICENCE-JWT fingerprints. When the active token is a
+    session permit, its own fingerprint is never listed, so the licence JWT on
+    disk (global/license.key) is checked too — a refunded member must not keep
+    member status for the permit's lifetime (review 2026-11-27 R2-A3).
+    """
+    fps = {_token_fp(token)}
+    try:
+        g = _read_global_licence_key()
+        if g:
+            fps.add(_token_fp(g))
+    except Exception:  # noqa: BLE001
+        pass
+    return frozenset(fps)
+
+
+def revocation_list_age_seconds() -> "float | None":
+    """Age of the revocation list the active decision rests on, or None if unknown."""
+    ts = _REVOCATION_LIST_TS
+    return None if ts is None else max(0.0, time.time() - ts)
+
+
+def revocation_status_fresh(max_age_s: float) -> bool:
+    """True when the ACTIVE licence is proven not revoked by a list ≤ ``max_age_s`` old.
+
+    Class N (network) capabilities require this (ADR-0700 §3, ADR-0702 §3.1:
+    no list, or a list older than 7 days, refuses the network). When the list
+    held is too old, one fresh fetch is attempted — OUTSIDE _RELOAD_LOCK, and
+    not more than once per backoff window after a failure, so an offline host
+    never stalls every licence read (review 2026-11-27 R2-A5/B5). If the list
+    shows the active licence revoked, it is deactivated on the spot (Free tier)
+    and audited. No active licence → True (nothing to revoke; the tier decides).
+    """
+    global _REVOCATION_FETCH_FAILED_AT
+    with _RELOAD_LOCK:
+        lic, fps_active = _ACTIVE_LICENSE, _ACTIVE_TOKEN_FP
+    if lic is None:
+        return True
+    if not fps_active:
+        return False
+    age = revocation_list_age_seconds()
+    stale = age is None or age > max_age_s
+    if stale and time.monotonic() - _REVOCATION_FETCH_FAILED_AT < _REVOCATION_FETCH_BACKOFF_S:
+        return False  # a fetch just failed — do not retry on every call
+    fps = _fetch_revoked_fps(force=stale)
+    age = revocation_list_age_seconds()
+    if fps is None or age is None or age > max_age_s:
+        _REVOCATION_FETCH_FAILED_AT = time.monotonic()
+        return False
+    if fps_active & set(fps):
+        with _RELOAD_LOCK:
+            if _ACTIVE_LICENSE is lic:
+                log.warning("license: active licence is revoked — Free tier active")
+                _audit("license.revoked")
+                _set_active_license(None)
+        return False
+    return True
 
 
 def _is_token_fp_revoked(token: str) -> bool:
@@ -858,8 +1132,8 @@ def _is_token_fp_revoked(token: str) -> bool:
     a warning is emitted in that case.  When the revocation list is fetched (or
     served from cache) and the fingerprint is present, the token is rejected.
     """
-    import hashlib as _hl_rev
-    fp = _hl_rev.sha256(token.encode()).hexdigest()[:32]
+    fps = _licence_fps(token)
+    fp = _token_fp(token)
     revoked = _fetch_revoked_fps()
     if revoked is None:
         log.warning(
@@ -867,14 +1141,30 @@ def _is_token_fp_revoked(token: str) -> bool:
             "accepting token. fp=%s", fp,
         )
         return False
-    is_revoked = fp in revoked
+    is_revoked = bool(fps & set(revoked))
     if is_revoked:
         log.warning("license: token fingerprint %s is individually revoked", fp)
     return is_revoked
 
 
+_LAST_REJECT_REASON: "str | None" = None
+
+
+def _set_reject_reason(reason: str) -> None:
+    global _LAST_REJECT_REASON
+    _LAST_REJECT_REASON = reason
+
+
+def _grace_allowed() -> bool:
+    """The permit grace window applies to an EXPIRED permit only. A clock
+    rollback rejection must never open it (review 2026-11-27 R3-A1): the
+    window is measured on the same rolled-back clock the guard distrusts."""
+    return _LAST_REJECT_REASON != "rollback"
+
+
 def _validate_claims(claims: dict[str, Any]) -> dict[str, Any] | None:
     """Apply semantic validation on top of the signature check."""
+    _set_reject_reason("")
     if not isinstance(claims, dict):
         return None
     if claims.get("iss") != "corvinlabs.io":
@@ -886,8 +1176,12 @@ def _validate_claims(claims: dict[str, Any]) -> dict[str, Any] | None:
     now = time.time()
 
     # ADR-0144 MED-1: Guard against clock rollback (expiry bypass via system clock reset)
-    if not check_clock_rollback(int(now)):
+    _exp_claim = claims.get("exp")
+    _exp_num = (float(_exp_claim) if isinstance(_exp_claim, (int, float))
+                and not isinstance(_exp_claim, bool) else None)
+    if not check_clock_rollback(int(now), token_exp=_exp_num):
         _audit("license.clock_rollback_detected", tier=claims.get("tier", ""))
+        _set_reject_reason("rollback")
         return None
 
     exp = claims.get("exp")
@@ -942,117 +1236,105 @@ def _check_session_grace_period(token_exp: int) -> bool:
 
 # ── Token discovery ───────────────────────────────────────────────────────────
 
+def _unverified_exp(token: str) -> "float | None":
+    """The ``exp`` claim of a token WITHOUT verifying it — for file SELECTION only.
+
+    Never an authorisation decision: whichever file is chosen is fully verified
+    afterwards (signature, revocation, claims, binding).
+    """
+    try:
+        raw = token[len("CORVIN-"):] if token.startswith("CORVIN-") else token
+        payload = json.loads(_b64_decode(raw.split(".")[1]))
+        exp = payload.get("exp")
+        if isinstance(exp, (int, float)) and not isinstance(exp, bool):
+            return float(exp)
+    except Exception:  # noqa: BLE001
+        pass
+    return None
+
+
+def _read_session_permit() -> "str | None":
+    """The session permit (``session.key``) if it is still worth verifying, else None.
+
+    A permit past its exp + grace window, unreadable, or with a permissive
+    mode is SKIPPED (not "no licence"): the licence JWT in
+    ``global/license.key`` is then the credential (ADR-0700 §3 — class L
+    resolves from the licence JWT irrespective of the session permit). The
+    stale permit used to shadow a perfectly valid licence and turned a member
+    whose refresh had failed for a few hours into Free (review 2026-11-27 R2-A2).
+    """
+    session_file = _config_dir() / "session.key"
+    if not session_file.exists():
+        return None
+    try:
+        st = session_file.stat()
+        # Windows: NTFS has no POSIX group/other bits — skip the mode check there.
+        if not sys.platform.startswith("win") and st.st_mode & 0o077:
+            log.warning(
+                "license: session.key is group/world readable — ignoring it (mode 0%03o)",
+                st.st_mode & 0o777,
+            )
+            return None
+        t = session_file.read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
+    if not t:
+        return None
+    exp = _unverified_exp(t)
+    if exp is None or exp + _GRACE_PERIOD_SECONDS < time.time():
+        return None
+    # A permit that does not even verify (bad signature, unknown kid, wrong
+    # issuer/type) must not shadow a valid licence JWT (review 2026-11-27
+    # R3-A2). Signature-only here; the full checks run on whichever file wins.
+    if _verify_ed25519(t) is None:
+        return None
+    return t
+
+
+def _read_global_licence_key() -> "str | None":
+    """The licence JWT in ``<corvin_home>/global/license.key`` (mode-checked), else None."""
+    try:
+        corvin_home = _CORVIN_HOME_SNAPSHOT if _CORVIN_HOME_SNAPSHOT is not None else _corvin_home_resolved()
+        global_key = corvin_home / "global" / "license.key"
+        if not global_key.exists():
+            return None
+        try:  # F-02 (ADR-0144): mode parity with session.key/instance_id.json —
+            # this must actually REJECT on a permissive mode, not just warn.
+            _gk_mode = global_key.stat().st_mode & 0o777  # single stat call
+            if not sys.platform.startswith("win") and _gk_mode & 0o077:
+                log.warning(
+                    "license: global/license.key is group/world readable — "
+                    "rejecting (mode 0%03o)",
+                    _gk_mode,
+                )
+                return None
+        except OSError:
+            pass
+        t = global_key.read_text(encoding="utf-8").strip()
+        return t or None
+    except OSError:
+        return None
+
+
 def _find_token() -> str | None:
-    """Return the first non-empty licence token string found, or None."""
-    # 1. Env var
+    """Return the first non-empty licence token string found, or None.
+
+    Order: CORVIN_LICENSE_KEY (boot only) → a still-usable session permit →
+    the licence JWT in global/license.key.
+    """
     env = os.environ.get("CORVIN_LICENSE_KEY", "").strip()
     if env:
         return env
-
-    # 2. Session key file written by refresh daemon (XDG-aware path — LIC-006)
-    # Windows note: the mode check below is skipped on Windows — NTFS has no
-    # POSIX group/other bits, so os.stat().st_mode reports a permissive-looking
-    # value there regardless of the file's real ACLs. Without this guard, a
-    # perfectly valid session.key would be rejected on every Windows install,
-    # short-circuiting this function with `return None` and never falling
-    # through to check global/license.key below.
-    session_file = _config_dir() / "session.key"
-    if session_file.exists():
-        try:
-            st = session_file.stat()
-            if not sys.platform.startswith("win") and st.st_mode & 0o077:
-                log.warning(
-                    "license: session.key is group/world readable — rejecting (mode 0%03o)",
-                    st.st_mode & 0o777,
-                )
-                return None
-            t = session_file.read_text(encoding="utf-8").strip()
-            if t:
-                return t
-        except OSError:
-            pass
-
-    # 3. corvin_home global
-    try:
-        corvin_home = _CORVIN_HOME_SNAPSHOT or _corvin_home_resolved()
-        global_key = corvin_home / "global" / "license.key"
-        if global_key.exists():
-            try:  # F-02 (ADR-0144): mode parity with session.key/instance_id.json —
-                # this must actually REJECT on a permissive mode, not just warn.
-                # A once-permissive license.key (bad umask, backup restore) that
-                # is merely warned-about but still trusted stays a live, readable
-                # credential for any co-resident local user indefinitely.
-                _gk_mode = global_key.stat().st_mode & 0o777  # single stat call
-                if not sys.platform.startswith("win") and _gk_mode & 0o077:
-                    log.warning(
-                        "license: global/license.key is group/world readable — "
-                        "rejecting (mode 0%03o)",
-                        _gk_mode,
-                    )
-                    return None
-            except OSError:
-                pass
-            t = global_key.read_text(encoding="utf-8").strip()
-            if t:
-                return t
-    except OSError:
-        pass
-
-    return None
+    return _read_session_permit() or _read_global_licence_key()
 
 
 def _find_token_disk_only() -> str | None:
     """Return the first non-empty token from DISK ONLY — never from env vars.
 
     Used exclusively by reload_from_disk() so that a post-boot mutation of
-    CORVIN_LICENSE_KEY cannot influence a UI-triggered reload.  The env-var
-    path is intentionally absent here; it only applies at boot via _find_token().
+    CORVIN_LICENSE_KEY cannot influence a UI-triggered reload.
     """
-    # 1. Session key file written by refresh daemon (XDG-aware path — LIC-006)
-    # See the matching comment in _find_token() re: the Windows mode-check guard.
-    session_file = _config_dir() / "session.key"
-    if session_file.exists():
-        try:
-            st = session_file.stat()
-            if not sys.platform.startswith("win") and st.st_mode & 0o077:
-                log.warning(
-                    "license: session.key is group/world readable — rejecting (mode 0%03o)",
-                    st.st_mode & 0o777,
-                )
-                return None
-            t = session_file.read_text(encoding="utf-8").strip()
-            if t:
-                return t
-        except OSError:
-            pass
-
-    # 2. corvin_home global license key — use snapshot only, never env var.
-    # reload_from_disk() guards on _LICENSE_INITIALIZED (snapshot already set);
-    # if called without a snapshot (should not happen), fall back to ~/.corvin
-    # without reading env so the disk-only contract is preserved.
-    try:
-        corvin_home = _CORVIN_HOME_SNAPSHOT if _CORVIN_HOME_SNAPSHOT is not None else _corvin_home_resolved()
-        global_key = corvin_home / "global" / "license.key"
-        if global_key.exists():
-            try:  # F-02 (ADR-0144): mode parity with session.key/instance_id.json —
-                # this must actually REJECT on a permissive mode, not just warn.
-                _gk_mode = global_key.stat().st_mode & 0o777  # single stat call
-                if not sys.platform.startswith("win") and _gk_mode & 0o077:
-                    log.warning(
-                        "license: global/license.key is group/world readable — "
-                        "rejecting (mode 0%03o)",
-                        _gk_mode,
-                    )
-                    return None
-            except OSError:
-                pass
-            t = global_key.read_text(encoding="utf-8").strip()
-            if t:
-                return t
-    except OSError:
-        pass
-
-    return None
+    return _read_session_permit() or _read_global_licence_key()
 
 
 # ── ADR-0136: Instance-seed initialization for free-tier chains ──────────────
@@ -1176,9 +1458,9 @@ def _load_license_from_env_locked(*, force: bool = False) -> None:
     # detect env-var bypass (D2 vector) without exposing the token value itself.
     if os.environ.get("CORVIN_LICENSE_KEY", "").strip():
         _token_source = "env_var"
-    elif (_CONFIG_DIR_SNAPSHOT / "session.key").exists():
+    elif token is not None and token == _read_session_permit():
         _token_source = "session_key"
-    elif (_CORVIN_HOME_SNAPSHOT / "global" / "license.key").exists():
+    elif token is not None:
         _token_source = "corvin_home"
     else:
         _token_source = "none"
@@ -1215,9 +1497,10 @@ def _load_license_from_env_locked(*, force: bool = False) -> None:
         if (
             claims is not None
             and claims.get("iss") == "corvinlabs.io"       # CVE-CORVIN-001: issuer guard
-            and claims.get("type") in ("session_permit", "license")  # ADR-0092 AMENDED: apply to both types
+            and claims.get("type") == "session_permit"  # ADR-0700 §3: the licence JWT already carries period_end + 14 d; only the 6 h permit gets grace
             and claims.get("exp") is not None
             and claims.get("exp") < time.time()
+            and _grace_allowed()
         ):
             if _check_session_grace_period(int(claims["exp"])):
                 # ADR-0095-R1: enforce instance_id_bound even for expired permits.
@@ -1273,7 +1556,7 @@ def _load_license_from_env_locked(*, force: bool = False) -> None:
                     tier=claims.get("tier", ""),
                     jti=str(claims.get("jti", ""))[:8],
                 )
-                _set_active_license(claims)
+                _set_active_license(claims, token)
                 _set_feature_root_key(token)  # ADR-0154 M1/M3/M5 paid root
                 _LICENSE_LOADED_AT = time.time()
                 return
@@ -1306,7 +1589,7 @@ def _load_license_from_env_locked(*, force: bool = False) -> None:
         _set_active_license(None)
         return
 
-    _set_active_license(validated)
+    _set_active_license(validated, token)
     _set_feature_root_key(token)  # ADR-0154 M1/M3/M5 paid root (token in scope)
     _LICENSE_LOADED_AT = time.time()
     log.info(
@@ -1537,9 +1820,10 @@ def _reload_from_disk_locked() -> None:
             if (
                 claims is not None
                 and claims.get("iss") == "corvinlabs.io"
-                and claims.get("type") in ("session_permit", "license")  # ADR-0092 AMENDED: apply to both types
+                and claims.get("type") == "session_permit"  # ADR-0700 §3: the licence JWT already carries period_end + 14 d; only the 6 h permit gets grace
                 and claims.get("exp") is not None
                 and claims.get("exp") < time.time()
+                and _grace_allowed()
             ):
                 if _check_session_grace_period(int(claims["exp"])):
                     if not _check_instance_id_bound(claims):
@@ -1570,7 +1854,7 @@ def _reload_from_disk_locked() -> None:
                                 claims.get("tier", "?"))
                     _audit("license.session_grace_period",
                            tier=claims.get("tier", ""), jti=str(claims.get("jti", ""))[:8])
-                    _set_active_license(claims)
+                    _set_active_license(claims, token)
                     _set_feature_root_key(token)
                     _root_token = token  # …and keep it after the finally below
                     _LICENSE_LOADED_AT = time.time()
@@ -1597,7 +1881,7 @@ def _reload_from_disk_locked() -> None:
             _LICENSE_LOADED_AT = time.time()
             return
 
-        _set_active_license(validated)
+        _set_active_license(validated, token)
         _set_feature_root_key(token)  # ADR-0154 M1/M3/M5 paid root on reload
         _root_token = token  # …and keep it after the finally below
         _LICENSE_LOADED_AT = time.time()
@@ -1663,11 +1947,91 @@ def _reload_from_disk_locked() -> None:
 
 # ── Limit API (call-site interface) ──────────────────────────────────────────
 
+_EXPIRY_RELOADING = False
+_LAST_EXPIRY_RELOAD_AT = 0.0
+# After an expiry whose re-resolve found nothing usable: the disk token hash that
+# was rejected. A later read retries ONLY when the disk token has changed
+# (review 2026-11-27 R3-A3) — a fresh permit or licence written by the refresh
+# daemon, not a re-read of the same expired file.
+_EXPIRED_DISK_HASH: "str | None" = None
+_EXPIRY_RELOAD_MIN_INTERVAL_S = 60.0
+
+
+def _retry_after_expiry() -> None:
+    """Re-resolve once a minute, and only when the disk token has CHANGED since
+    the expired one was rejected (R3-A3)."""
+    global _EXPIRED_DISK_HASH, _LAST_EXPIRY_RELOAD_AT
+    if time.monotonic() - _LAST_EXPIRY_RELOAD_AT < _EXPIRY_RELOAD_MIN_INTERVAL_S:
+        return
+    tok = _find_token_disk_only()
+    h = _hashlib.sha256(tok.encode("utf-8")).hexdigest() if tok else ""
+    if h == _EXPIRED_DISK_HASH:
+        return
+    with _RELOAD_LOCK:
+        if _ACTIVE_LICENSE is not None or _EXPIRY_RELOADING:
+            return
+        _LAST_EXPIRY_RELOAD_AT = time.monotonic()
+        _EXPIRED_DISK_HASH = None
+        _EXPIRY_RELOADING = True
+        try:
+            _reload_from_disk_locked()
+        except Exception:  # noqa: BLE001 — still Free; a later change retries
+            log.warning("license: retry after expiry failed", exc_info=True)
+        finally:
+            _EXPIRY_RELOADING = False
+
+
+def _reload_after_runtime_expiry(lic: Any) -> Any:
+    """The active licence passed its validity: RE-RESOLVE from disk, then answer.
+
+    Just clearing it (first cut of the 2026-11-27 fix) turned every process
+    that does not serve console requests Free for good once its 6 h session
+    permit expired, although the refresh daemon had already written a fresh
+    permit, or a valid licence JWT sat in global/license.key (review
+    2026-11-27 R2-A1). The reload goes through the full verification path
+    (and the permit grace window); it is rate-limited and non-re-entrant.
+    Returns the licence now active, or None (Free).
+    """
+    global _EXPIRY_RELOADING, _LAST_EXPIRY_RELOAD_AT
+    with _RELOAD_LOCK:
+        if _ACTIVE_LICENSE is not lic:          # another thread already handled it
+            return _ACTIVE_LICENSE
+        if _EXPIRY_RELOADING:
+            return None
+        log.warning("license: active licence expired at runtime — re-resolving from disk")
+        _audit("license.expired", jti=str(lic.get("jti", ""))[:8],
+               tier=str(lic.get("tier", "")))
+        _set_active_license(None)
+        now = time.monotonic()
+        if (_LICENSE_INITIALIZED and _CORVIN_HOME_SNAPSHOT is not None
+                and now - _LAST_EXPIRY_RELOAD_AT >= _EXPIRY_RELOAD_MIN_INTERVAL_S):
+            _LAST_EXPIRY_RELOAD_AT = now
+            _EXPIRY_RELOADING = True
+            try:
+                _reload_from_disk_locked()
+            except Exception:  # noqa: BLE001 — a failed reload leaves Free
+                log.warning("license: reload after expiry failed — Free tier", exc_info=True)
+            finally:
+                _EXPIRY_RELOADING = False
+        new = _ACTIVE_LICENSE
+        if new is None:
+            global _EXPIRED_DISK_HASH
+            _tok = _find_token_disk_only()
+            _EXPIRED_DISK_HASH = (_hashlib.sha256(_tok.encode("utf-8")).hexdigest()
+                                  if _tok else "")
+            return None
+        vu = _ACTIVE_VALID_UNTIL
+        if vu is not None and time.time() > vu:
+            _set_active_license(None)
+            return None
+        return new
+
+
 def _verified_license() -> "types.MappingProxyType | None":
     """Return _ACTIVE_LICENSE if the tamper-canary passes, else None (fail-closed).
 
     Single enforcement point for the ADR-0144 canary check.  All public API
-    functions (get_limit, active_tier, get_feature, get_custom) MUST call this
+    functions (get_limit, active_tier, ...) MUST call this
     instead of reading _ACTIVE_LICENSE directly so that every licence-gated
     decision goes through the canary.
 
@@ -1679,6 +2043,9 @@ def _verified_license() -> "types.MappingProxyType | None":
     ADR-0139 (out-of-process enforcer is the structural mitigation).
     """
     lic = _ACTIVE_LICENSE
+    if lic is None and _EXPIRED_DISK_HASH is not None and _LICENSE_LOAD_DONE:
+        _retry_after_expiry()
+        lic = _ACTIVE_LICENSE
     if lic is None and not _LICENSE_LOAD_DONE:
         # A process that never ran its boot-time load_license_from_env() used to
         # read "no licence" here and answer FREE for a paying member: the forge
@@ -1704,6 +2071,15 @@ def _verified_license() -> "types.MappingProxyType | None":
         lic = _ACTIVE_LICENSE
     if lic is None:
         return None
+    # A licence that was valid at load stops being valid at its exp /
+    # subscription end (/ permit grace end) — in EVERY process, not only in
+    # those that happen to call reload_from_disk() (review 2026-11-27 A3: the
+    # bridge adapter and the MCP servers kept member status until restart).
+    _vu = _ACTIVE_VALID_UNTIL
+    if _vu is not None and time.time() > _vu:
+        lic = _reload_after_runtime_expiry(lic)
+        if lic is None:
+            return None
     # ADR-0144 F-07: if the stored canary is _CANARY_UNCOMPUTABLE while the
     # license is non-None, the license was injected via a two-step rebind attack:
     #   1. _ACTIVE_LICENSE ← circular-reference dict (causes _compute_canary to fail)
@@ -1750,66 +2126,30 @@ def _resolve_limit(feature: str, lic: "types.MappingProxyType | None") -> Any:
         # Features explicitly in FREE_TIER with None = unlimited; features NOT
         # in FREE_TIER default to 0 (denied) so assert_limit() fails-closed.
         return FREE_TIER.get(feature, 0)
-    tier = lic.get("tier", "free")
-    tier_limits = TIER_RESOURCE_LIMITS.get(tier, {})
-    # 1. Per-customer override in the SesT — honored as-is. A limit in a SIGNED
-    #    token (Ed25519, unforgeable) is an authoritative issuer grant, e.g. a
-    #    per-customer sso_enabled=True upsell on a professional token. FND-09
-    #    clamped this to the tier envelope, which silently denied legitimate
-    #    grants and added no security: a forged over-grant fails signature
-    #    verification, and a compromised signing key can already mint any tier,
-    #    so client-side clamping of signed values is pointless. Anti-inflation
-    #    belongs at token issuance, not here. (FND-09 reconsidered 2026-06-17.)
-    limits = lic.get("limits", {})
-    if feature in limits:
-        val = limits[feature]
-        # ADR-0144 string-coercion guard: a string value in the limits dict is a
-        # signing-tool serialisation bug (e.g. "9999" as a digit-string).
-        # int("9999") silently coerces to 9999 in assert_limit and compute_quota,
-        # allowing a malformed SesT to grant an arbitrarily large numeric limit.
-        # Reject strings — fall through to the tier default so the mis-serialised
-        # value has no effect.  None, bool, int, float, and list are all valid types.
-        if isinstance(val, str):
-            log.warning(
-                "license: limits[%r] = %r is a string — expected int/bool/None/list; "
-                "ignoring and using tier default. (ADR-0144 string-coercion guard)",
-                feature,
-                val[:64],
-            )
-            # Fall through to tier-level default below.
-        elif (
-            isinstance(val, (int, float))
-            and not isinstance(val, bool)
-            and val < 0
-        ):
-            # Negative integer limit: a signing-tool bug or adversarial token.
-            # int(-1) in compute_quota makes (current+1) > -1 always True →
-            # permanently blocks the feature (silent DoS). Clamp to 0 to make
-            # the denial explicit and audit-visible rather than silent.
-            log.warning(
-                "license: limits[%r] = %r is negative — clamping to 0 (fail-closed). "
-                "(ADR-0144 negative-limit guard)",
-                feature,
-                val,
-            )
-            return 0
-        else:
-            return val
-    # 2. Tier-level default (e.g. pro token without an explicit limits dict)
-    if feature in tier_limits:
-        return tier_limits[feature]
-    # 3. Free-tier fallback. Unknown features default to 0 (denied) —
-    # not None (unlimited) — so unrecognized feature names fail-closed.
-    return FREE_TIER.get(feature, 0)
+    # The CANONICAL tier decides the entitlement envelope — exactly two exist,
+    # free and member (ADR-0700 §1: "There is no third tier in the credential").
+    # The raw claim used to index TIER_RESOURCE_LIMITS directly.
+    tier = canonical_tier(str(lic.get("tier", "free")))
+    if tier == "member":
+        _member = TIER_RESOURCE_LIMITS.get("member", {})
+        envelope = _member[feature] if feature in _member else FREE_TIER.get(feature, 0)
+    else:
+        envelope = FREE_TIER.get(feature, 0)
+    # The tier ALONE decides (ADR-0700 §1: "There is no third tier in the
+    # credential"). A signed per-customer ``limits`` map is NOT honoured: as
+    # "as-is" it let a free token carry member limits; even "tighten only" let
+    # a member token re-create a numeric "pro" tier under member's unlimited
+    # envelope (review 2026-11-27 A8/C3, R2-A6). ``limits.instance_id_bound``
+    # is a BINDING, not an entitlement, and is read by _check_instance_id_bound.
+    return envelope
 
 
 def get_limit(feature: str) -> Any:
     """Return the current limit for a feature.
 
-    Resolution order (ADR-0094):
-      1. Active SesT's "limits" dict (per-customer override) — AUTHORITATIVE
-      2. TIER_RESOURCE_LIMITS[tier] (tier-level default)
-      3. FREE_TIER (absolute fallback / no valid licence)
+    Resolution (two tiers only, ADR-0700 §1): the CANONICAL tier of the
+    verified licence decides — TIER_RESOURCE_LIMITS["member"] for member,
+    FREE_TIER otherwise. A token's per-customer ``limits`` map is ignored.
     Returns None for features where None means "no constraint".
     """
     return _resolve_limit(feature, _verified_license())
@@ -1931,48 +2271,10 @@ def assert_limit(feature: str, requested: Any = 1) -> None:
         _log_non_numeric_limit(feature, limit, exc, tier)
 
 
-def get_feature(name: str) -> bool:
-    """Return whether a boolean feature flag is enabled for this customer.
-
-    Absent key → False by design (opt-in, never opt-out).
-    The `features` dict in the SesT is per-customer and independent of tier:
-    a Starter customer can have an experimental feature enabled without
-    upgrading, and an Enterprise customer can have it disabled.
-
-    Example SesT payload:
-        "features": {"white_label": true, "beta_workflow_editor": false}
-    """
-    lic = _verified_license()
-    if lic is None:
-        return False
-    features = lic.get("features")
-    # MappingProxyType (from _freeze_license) is not a dict subclass but behaves the same.
-    if not isinstance(features, (dict, types.MappingProxyType)):
-        return False
-    return bool(features.get(name, False))
-
-
-def get_custom(name: str, default: Any = None) -> Any:
-    """Return an arbitrary per-customer metadata value.
-
-    Absent key → `default` (None when not provided).
-    Callers MUST handle None — there is no schema for the `custom` dict.
-
-    Example SesT payload:
-        "custom": {
-            "dedicated_model": "claude-opus-4-8",
-            "sla_tier": "gold",
-            "max_file_upload_mb": 250
-        }
-    """
-    lic = _verified_license()
-    if lic is None:
-        return default
-    custom = lic.get("custom")
-    # MappingProxyType (from _freeze_license) is not a dict subclass but behaves the same.
-    if not isinstance(custom, (dict, types.MappingProxyType)):
-        return default
-    return custom.get(name, default)
+# get_feature() / get_custom() (per-customer feature flags and custom values
+# "independent of tier") were removed 2026-11-27: they had no production caller
+# and modelled exactly the intermediate entitlement sets the two-tier model
+# forbids (ADR-0700 §1; review 2026-11-27 C14).
 
 
 # Canonical tier names. Legacy token tier names normalize to the canonical name
@@ -1983,6 +2285,7 @@ def get_custom(name: str, default: Any = None) -> Any:
 # Only two tiers exist (operator decision 2026-06-23): free + member. Every
 # legacy paid-tier name (+ "universal") collapses to "member"; "free" stays free.
 _TIER_CANONICAL = {
+    "paid": "member",  # legacy manifest/config spelling of the paid tier
     "universal": "member",
     "starter": "member",
     "personal": "member",

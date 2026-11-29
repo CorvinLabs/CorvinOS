@@ -10126,7 +10126,11 @@ def _run_acs_delegation(
     # Compute quota — fail CLOSED toward the direct turn.
     try:
         from license.compute_quota import increment_and_check as _cq  # type: ignore  # noqa: PLC0415
-        _home = Path(os.environ.get("CORVIN_HOME") or (Path.home() / ".corvin"))
+        # THE installation home (forge.paths.corvin_home: CORVIN_HOME → repo
+        # .corvin → ~/.corvin), the same one every other compute chokepoint
+        # charges. "CORVIN_HOME or ~/.corvin" split the one daily pool in two
+        # whenever CORVIN_HOME was unset (review 2026-11-27 B5).
+        _home = Path(_forge_mod("paths").corvin_home())
         _cq(_home, channel=f"{channel}-{quota_channel_suffix}", chat_key=str(chat_key))
     except Exception as e:  # noqa: BLE001 — over quota, or no license module
         _mark_delegation_failure(failure, "quota")

@@ -91,6 +91,27 @@ def sanitize_provider_id(provider_id: str) -> str:
     return pid
 
 
+# One lock for every write into a tenant's RAG registry (custom_provider.create
+# and rag_hub /import). The limit check and the manifest write must not
+# interleave: /import awaits between them, so parallel requests could each see
+# room and push a Free tenant past rag_providers_max (review 2026-11-27 B10).
+# Both handlers run on the console's single event loop, so an asyncio.Lock
+# serialises them; rare, short writes — one global lock is enough.
+import asyncio as _asyncio  # noqa: E402
+import functools as _functools  # noqa: E402
+
+_RAG_WRITE_LOCK = _asyncio.Lock()
+
+
+def serialized_rag_write(fn):
+    """Decorator: run an async RAG-registry write handler under _RAG_WRITE_LOCK."""
+    @_functools.wraps(fn)
+    async def _wrapped(*args, **kwargs):
+        async with _RAG_WRITE_LOCK:
+            return await fn(*args, **kwargs)
+    return _wrapped
+
+
 def enforce_rag_providers_max(
     tenant_id: str,
     sid_fingerprint: str,

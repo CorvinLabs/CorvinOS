@@ -245,12 +245,15 @@ except ImportError:
     try:
         from license.limits import FREE_TIER as _FREE_TIER, LicenseLimitError as _LicLimitError  # type: ignore[import]
     except ImportError:
-        _FREE_TIER: dict = {}
+        # Hard-coded free caps (ADR-0700 §2.1 workflows.max / .concurrent = 1):
+        # an EMPTY fallback read as "unlimited" (review 2026-11-27 B9).
+        _FREE_TIER: dict = {"workflows_max": 1, "workflows_concurrent": 1}
         class _LicLimitError(Exception): pass  # type: ignore[misc]
-    _lic_get_limit = _FREE_TIER.get  # type: ignore[assignment]
+    def _lic_get_limit(feature: str) -> object:  # type: ignore[misc]
+        return _FREE_TIER.get(feature, 0)  # unknown feature → denied
     def _lic_assert(feature: str, requested: int = 1, **_kw: object) -> None:  # type: ignore[assignment,misc]
-        _limit = _FREE_TIER.get(feature)
-        if _limit is not None and isinstance(_limit, int) and requested > _limit:
+        _limit = _FREE_TIER.get(feature, 0)
+        if _limit is not None and (not isinstance(_limit, int) or requested > _limit):
             raise _LicLimitError(feature, requested, _limit)
     _WF_LIC_OK = False
 

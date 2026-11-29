@@ -75,7 +75,7 @@ class RootKeyAtomicityTests(unittest.TestCase):
             mock.patch.object(V, "_validate_claims", lambda c: dict(c)),
             mock.patch.object(V, "_check_instance_id_bound", lambda _c: True),
             mock.patch.object(V, "_check_device_fp", lambda _c: True),
-            mock.patch.object(V, "_set_active_license", lambda _c: None),
+            mock.patch.object(V, "_set_active_license", lambda _c, _t=None: None),
             mock.patch.object(V, "_init_instance_seed", lambda: None),
             mock.patch.object(V, "_audit", lambda *a, **k: None),
         )
@@ -117,7 +117,7 @@ class RootKeyAtomicityTests(unittest.TestCase):
         token on disk the reload still ends on free."""
         patches = (
             mock.patch.object(V, "_find_token_disk_only", lambda: None),
-            mock.patch.object(V, "_set_active_license", lambda _c: None),
+            mock.patch.object(V, "_set_active_license", lambda _c, _t=None: None),
             mock.patch.object(V, "_init_instance_seed", lambda: None),
             mock.patch.object(V, "_audit", lambda *a, **k: None),
         )

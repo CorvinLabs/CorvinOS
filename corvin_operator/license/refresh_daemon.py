@@ -27,7 +27,6 @@ Counter protocol:
 """
 from __future__ import annotations
 
-import fcntl
 import json
 import logging
 import os
@@ -37,6 +36,11 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Optional
+
+try:  # POSIX only; Windows uses msvcrt in _acquire_lock (a bare import
+    import fcntl  # crashed the module on Windows, so no daemon ever ran there)
+except ImportError:  # pragma: no cover - Windows
+    fcntl = None  # type: ignore[assignment]
 
 _log = logging.getLogger("corvin.license.refresh_daemon")
 
@@ -243,27 +247,34 @@ class RefreshWorkerThread(threading.Thread):
             _log.warning("Permit refresh error: %s", exc)
 
     def _do_crl_merge(self) -> None:
-        """Perform CRL merge cycle (ADR-0703 §1.5).
+        """Hourly revocation re-check of the ACTIVE licence in this process.
 
-        Fetches and merges signed CRL delta into global/license/crl.json.
-        Implementation delegated to license.crl module.
+        The signed ADR-0702 §2.4 CRL delta feed is not served yet, so the
+        cycle uses the per-token revocation list the validator already trusts
+        (``validator.revocation_status_fresh``): it re-fetches the list when the
+        one held is older than the merge interval and deactivates the active
+        licence on the spot if it has been revoked. It used to only log and mark
+        the cycle complete, so a revoked token stayed active until restart.
         """
         now = int(time.time())
         if now - self.state.last_crl_merge < CRL_MERGE_INTERVAL:
             return  # Not yet time
         try:
-            # Import and call CRL update logic (implementation in license.crl)
-            from . import crl as _crl
-            # Placeholder: the actual implementation would:
-            # 1. Fetch delta from authority (GET /v1/crl/delta)
-            # 2. Load current state from global/license/crl.json
-            # 3. Call merge_crl_delta(state, delta)
-            # 4. Save updated state to disk
-            # For now, just mark completion
-            _log.debug("CRL merge cycle triggered (implementation deferred to crl.py)")
-            self.state.last_crl_merge = now
+            # Key-level revocation: keep the signed trust manifest (revoked_kids)
+            # current — daily; nothing fetched it before (review 2026-11-27 A4).
+            try:
+                from . import manifest as _mf
+                _mf.refresh_if_older_than(86400.0, self.corvin_home)
+            except Exception as _mf_exc:  # noqa: BLE001 — best effort, never blocks
+                _log.debug("trust manifest refresh failed: %s", _mf_exc)
+            from . import validator as _v
+            fresh = _v.revocation_status_fresh(float(CRL_MERGE_INTERVAL))
+            if fresh:
+                self.state.last_crl_merge = now
+            else:
+                _log.info("revocation re-check: no fresh list or licence revoked")
         except Exception as exc:
-            _log.warning("CRL merge error: %s", exc)
+            _log.warning("revocation re-check error: %s", exc)
 
     def _do_asrl_fetch(self) -> None:
         """Perform ASRL fetch cycle (ADR-0703 §1.5).
@@ -283,9 +294,9 @@ class RefreshWorkerThread(threading.Thread):
             # 2. Verify root signature (monotonic serial per ADR-0703 §2.7)
             # 3. Store in global/license/asrl.json
             # 4. Audit license.asrl_stale if > 7 days
-            # For now, just mark completion
-            _log.debug("ASRL fetch cycle triggered (implementation deferred to crl.py)")
-            self.state.last_asrl_fetch = now
+            # NOT IMPLEMENTED: the cycle is deliberately not recorded as done,
+            # so state.json never claims an ASRL fetch that did not happen.
+            _log.debug("ASRL fetch not implemented (ADR-0704 §4.8) — nothing fetched")
         except Exception as exc:
             _log.warning("ASRL fetch error: %s", exc)
 
@@ -344,9 +355,17 @@ def start_background_daemon(corvin_home: Optional[str] = None) -> None:
             return  # Already started
         # Determine corvin_home
         if corvin_home is None:
+            # CORVIN_HOME when set (the boot's own home); otherwise the SAME home
+            # the validator resolves (repo .corvin → ~/.corvin). The old
+            # "CORVIN_HOME or ~/.corvin" watched a different home on a repo-local
+            # install (review 2026-11-27 R2-A11).
             corvin_home = os.environ.get("CORVIN_HOME", "")
             if not corvin_home:
-                corvin_home = str(Path.home() / ".corvin")
+                try:
+                    from . import validator as _v
+                    corvin_home = str(_v._CORVIN_HOME_SNAPSHOT or _v._corvin_home_resolved())
+                except Exception:  # noqa: BLE001
+                    corvin_home = str(Path.home() / ".corvin")
         corvin_home_path = Path(corvin_home)
         # Check if credential exists (only start if licensed)
         credential_file = corvin_home_path / "global" / "license.key"

@@ -2129,6 +2129,12 @@ class RemoteTriggerSender:
         Never raises."""
         res: dict = {"reachable": False, "supported": False, "stage": "unknown",
                      "stage_seq": 0, "reason": "", "via": "direct"}
+        # a2a.network is member-only (ADR-0702 §3.3): a status probe is a signed
+        # message to a peer like ping(), so it passes the same gate (review
+        # 2026-11-27 B7 — it called _http_ping_probe directly).
+        if _network_denied("remote_trigger_sender.task_status"):
+            res["reason"] = "license_required"
+            return res
         try:
             out: dict = {}
             ok, _cat, _det, via = self._http_ping_probe(

@@ -40,7 +40,7 @@ def home(tmp_path):
 def test_instance_that_never_saw_the_list_fails_closed_once_it_is_deleted(home):
     verifier = A2ADelegationVerifier(str(home))        # no crl.json yet
     authority = AuthorityServer(str(home))
-    res = authority.issue_credential("alice", "enterprise")
+    res = authority.issue_credential("alice", "member")
     assert authority.revoke_credential(res.credential.credential_id, "x")
     (home / "licensing" / "crl.json").unlink()
 
@@ -62,10 +62,10 @@ def test_instance_built_before_the_first_list_sees_a_later_revocation(home):
 def test_downgrade_revokes_every_higher_credential_of_the_member(home):
     authority = AuthorityServer(str(home))
     verifier = A2ADelegationVerifier(str(home))
-    first = authority.issue_credential("bob", "enterprise")
-    second = authority.issue_credential("bob", "enterprise")   # independent sibling
+    first = authority.issue_credential("bob", "member")
+    second = authority.issue_credential("bob", "member")   # independent sibling
     low = authority.issue_credential("bob", "free")            # not above the target
-    other = authority.issue_credential("carol", "enterprise")  # another member
+    other = authority.issue_credential("carol", "member")  # another member
     a, b = first.credential, second.credential
 
     res = authority.downgrade_tier(b.credential_id, "free")
@@ -85,7 +85,7 @@ def test_downgrade_revokes_every_higher_credential_of_the_member(home):
 def test_renew_revokes_the_credential_it_replaces(home):
     authority = AuthorityServer(str(home))
     verifier = A2ADelegationVerifier(str(home))
-    first = authority.issue_credential("bob", "enterprise")
+    first = authority.issue_credential("bob", "member")
     a = first.credential
     renewed = authority.renew_credential(a.credential_id)
     assert renewed.success, renewed.error_message
@@ -113,7 +113,7 @@ def test_renew_with_a_bad_validity_does_not_revoke_the_old_credential(home):
 
 def test_concurrent_renew_and_downgrade_never_leave_the_old_tier(home):
     authority = AuthorityServer(str(home))
-    cred = authority.issue_credential("bob", "enterprise").credential
+    cred = authority.issue_credential("bob", "member").credential
     other = AuthorityServer(str(home))                 # e.g. a second worker
     barrier = threading.Barrier(2)
     out = {}
@@ -144,7 +144,7 @@ def test_concurrent_renew_and_downgrade_never_leave_the_old_tier(home):
 
 def test_downgrade_that_revoked_but_could_not_store_says_so(home, monkeypatch):
     authority = AuthorityServer(str(home))
-    cred = authority.issue_credential("bob", "enterprise").credential
+    cred = authority.issue_credential("bob", "member").credential
 
     def boom(_credential):
         raise OSError("disk full")
@@ -158,7 +158,7 @@ def test_downgrade_that_revoked_but_could_not_store_says_so(home, monkeypatch):
 
 def test_downgrade_that_failed_before_revoking_does_not_claim_a_revocation(home, monkeypatch):
     authority = AuthorityServer(str(home))
-    cred = authority.issue_credential("bob", "enterprise").credential
+    cred = authority.issue_credential("bob", "member").credential
 
     def boom(*_a, **_k):
         raise RuntimeError("chain unavailable")
@@ -243,7 +243,7 @@ def test_unusable_ttl_is_zero_not_an_exception(home, ttl):
 def test_verifier_denies_an_infinite_ttl_instead_of_raising(home):
     authority = AuthorityServer(str(home))
     verifier = A2ADelegationVerifier(str(home))
-    res = authority.issue_credential("alice", "enterprise")
+    res = authority.issue_credential("alice", "member")
     task = _signed_task(res.private_key_pem, res.credential, task_id="inf")
     task.ttl_seconds = float("inf")
     key = RSAKeyPair.from_private_pem(res.private_key_pem.encode())

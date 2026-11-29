@@ -75,7 +75,7 @@ def paid_user():
 
 @pytest.fixture
 def enterprise_user():
-    return UserLicense(user_id="system", license_tier="enterprise")
+    return UserLicense(user_id="system", license_tier="member")
 
 
 @pytest.fixture
@@ -214,9 +214,8 @@ class TestVector3SkillClone:
         origin = origin_validator.check_skill_origin(cloned_skill)
         assert origin == "unverified"
 
-        # Cloned skill is not authorized for enterprise user (unverified origin)
-        # Actually, enterprise can use unverified, so let's test with paid user
-        paid_user = UserLicense(user_id="user", license_tier="paid")
+        # Cloned skill (unverified origin) is authorized for no tier — not even member
+        paid_user = UserLicense(user_id="user", license_tier="member")
         is_authorized = origin_validator.is_origin_authorized(cloned_skill, origin, paid_user)
         assert is_authorized is False
         print("✅ Attack Vector 3: BLOCKED (Layer 3 — origin check)")

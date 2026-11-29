@@ -16,6 +16,12 @@ def pin_member_tier(tier: str = "member") -> None:
     except ImportError:          # licensing absent: the gate refuses on its own (fail-closed)
         return
     capability_api.active_tier = lambda **_k: tier  # type: ignore[assignment]
+    # Class N also needs a fresh proof of non-revocation (ADR-0702 §3.1 interim
+    # rule, 2026-11-27). A test host has no revocation service, so the freshness
+    # check is pinned to "fresh" together with the tier — the tier verdict and the
+    # gate itself still run unmodified.
+    if hasattr(capability_api, "revocation_status_fresh"):
+        capability_api.revocation_status_fresh = lambda *_a, **_k: True  # type: ignore[assignment]
     try:
         import a2a_license_gate
 

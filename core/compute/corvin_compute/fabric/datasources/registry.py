@@ -22,7 +22,9 @@ import dataclasses
 import importlib
 import json
 import os
+import threading
 import time
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Callable, Optional
 
@@ -43,6 +45,106 @@ from .protocol import (
 
 # AuditWriter: (event_type, severity, details) -> None
 AuditWriter = Callable[[str, str, dict[str, Any]], None]
+
+
+# ── datasource.connections_concurrent (ADR-0700 §2.1) ─────────────────────────
+# Free = 1 registered connection, member = unlimited. The count spans BOTH kinds
+# a tenant can register: DSI v1 connections (this registry) and the console's
+# DSI v2 HTTP adapters. It had no chokepoint at all (review 2026-11-27 B6); the
+# legacy datasource_adapters_allowed list stays as an additional (stricter) rule.
+CONNECTION_SLOT_LOCK = threading.Lock()
+
+
+def connection_count(home: Path, tenant_id: str) -> int:
+    """Registered connections of a tenant: DSI v1 manifests + HTTP adapters."""
+    base = Path(home) / "tenants" / tenant_id
+    n = 0
+    for d in (base / "datasource_connections", base / "global" / "datasources" / "http"):
+        if d.is_dir():
+            n += sum(1 for _ in d.glob("*.json"))
+    return n
+
+
+@contextmanager
+def _tenant_slot_file_lock(home: Path, tenant_id: str, timeout_s: float = 10.0):
+    """Cross-PROCESS exclusive lock per tenant (fcntl on POSIX, msvcrt on Windows).
+
+    The console and the forge MCP subprocess both register connections; an
+    in-process lock alone let them each count 0 (review 2026-11-27 R2-B6).
+    Bounded: raises PermissionError after ``timeout_s`` rather than hanging.
+    """
+    lock_path = Path(home) / "tenants" / tenant_id / ".datasource_slot.lock"
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    fh = open(lock_path, "a+b")
+    try:
+        deadline = time.monotonic() + timeout_s
+        if os.name == "nt":
+            import msvcrt  # type: ignore[import-not-found]
+            while True:
+                try:
+                    fh.seek(0)
+                    msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+                    break
+                except OSError:
+                    if time.monotonic() > deadline:
+                        raise PermissionError("license_required: datasource slot busy") from None
+                    time.sleep(0.05)
+            try:
+                yield
+            finally:
+                fh.seek(0)
+                msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+            while True:
+                try:
+                    fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    if time.monotonic() > deadline:
+                        raise PermissionError("license_required: datasource slot busy") from None
+                    time.sleep(0.05)
+            try:
+                yield
+            finally:
+                fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+    finally:
+        fh.close()
+
+
+@contextmanager
+def connection_slot(home: Path, tenant_id: str, *, replaces_existing: bool, entry_point: str):
+    """Hold the slot lock across count + write; deny a NEW connection over the limit.
+
+    Raises PermissionError(``license_required: ...``) on a licence denial and
+    when the licence module is unavailable (fail-closed). Locks in-process AND
+    across processes (per-tenant file lock).
+    """
+    with CONNECTION_SLOT_LOCK, _tenant_slot_file_lock(home, tenant_id):
+        if not replaces_existing:
+            try:
+                try:
+                    from corvin_operator.license.capability_api import (  # noqa: PLC0415
+                        LicenseDenied, require_capability,
+                    )
+                except ImportError:
+                    from license.capability_api import (  # type: ignore  # noqa: PLC0415
+                        LicenseDenied, require_capability,
+                    )
+            except ImportError as exc:
+                raise PermissionError(
+                    "license_required: licence check unavailable (fail-closed)") from exc
+            try:
+                require_capability(
+                    "datasource.connections_concurrent",
+                    requested=connection_count(home, tenant_id) + 1,
+                    tenant_id=tenant_id, entry_point=entry_point,
+                )
+            except LicenseDenied as exc:
+                raise PermissionError(
+                    f"license_required: datasource.connections_concurrent ({exc.reason})"
+                ) from None
+        yield
 
 
 # ---------------------------------------------------------------------------
@@ -316,6 +418,23 @@ class DataSourceRegistry:
 
         # Audit-first invariant — no silent skip: if the audit chain is
         # unavailable the operation must be blocked, not silently completed.
+        conn_dir = self._home / "tenants" / tenant_id / "datasource_connections"
+        _slot = connection_slot(
+            self._home, tenant_id,
+            replaces_existing=(conn_dir / f"{manifest.name}.json").exists(),
+            entry_point="datasource_registry.register",
+        )
+        with _slot:
+            return self._register_write(manifest, manifest_dict, tenant_id, audit_writer)
+
+    def _register_write(
+        self,
+        manifest: "DSIv1ConnectionManifest",
+        manifest_dict: dict,
+        tenant_id: str,
+        audit_writer: Optional[AuditWriter],
+    ) -> "DSIv1ConnectionManifest":
+        """Audit-first write of a validated, gated manifest (held under the slot lock)."""
         if audit_writer is None:
             raise RuntimeError(
                 "audit_writer is required for register() — "

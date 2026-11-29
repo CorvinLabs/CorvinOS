@@ -29,7 +29,7 @@ class LicenseBindingMetadata:
     Immutable and cryptographically signed.
     """
 
-    required_tier: str  # "free" | "paid"
+    required_tier: str  # "free" | "member" ("paid" = legacy spelling of member)
     binding_hash: str  # SHA256(skill_id + version + tier + operator_key_fingerprint)
     operator_signature: str  # Base64 RSA signature of binding_hash
     timestamp: str  # ISO 8601 UTC timestamp
@@ -92,7 +92,7 @@ class SkillManifestV2:
         """Get required license tier for this Skill.
 
         Returns:
-            "free" | "paid"
+            "free" | "member" (legacy "paid" = member)
         """
         return self.license_binding.required_tier if self.license_binding else "free"
 
@@ -152,7 +152,7 @@ def migrate_manifest_v1_to_v2(
 
     Args:
         v1_manifest: SkillManifestV1 to migrate
-        default_tier: Default tier for new manifests ("free" or "paid")
+        default_tier: Default tier for new manifests ("free" or "member")
 
     Returns:
         SkillManifestV2 with same data + empty license_binding (will be signed later)

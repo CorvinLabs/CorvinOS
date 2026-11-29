@@ -44,10 +44,12 @@ from core.licensing.a2a_verifier import (
 logger = logging.getLogger(__name__)
 
 #: Tier order for :meth:`AuthorityServer.downgrade_tier` (higher = more rights).
+#: Exactly two licence tiers exist — free and member (ADR-0700 §1). An
+#: "enterprise" rank above member made a third tier issuable from a live console
+#: route (review 2026-11-27 C1); it is gone, and any other value is refused.
 TIER_RANK: Dict[str, int] = {
     LicenseTier.FREE.value: 0,
     LicenseTier.MEMBER.value: 1,
-    LicenseTier.ENTERPRISE.value: 2,
 }
 
 #: Bounds for a credential's validity. 0 stays admissible ("already expired",
@@ -214,7 +216,7 @@ class AuthorityServer:
 
         Args:
             member_id: The member receiving the credential
-            license_tier: The license tier (free, member, enterprise)
+            license_tier: The license tier (free | member — nothing else)
             validity_days: How many days until expiry (default 90)
             metadata: Optional metadata (e.g., organization, contact)
             public_key_pem: The member's own RSA public key. When given, no

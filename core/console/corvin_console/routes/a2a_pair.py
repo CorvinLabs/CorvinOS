@@ -526,7 +526,10 @@ async def pair_redeem(
     CSRF-gated like every other console mutation — the SPA already
     attaches ``X-CSRF-Token`` on this call.
     """
-    _require_a2a_network_for_pairing()
+    # Off the event loop: the class-N check may fetch the revocation list
+    # (review 2026-11-27 R2-B5). HTTPException propagates unchanged.
+    import asyncio as _asyncio  # noqa: PLC0415
+    await _asyncio.to_thread(_require_a2a_network_for_pairing)
 
     # Decode invite
     try:
@@ -2110,6 +2113,9 @@ def friendship_enable_relay(
     override — the "for this peer" framing is a UX entry point, not a
     narrower trust boundary than what Stage 3 already provides.
     """
+    # ADR-0702 §3.4 lists enable-relay among the pairing chokepoints
+    # (member-only); it had no gate (review 2026-11-27 B8).
+    _require_a2a_network_for_pairing()
     if not _ft.is_valid_kid(kid):
         raise HTTPException(status_code=400, detail="invalid kid")
     endpoint_path = _conn_path(_endpoints_dir(), kid)

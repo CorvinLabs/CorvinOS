@@ -394,15 +394,16 @@ class TestComputeQuotaCounter:
 class TestGetLimitResolutionOrder:
     """Resolution order: SesT limits dict → tier defaults → FREE_TIER."""
 
-    def test_sest_override_beats_tier_default(self):
-        """Per-customer override in SesT takes priority over tier default."""
+    def test_token_override_does_not_beat_the_tier_envelope(self):
+        """Two tiers only (ADR-0700 §1): a per-customer token limit is ignored;
+        the canonical tier's envelope (member = unlimited) decides."""
         _v._set_active_license({
             "tier": "personal",
             "iss": "corvinlabs.io",
             "type": "license",
-            "limits": {"compute_units_per_day": 42},  # custom override
+            "limits": {"compute_units_per_day": 42},  # ignored
         })
-        assert _v.get_limit("compute_units_per_day") == 42
+        assert _v.get_limit("compute_units_per_day") is None
 
     def test_tier_default_beats_free_when_sest_absent(self):
         """Tier default used (not free) when no per-customer override.

@@ -46,6 +46,7 @@ Security contract:
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 import threading
@@ -65,12 +66,21 @@ from ..deps import require_csrf, require_session
 from . import marketplace_resolve as _resolve
 
 # Licensing gate (ADR-0700, ADR-0701, ADR-0703)
+# capability_api has no ``get_tier``: importing it made this block raise on
+# every install, _LICENSING_AVAILABLE was always False and the forge.create
+# gate below never ran (review 2026-11-27 B1). An unavailable licence module
+# now REFUSES a non-utility install/update instead of skipping the gate.
 try:
-    from corvin_operator.license.capability_api import (
-        require_capability,
-        LicenseDenied,
-        get_tier
-    )
+    try:  # checkout layout
+        from corvin_operator.license.capability_api import (
+            require_capability,
+            LicenseDenied,
+        )
+    except ImportError:  # wheel layout (_vendor/corvin_operator on sys.path)
+        from license.capability_api import (  # type: ignore
+            require_capability,
+            LicenseDenied,
+        )
     _LICENSING_AVAILABLE = True
 except ImportError:
     _LICENSING_AVAILABLE = False
@@ -300,6 +310,10 @@ _PHASES: tuple[tuple[str, int], ...] = (
 )
 
 
+class _LicenceUnavailable(Exception):
+    """The licence module could not be imported — refuse, never skip."""
+
+
 class _LicenseRefused(Exception):
     def __init__(self, detail: Dict[str, Any]) -> None:
         super().__init__("license_required")
@@ -394,15 +408,18 @@ def _run_install(
     # 3.5. LICENSING GATE (ADR-0700, ADR-0701, ADR-0703) — some plugins require
     # forge.create (member tier).
     _phase(3)
-    if _LICENSING_AVAILABLE:
+    if not _is_utility_plugin(plugin_id):
         try:
-            if not _is_utility_plugin(plugin_id):
-                require_capability(
-                    "forge.create",
-                    requested=1,
-                    tenant_id=rec.tenant_id,
-                    entry_point="http"
-                )
+            if not _LICENSING_AVAILABLE:
+                raise _LicenceUnavailable()
+            require_capability(
+                "forge.create",
+                requested=1,
+                tenant_id=rec.tenant_id,
+                entry_point="http"
+            )
+        except _LicenceUnavailable:
+            return _fail("licence check unavailable — installation refused (fail-closed)")
         except LicenseDenied as exc:
             job.status = JobStatus.FAILED
             job.progress = 100
@@ -700,9 +717,18 @@ async def update_plugin(
             detail="manifest failed the ADR-0247 gate: "
             + "; ".join(f.message for f in report.errors[:3]),
         )
-    if _LICENSING_AVAILABLE and not _is_utility_plugin(plugin_id):
+    if not _is_utility_plugin(plugin_id):
+        if not _LICENSING_AVAILABLE:
+            raise HTTPException(status_code=503, detail={
+                "error": "licence_check_unavailable",
+                "message": "update refused: the licence check is unavailable (fail-closed)",
+            })
         try:
-            require_capability("forge.create", requested=1, tenant_id=rec.tenant_id, entry_point="http")
+            # Off the event loop (review 2026-11-29 R3-B9): the gate writes the
+            # audit chain (fsync) and may read the licence.
+            await asyncio.to_thread(
+                require_capability, "forge.create", requested=1,
+                tenant_id=rec.tenant_id, entry_point="http")
         except LicenseDenied as exc:
             _audit(rec, "marketplace.update_denied_license", plugin_id)
             raise HTTPException(status_code=403, detail={

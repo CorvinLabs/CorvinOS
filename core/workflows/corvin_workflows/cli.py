@@ -686,6 +686,53 @@ def _format_run_result(doc, result, inputs: dict, *, format_: str, engine) -> tu
     return "\n".join(lines), _run_exit_code(result)
 
 
+def _licence_quota_api():
+    """(increment_and_check, corvin_home) from the licence package, any layout.
+
+    The bridge spawns this CLI with PYTHONPATH = the workflows package root
+    only, so the checkout's repo root is added here (appended, never
+    prepended); a wheel install gets its vendored tree from corvin_core's
+    operator bootstrap. Raises ImportError when neither resolves.
+    """
+    try:
+        from corvin_operator.license.compute_quota import increment_and_check as cq  # noqa: PLC0415
+        from corvin_operator.forge.forge.paths import corvin_home as ch  # noqa: PLC0415
+        return cq, ch
+    except ImportError:
+        pass
+    repo = Path(__file__).resolve().parents[3]
+    if (repo / "corvin_operator" / "license" / "compute_quota.py").is_file():
+        if str(repo) not in sys.path:
+            sys.path.append(str(repo))
+        from corvin_operator.license.compute_quota import increment_and_check as cq  # noqa: PLC0415
+        from corvin_operator.forge.forge.paths import corvin_home as ch  # noqa: PLC0415
+        return cq, ch
+    import corvin_core._operator_bootstrap  # type: ignore  # noqa: F401,PLC0415 — wheel: vendored tree on sys.path
+    from license.compute_quota import increment_and_check as cq  # type: ignore  # noqa: PLC0415
+    from forge.paths import corvin_home as ch  # type: ignore  # noqa: PLC0415
+    return cq, ch
+
+
+def _charge_compute_or_refuse(channel: str, chat_key: str, engine_name: "str | None") -> "int | None":
+    """Charge one ``compute_units_per_day`` unit (ADR-0700 §2.1) for a real run.
+
+    A DAG run spawns a ``claude -p`` per node and reached production through the
+    bridge ``/workflow run`` command and the scheduler with no charge at all
+    (review 2026-11-27 R2-B1). The stub engine spawns nothing and is free.
+    Returns None when the run may proceed, else the CLI exit code (5).
+    Fail-closed: an unavailable licence module refuses.
+    """
+    if (engine_name or "").strip().lower() == "stub":
+        return None
+    try:
+        _cq, _ch = _licence_quota_api()
+        _cq(Path(_ch()), channel=channel, chat_key=chat_key)
+    except Exception as exc:  # noqa: BLE001 — over quota, or no licence module
+        print(f"ERROR: compute quota refused the run: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return 5
+    return None
+
+
 def _run_workflow(
     name: str, raw_inputs: list[str], *, format_: str, dry_run: bool = False, engine_name: str | None = None,
 ) -> int:
@@ -709,6 +756,9 @@ def _run_workflow(
     from .engines_claude import ClaudeEngineError
 
     inputs = _parse_kv_inputs(raw_inputs)
+    _refused = _charge_compute_or_refuse("cli-workflow", f"workflow:{doc.name}", engine_name)
+    if _refused is not None:
+        return _refused
     try:
         engine = _build_engine(engine_name)
     except ClaudeEngineError as e:
@@ -726,6 +776,10 @@ def _run_workflow(
 
 def _resume_workflow_cmd(run_id: str, reply: str, *, format_: str, engine_name: str | None = None) -> int:
     from .engines_claude import ClaudeEngineError
+
+    _refused = _charge_compute_or_refuse("cli-workflow", f"resume:{run_id}", engine_name)
+    if _refused is not None:
+        return _refused
 
     try:
         engine = _build_engine(engine_name)

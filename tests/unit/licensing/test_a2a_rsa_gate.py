@@ -217,8 +217,8 @@ class TestMemberCredential:
 
         assert cred.can_delegate()
 
-    def test_credential_can_delegate_enterprise_tier(self):
-        """Test delegation permission for enterprise tier."""
+    def test_an_enterprise_credential_cannot_delegate(self):
+        """Exactly two tiers: an "enterprise" credential is no member and cannot delegate."""
         keypair = RSAKeyPair.generate()
         now = datetime.utcnow()
 
@@ -231,7 +231,7 @@ class TestMemberCredential:
             signature="test",
         )
 
-        assert cred.can_delegate()
+        assert not cred.can_delegate()
 
     def test_credential_cannot_delegate_free_tier(self):
         """Test delegation permission for free tier."""
@@ -959,16 +959,15 @@ class TestAuthorityServer:
         assert result.credential.license_tier == "member"
         assert result.credential.can_delegate()
 
-    def test_issue_credential_enterprise_tier(self):
-        """Test issuing enterprise tier credential."""
+    def test_issuing_an_enterprise_tier_credential_is_refused(self):
+        """Exactly two tiers (ADR-0700 §1): "enterprise" cannot be issued."""
         result = self.authority.issue_credential(
             "alice.example.com",
             "enterprise",
         )
 
-        assert result.success
-        assert result.credential.license_tier == "enterprise"
-        assert result.credential.can_delegate()
+        assert not result.success
+        assert result.credential is None
 
     def test_issue_credential_free_tier(self):
         """Test issuing free tier credential."""
@@ -1023,7 +1022,7 @@ class TestAuthorityServer:
 
     def test_downgrade_tier(self):
         """Test downgrading license tier."""
-        result = self.authority.issue_credential("alice.example.com", "enterprise")
+        result = self.authority.issue_credential("alice.example.com", "member")
         cred1 = result.credential
 
         assert cred1.can_delegate()

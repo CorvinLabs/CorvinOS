@@ -27,7 +27,7 @@ class DetectorPlugin:
     name: str
     version: str
     author: str
-    cls_tier: str  # "free" | "team" | "enterprise"
+    cls_tier: str  # "free" | "member" (exactly two licence tiers)
     public_key_pem: str  # Ed25519 public key (PEM format)
     signature: str  # Hex-encoded Ed25519 signature over metadata_json
     metadata_json: str  # Canonical JSON (for signature verification)
@@ -115,7 +115,7 @@ class DetectorPluginRegistry:
         Initialize registry.
 
         Args:
-            cls_tier: Current licensing tier ("free" | "team" | "enterprise")
+            cls_tier: Current licensing tier ("free" | "member" — exactly two tiers)
         """
         self.cls_tier = cls_tier
         self.plugins: Dict[str, DetectorPlugin] = {}
@@ -151,9 +151,11 @@ class DetectorPluginRegistry:
             return False
 
         # CLS Tier Gating: fail-closed if plugin requires higher tier than we have
-        tier_order = {"free": 0, "team": 1, "enterprise": 2}
+        # Exactly two licence tiers (ADR-0700 §1). A plugin declaring an
+        # unknown tier requires member (fail-closed); an unknown own tier is free.
+        tier_order = {"free": 0, "member": 1}
         our_tier_level = tier_order.get(self.cls_tier, 0)
-        plugin_tier_level = tier_order.get(plugin_cls_tier, 0)
+        plugin_tier_level = tier_order.get(plugin_cls_tier, 1)
 
         if plugin_tier_level > our_tier_level:
             _logger.warning(

@@ -873,7 +873,7 @@ def compute_license_status(
                     "quota": _trial_counters(), "license_meta": None}
         except LicenseExpired as exc:
             return {**_base(), "mode": "grace",
-                    "tier": getattr(exc, "tier", "pro") or "pro",
+                    "tier": getattr(exc, "tier", "free") or "free",
                     "fabric_allowed": False,
                     "reason": f"License expired — renew at {UPGRADE_URL}",
                     "quota": _trial_counters(), "license_meta": None}
@@ -1225,9 +1225,12 @@ def submit_run(
         # The quota was charged above but the worker never accepted the run — no
         # work was done. Refund the unit so a transient worker error (worker down,
         # socket hiccup) does not burn a free-tier user's entire 1/day budget for
-        # nothing. Best-effort; never masks the 502.
-        from ._compute_license_gate import refund_compute_quota  # noqa: PLC0415
-        refund_compute_quota()
+        # nothing. A TIMEOUT is ambiguous (the worker may have accepted the run),
+        # so it keeps the unit, as the forge MCP path does (review 2026-11-27 R3-B8).
+        import socket as _socket  # noqa: PLC0415
+        if not isinstance(exc, (TimeoutError, _socket.timeout)):
+            from ._compute_license_gate import refund_compute_quota  # noqa: PLC0415
+            refund_compute_quota()
         console_audit.action_failed(
             tenant_id=rec.tenant_id,
             sid_fingerprint=rec.sid_fingerprint,
@@ -2638,69 +2641,75 @@ def awpkg_export_to_workflow(
     def _yaml_p(w: str) -> Path:
         return _wf_base / f"{w}.awp.yaml"
 
-    base_wid = wid
-    counter = 0
-    while _meta_p(wid).exists() and counter < 100:
-        counter += 1
-        wid = f"{base_wid}_{counter}"
-    if counter >= 100:
-        raise HTTPException(409, "too many workflows with this name")
+    # Count, id pick and write under the SAME per-tenant lock POST /workflows
+    # and /workflows/import hold: counting outside it let parallel requests
+    # each see room and push a Free tenant past workflows_max (review
+    # 2026-11-27 B10).
+    from .workflows import _wf_create_lock as _awpkg_wf_lock  # noqa: PLC0415
+    with _awpkg_wf_lock(rec.tenant_id):
+        base_wid = wid
+        counter = 0
+        while _meta_p(wid).exists() and counter < 100:
+            counter += 1
+            wid = f"{base_wid}_{counter}"
+        if counter >= 100:
+            raise HTTPException(409, "too many workflows with this name")
 
-    # ADR-0094: enforce workflows_max before creating a new workflow via
-    # compute→awpkg→workflow promotion (this path bypassed the regular create
-    # route's licence check).
-    _wf_max = _lic_get_limit("workflows_max")
-    if _wf_max is not None:
-        _existing_wf = sum(1 for _ in _wf_base.glob("*.meta.json")) if _wf_base.exists() else 0
-        if _existing_wf >= _wf_max:
-            raise HTTPException(
-                status_code=402,
-                detail={
-                    "error": "license_limit",
-                    "feature": "workflows_max",
-                    "existing": _existing_wf,
-                    "msg": f"Free tier: maximum {_wf_max} workflow(s). Upgrade to add more.",
-                    "upgrade_url": "https://corvin-labs.com/pricing",
-                },
-            )
+        # ADR-0094: enforce workflows_max before creating a new workflow via
+        # compute→awpkg→workflow promotion (this path bypassed the regular create
+        # route's licence check).
+        _wf_max = _lic_get_limit("workflows_max")
+        if _wf_max is not None:
+            _existing_wf = sum(1 for _ in _wf_base.glob("*.meta.json")) if _wf_base.exists() else 0
+            if _existing_wf >= _wf_max:
+                raise HTTPException(
+                    status_code=402,
+                    detail={
+                        "error": "license_limit",
+                        "feature": "workflows_max",
+                        "existing": _existing_wf,
+                        "msg": f"Free tier: maximum {_wf_max} workflow(s). Upgrade to add more.",
+                        "upgrade_url": "https://corvin-labs.com/pricing",
+                    },
+                )
 
-    # ── Step 5: write workflow files atomically ────────────────────────────
-    import tempfile as _tmp2
+        # ── Step 5: write workflow files atomically ────────────────────────────
+        import tempfile as _tmp2
 
-    def _write_atomic_local(path: Path, data: "dict[str, Any] | str") -> None:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        fd, tmp = _tmp2.mkstemp(dir=str(path.parent))
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                if isinstance(data, str):
-                    fh.write(data)
-                else:
-                    import json as _json
-                    _json.dump(data, fh, ensure_ascii=False)
-            os.chmod(tmp, 0o600)
-            os.replace(tmp, path)
-        except Exception:
+        def _write_atomic_local(path: Path, data: "dict[str, Any] | str") -> None:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            fd, tmp = _tmp2.mkstemp(dir=str(path.parent))
             try:
-                os.unlink(tmp)
-            except OSError:
-                pass
-            raise
+                with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                    if isinstance(data, str):
+                        fh.write(data)
+                    else:
+                        import json as _json
+                        _json.dump(data, fh, ensure_ascii=False)
+                os.chmod(tmp, 0o600)
+                os.replace(tmp, path)
+            except Exception:
+                try:
+                    os.unlink(tmp)
+                except OSError:
+                    pass
+                raise
 
-    now = _time.time()
-    meta: dict[str, Any] = {
-        "id": wid,
-        "title": workflow_name.replace("_", " ").title(),
-        "description": "",
-        "phase": "ready",
-        "created_at": now,
-        "updated_at": now,
-        "has_schedule": False,
-        "imported_from": f"{body.package_id}-{body.version}.awpkg",
-        "source": "compute_pipeline",
-        "pipeline_id": pipeline_id,
-    }
-    _write_atomic_local(_yaml_p(wid), yaml_content)
-    _write_atomic_local(_meta_p(wid), meta)
+        now = _time.time()
+        meta: dict[str, Any] = {
+            "id": wid,
+            "title": workflow_name.replace("_", " ").title(),
+            "description": "",
+            "phase": "ready",
+            "created_at": now,
+            "updated_at": now,
+            "has_schedule": False,
+            "imported_from": f"{body.package_id}-{body.version}.awpkg",
+            "source": "compute_pipeline",
+            "pipeline_id": pipeline_id,
+        }
+        _write_atomic_local(_yaml_p(wid), yaml_content)
+        _write_atomic_local(_meta_p(wid), meta)
 
     console_audit.action_performed(
         tenant_id=rec.tenant_id,

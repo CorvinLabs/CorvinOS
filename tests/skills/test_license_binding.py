@@ -85,11 +85,11 @@ class TestTierValidation:
 
 
 class TestTierHierarchy:
-    """Test tier hierarchy (free < paid < enterprise)."""
+    """Test tier hierarchy (exactly two tiers: free < member; "paid" = legacy member)."""
 
-    def test_enterprise_user_can_access_all_skills(self, validator):
-        """Enterprise-tier user can access all Skills."""
-        enterprise_user = UserLicense(user_id="user3", license_tier="enterprise")
+    def test_member_user_can_access_all_skills(self, validator):
+        """Member-tier user can access all Skills."""
+        enterprise_user = UserLicense(user_id="user3", license_tier="member")
 
         free_skill = SkillManifestV2(
             skill_id="test.free",
@@ -111,6 +111,10 @@ class TestTierHierarchy:
 
         assert validator.validate_binding(free_skill, enterprise_user) is True
         assert validator.validate_binding(paid_skill, enterprise_user) is True
+
+    def test_a_third_tier_name_is_treated_as_free(self, validator):
+        """"enterprise" is not a tier: such a user ranks as free (two-tier rule)."""
+        assert "enterprise" not in validator.TIER_HIERARCHY
 
     def test_invalid_tier_defaults_to_zero_level(self, validator):
         """Unknown tier defaults to level 0 (< paid)."""

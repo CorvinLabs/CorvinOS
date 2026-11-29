@@ -191,6 +191,7 @@ def _validated_provider_pin(url: str) -> str | None:
 
 
 # ── API Connectivity Testing ───────────────────────────────
+from ._rag_license_gate import serialized_rag_write as _serialized_rag_write  # noqa: E402
 
 @router.post("/test-api")
 async def test_api_connectivity(
@@ -382,6 +383,7 @@ async def validate_form(
 # ── Provider Creation ──────────────────────────────────────
 
 @router.post("/create")
+@_serialized_rag_write
 async def create_custom_provider(
     req: CreateProviderRequest,
     _session: Annotated[session_auth.SessionRecord, Depends(require_csrf)],

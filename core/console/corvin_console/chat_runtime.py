@@ -8074,7 +8074,12 @@ async def _stream_turn_impl(
         _fb_quota_exceeded = False
         try:
             if not _quota_fallback:
-                _cq_inc(_cq_home, channel="web-chat-acs", chat_key=f"web:{sess.tenant_id}:{sess.sid}")
+                # Off the event loop (licence review 2026-11-29): the charge takes a
+                # blocking flock and reads the licence; on the loop it stalled every
+                # console request while another process held the counter.
+                await asyncio.to_thread(
+                    _cq_inc, _cq_home, channel="web-chat-acs",
+                    chat_key=f"web:{sess.tenant_id}:{sess.sid}")
         except _CQErr:  # type: ignore[misc]
             _quota_fallback = True
             _fb_quota_exceeded = True

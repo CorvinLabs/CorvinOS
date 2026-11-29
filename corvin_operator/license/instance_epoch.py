@@ -51,8 +51,11 @@ def read_instance_epoch(corvin_home: Path) -> int:
     except FileNotFoundError:
         return 0
     except Exception as exc:  # noqa: BLE001
-        log.debug("instance_epoch: read failed (%s)", exc)
-        return 0
+        # A PRESENT but unreadable/malformed epoch file fails CLOSED, like a
+        # permissive mode above; it used to read as epoch 0 (review 2026-11-27
+        # R2-A12). A missing file is a first run.
+        log.warning("instance_epoch: read failed (%s) — rejecting all SOBs (fail-closed)", exc)
+        return 2**31 - 1
 
 
 def write_instance_epoch(corvin_home: Path, epoch: int) -> None:

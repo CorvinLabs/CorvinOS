@@ -160,11 +160,9 @@ class TestModelAvailability:
         assert models["claude-sonnet-3"] is True
         assert models["claude-opus-4"] is True
 
-    def test_get_available_models_enterprise(self, enforcer):
-        models = enforcer.get_available_models(UserTier.ENTERPRISE)
-        assert models["claude-haiku-4-5"] is True
-        assert models["claude-sonnet-3"] is True
-        assert models["claude-opus-4"] is True
+    def test_only_two_tiers_exist(self):
+        """Two-tier rule (ADR-0700 §1): free and member, nothing else."""
+        assert {t.value for t in UserTier} == {"free", "member"}
 
 
 class TestAuditTrail:

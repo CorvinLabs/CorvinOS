@@ -309,6 +309,14 @@ _BRIDGE_WHEEL_SKIP_NAMES: frozenset[str] = frozenset({
     "test_results.json",
     "coverage_report.json",
     "requirements-test.txt",
+    # Test-only shim that forces the A2A tier resolver to "member"; it escapes
+    # the test_* / *_test.py pruning by its name and must never ship
+    # (review 2026-11-27 C15).
+    "a2a_test_tier.py",
+    # Test host that bypasses the member-only A2A gate (review 2026-11-27 R2-B4).
+    "a2a_e2e_host.py",
+    # Test-only allowing quota stub for A2A worker mechanics tests.
+    "_a2a_quota_stub.py",
 })
 
 

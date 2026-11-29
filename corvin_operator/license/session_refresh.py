@@ -93,11 +93,21 @@ _CONFIG_DIR_SNAPSHOT_SR: Path = (
     if os.environ.get("XDG_CONFIG_HOME")
     else (Path.home() / ".config" / "corvin-voice")
 )
-_CORVIN_HOME_SNAPSHOT_SR: Path = (
-    Path(os.environ["CORVIN_HOME"])
-    if os.environ.get("CORVIN_HOME", "").strip()
-    else (Path.home() / ".corvin")
-)
+def _resolve_home_sr() -> Path:
+    """The SAME home the validator and refresh daemon read: CORVIN_HOME, else the
+    repo-local .corvin, else ~/.corvin (review 2026-11-27 R3-A11). Resolving to
+    ~/.corvin only refreshed a different license.key on a repo-local install."""
+    _env = os.environ.get("CORVIN_HOME", "").strip()
+    if _env:
+        return Path(_env)
+    try:
+        from . import validator as _v  # noqa: PLC0415
+        return Path(_v._corvin_home_resolved())
+    except Exception:  # noqa: BLE001
+        return Path.home() / ".corvin"
+
+
+_CORVIN_HOME_SNAPSHOT_SR: Path = _resolve_home_sr()
 
 
 def _config_dir() -> Path:

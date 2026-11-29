@@ -130,7 +130,7 @@ def test_neutralise_at_references_contract() -> None:
                 assert out[i - 1: i] == AT_NEUTRALISER, (vector, i)
 
     # e-mail addresses survive untouched — the stated trade-off boundary
-    for keep in ("silvio.jurk@googlemail.com", "a@b.co", "x_1+tag%q-z@host.example"):
+    for keep in ("alice@example.com", "a@b.co", "x_1+tag%q-z@host.example"):
         assert neutralise_at_references(keep) == keep, keep
     assert neutralise_at_references("write to ops@example.com now") == \
         "write to ops@example.com now"

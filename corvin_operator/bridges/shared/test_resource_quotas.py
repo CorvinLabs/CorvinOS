@@ -148,26 +148,20 @@ class TestGetLimitResolution(unittest.TestCase):
         self.assertIsNone(_v.get_limit("compute_units_per_day"))
         self.assertIsNone(_v.get_limit("a2a_peers_max"))
 
-    def test_sest_limits_override_tier_defaults(self):
-        # Per-customer override wins over tier default
+    def test_token_limits_are_ignored_for_the_member_envelope(self):
+        # Two tiers only: a token's per-customer limits do NOT override the tier.
         _v._set_active_license({
-            "tier": "pro",
+            "tier": "member",
             "limits": {"compute_units_per_day": 42, "a2a_peers_max": 7},
         })
-        self.assertEqual(_v.get_limit("compute_units_per_day"), 42)
-        self.assertEqual(_v.get_limit("a2a_peers_max"), 7)
+        self.assertIsNone(_v.get_limit("compute_units_per_day"))
+        self.assertIsNone(_v.get_limit("a2a_peers_max"))
 
-    def test_sest_limits_partial_override_falls_through(self):
-        # Only one field overridden; other fields fall back to tier defaults
-        _v._set_active_license({
-            "tier": "pro",
-            "limits": {"a2a_peers_max": 3},
-        })
-        # a2a overridden
-        self.assertEqual(_v.get_limit("a2a_peers_max"), 3)
-        # compute_units falls through to tier default (not free tier)
-        self.assertEqual(_v.get_limit("compute_units_per_day"),
-                         TIER_RESOURCE_LIMITS["pro"]["compute_units_per_day"])
+    def test_a_member_token_cannot_carry_a_tighter_intermediate_cap(self):
+        # A member token claiming a numeric cap ("pro"-style) is ignored too.
+        _v._set_active_license({"tier": "member", "limits": {"a2a_peers_max": 3}})
+        self.assertIsNone(_v.get_limit("a2a_peers_max"))
+        self.assertIsNone(_v.get_limit("compute_units_per_day"))
 
     def test_unknown_tier_falls_to_free_tier(self):
         _v._set_active_license({"tier": "unknown_future_tier"})
@@ -233,14 +227,12 @@ class TestAssertLimitWithTierDefaults(unittest.TestCase):
         with self.assertRaises(LicenseLimitError):
             _v.assert_limit("compute_units_per_day", limit + 1)  # the next one is not
 
-    def test_sest_override_respected_in_assert(self):
+    def test_token_override_is_not_enforced_in_assert(self):
         _v._set_active_license({
-            "tier": "pro",
+            "tier": "member",
             "limits": {"compute_units_per_day": 5},
         })
-        _v.assert_limit("compute_units_per_day", 5)  # at limit
-        with self.assertRaises(LicenseLimitError):
-            _v.assert_limit("compute_units_per_day", 6)
+        _v.assert_limit("compute_units_per_day", 6)  # member: unlimited, token cap ignored
 
 
 # ── Compute daily counter ─────────────────────────────────────────────────────
@@ -258,7 +250,15 @@ class TestComputeQuotaCounter(unittest.TestCase):
         self._tmp.cleanup()
 
     def _set_limit(self, n):
-        _v._set_active_license({"tier": "pro", "limits": {"compute_units_per_day": n}})
+        # A finite daily cap for THIS test only. Per-customer token limits are no
+        # longer honoured (two tiers, ADR-0700 §1), so the cap is patched at the
+        # single resolution point the quota counter reads.
+        _v._set_active_license({"tier": "member"})
+        _real = _v.get_limit
+        p = patch.object(_v, "get_limit",
+                         lambda f: n if f == "compute_units_per_day" else _real(f))
+        p.start()
+        self.addCleanup(p.stop)
 
     def test_first_call_succeeds(self):
         self._set_limit(5)

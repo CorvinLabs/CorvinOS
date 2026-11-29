@@ -489,9 +489,22 @@ def _usage_block(model_id: str, usage: Any) -> dict:
 # gate to an attacker-controlled directory. Analogous to _CORVIN_HOME_SNAPSHOT_SR
 # in session_refresh.py. Only the fallback defaults here; bwrap and path-gate
 # provide the outer fence for Forge subprocesses.
-_CORVIN_HOME_SNAPSHOT_A2A: Path = Path(
-    os.environ.get("CORVIN_HOME") or str(Path.home() / ".corvin")
-)
+def _resolve_install_home() -> Path:
+    """THE installation home every compute chokepoint charges (forge.paths)."""
+    try:
+        from corvin_operator.forge.forge.paths import corvin_home as _ch  # noqa: PLC0415
+        return Path(_ch())
+    except Exception:  # noqa: BLE001 — forge not importable in this process
+        try:
+            from forge.paths import corvin_home as _ch2  # type: ignore  # noqa: PLC0415
+            return Path(_ch2())
+        except Exception:  # noqa: BLE001
+            return Path(os.environ.get("CORVIN_HOME") or str(Path.home() / ".corvin"))
+
+
+# Was "CORVIN_HOME or ~/.corvin", which charged a different compute_quota.json
+# than every other chokepoint whenever CORVIN_HOME was unset (review 2026-11-27 B5).
+_CORVIN_HOME_SNAPSHOT_A2A: Path = _resolve_install_home()
 
 
 # ── Constants ────────────────────────────────────────────────────────────
@@ -1379,7 +1392,14 @@ def spawn_a2a_worker(
         _cq_home = _CORVIN_HOME_SNAPSHOT_A2A  # A3: snapshotted at import
         _cq_increment(_cq_home, channel="a2a", chat_key=str(origin_id))
     except ImportError:
-        pass  # license module absent — fail-open (self_test catches at boot)
+        # Fail CLOSED: a missing licence module never means "unmetered"
+        # (ADR-0703 §2.2; review 2026-11-27 B9).
+        return WorkerResult(
+            status="rejected", raw_output="", parsed_output={},
+            duration_ms=_ms(start), persona=persona, engine_name="claude_code",
+            reason_code="license",
+            error="license-module-unavailable (fail-closed)",
+        )
     except Exception as _cq_exc:  # noqa: BLE001
         if _CQError is not None and isinstance(_cq_exc, _CQError):
             return WorkerResult(
@@ -1388,7 +1408,13 @@ def spawn_a2a_worker(
                 reason_code="quota",
                 error=f"compute_quota_exceeded:{_cq_exc!s}"[:300],
             )
-        # Other exceptions already swallowed by increment_and_check (fail-open).
+        # Any other error: refuse rather than run unmetered.
+        return WorkerResult(
+            status="rejected", raw_output="", parsed_output={},
+            duration_ms=_ms(start), persona=persona, engine_name="claude_code",
+            reason_code="license",
+            error=f"compute-quota-check-failed (fail-closed): {type(_cq_exc).__name__}",
+        )
 
     # 2. Build a private scratch workspace, dropping inbound attachments.
     workspace = Path(tempfile.mkdtemp(prefix="a2a-worker-"))

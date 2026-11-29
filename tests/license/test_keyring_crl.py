@@ -52,7 +52,7 @@ class TestCRLDeltaMerge:
         """Merging an empty delta preserves the state."""
         state = CRLState(pages={}, last_fetched_at=None)
         delta = {"pages": []}
-        result = merge_crl_delta(state, delta)
+        result = merge_crl_delta(state, delta, signature_verified=True)
         assert result.pages == {}
 
     def test_merge_single_page(self):
@@ -68,7 +68,7 @@ class TestCRLDeltaMerge:
                 }
             ]
         }
-        result = merge_crl_delta(state, delta)
+        result = merge_crl_delta(state, delta, signature_verified=True)
         assert now in result.pages
         assert result.pages[now].revoked_serials == frozenset(["serial-1", "serial-2"])
 
@@ -90,7 +90,7 @@ class TestCRLDeltaMerge:
                 }
             ]
         }
-        result = merge_crl_delta(state, delta)
+        result = merge_crl_delta(state, delta, signature_verified=True)
         # Should reject and return unchanged state
         assert result.pages == state.pages
 
@@ -113,7 +113,7 @@ class TestCRLDeltaMerge:
                 }
             ]
         }
-        result = merge_crl_delta(state, delta)
+        result = merge_crl_delta(state, delta, signature_verified=True)
         assert len(result.pages) == 2
         assert now in result.pages
         assert now + 1000 in result.pages
@@ -131,7 +131,7 @@ class TestCRLDeltaMerge:
                 }
             ]
         }
-        result = merge_crl_delta(state, delta)
+        result = merge_crl_delta(state, delta, signature_verified=True)
         now_after = int(time.time())
         assert now_before <= result.last_fetched_at <= now_after
 

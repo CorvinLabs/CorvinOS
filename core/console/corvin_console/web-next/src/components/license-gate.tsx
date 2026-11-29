@@ -15,18 +15,15 @@ import type { LicenseInfo } from "@/lib/api";
 
 // ── Tier colours ──────────────────────────────────────────────────────────────
 
+// Exactly two licence tiers exist: free and member (ADR-0700 §1).
 const TIER_STYLES: Record<string, string> = {
-  free:         "bg-secondary text-secondary-foreground",
-  starter:      "bg-accent/15 text-accent-foreground/90",
-  professional: "bg-accent/25 text-accent-foreground",
-  enterprise:   "bg-amber-500/15 text-amber-700 dark:text-amber-300",
+  free:   "bg-secondary text-secondary-foreground",
+  member: "bg-accent/25 text-accent-foreground",
 };
 
 const TIER_LABEL: Record<string, string> = {
-  free:         "Free",
-  starter:      "Starter",
-  professional: "Professional",
-  enterprise:   "Enterprise",
+  free:   "Free",
+  member: "Member",
 };
 
 // ── LicenseBadge ──────────────────────────────────────────────────────────────

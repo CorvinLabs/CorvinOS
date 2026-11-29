@@ -16,7 +16,6 @@ Fail contract (LIC-2 parity):
 """
 from __future__ import annotations
 
-import fcntl
 import json
 import logging
 import os
@@ -98,14 +97,20 @@ def _load(path: Path) -> dict[str, Any]:
             )
         raw: Any = json.loads(path.read_text(encoding="utf-8"))
         if not isinstance(raw, dict):
-            return {"count": 0}
+            return dict(_EXHAUSTED)
         count = raw.get("count", 0)
-        if isinstance(count, int) and count >= 0:
+        if isinstance(count, int) and not isinstance(count, bool) and count >= 0:
             return {"count": count}
-        return {"count": 0}
+        return dict(_EXHAUSTED)
     except Exception as exc:
-        _log.warning("quota_counter: load failed (%s) — starting fresh", exc)
-        return {"count": 0}
+        # A PRESENT but unreadable/malformed counter is exhausted (fail-closed):
+        # "starting fresh" let a corrupted file reset the quota (review
+        # 2026-11-27 B13). A missing file is a first run (handled above).
+        _log.warning("quota_counter: load failed (%s) — treating as exhausted", exc)
+        return dict(_EXHAUSTED)
+
+
+_EXHAUSTED: dict[str, Any] = {"count": 2 ** 31}
 
 
 def _save(path: Path, data: dict[str, Any]) -> None:

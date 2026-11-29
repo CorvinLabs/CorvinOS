@@ -4,8 +4,6 @@
  * Shows:
  * - Active tier + subscription status
  * - All limits with free-tier comparison
- * - Per-customer feature flags (features dict)
- * - Custom metadata (custom dict)
  * - Key file instructions + tier comparison table
  */
 
@@ -22,8 +20,6 @@ import {
   Lock,
   RefreshCw,
   Shield,
-  Sparkles,
-  XCircle,
   Zap,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -159,7 +155,7 @@ export function LicensePage() {
             License
           </h1>
           <p className="text-sm text-muted-foreground mt-1">
-            Current tier, feature limits, and per-customer configuration.
+            Current tier and feature limits.
           </p>
         </div>
         <Button variant="ghost" size="sm"
@@ -257,38 +253,6 @@ export function LicensePage() {
           })}
         </div>
       </Section>
-
-      {/* Feature flags */}
-      {Object.keys(lic.features).length > 0 && (
-        <Section title="Feature Flags" icon={<Sparkles className="h-4 w-4 text-accent" />}>
-          <div className="grid grid-cols-2 gap-2">
-            {Object.entries(lic.features).map(([key, enabled]) => (
-              <div key={key} className="flex items-center gap-2 text-sm">
-                {enabled
-                  ? <CheckCircle2 className="h-4 w-4 text-emerald-400 shrink-0" />
-                  : <XCircle className="h-4 w-4 text-muted-foreground shrink-0" />}
-                <span className={!enabled ? "text-muted-foreground" : undefined}>
-                  {key.replace(/_/g, " ")}
-                </span>
-              </div>
-            ))}
-          </div>
-        </Section>
-      )}
-
-      {/* Custom metadata */}
-      {Object.keys(lic.custom).length > 0 && (
-        <Section title="Custom Configuration" icon={<Shield className="h-4 w-4 text-accent" />} defaultOpen={false}>
-          <div className="space-y-1 font-mono text-xs">
-            {Object.entries(lic.custom).map(([key, val]) => (
-              <div key={key} className="flex items-start gap-4 py-1 border-b border-border/30 last:border-0">
-                <span className="text-muted-foreground w-40 shrink-0">{key}</span>
-                <span className="text-foreground break-all">{JSON.stringify(val)}</span>
-              </div>
-            ))}
-          </div>
-        </Section>
-      )}
 
       {/* Key input */}
       <Section title="Apply License Key" icon={<Key className="h-4 w-4 text-accent" />} defaultOpen={!lic.loaded}>

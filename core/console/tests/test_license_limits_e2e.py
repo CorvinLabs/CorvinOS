@@ -261,14 +261,11 @@ class TestA2APeerLimitEnforcement(unittest.TestCase):
         self.assertEqual(e.feature, "a2a_peers_max")
         self.assertEqual(e.limit, 1)
 
-    def test_pro_tier_allows_10_peers(self):
+    def test_a_legacy_pro_token_gets_the_member_envelope(self):
         import license.validator as _v
         from license.validator import assert_limit
-        from license.limits import LicenseLimitError
         _v._set_active_license({"tier": "pro", "limits": {"a2a_peers_max": 10}})
-        assert_limit("a2a_peers_max", 10)  # at limit: ok
-        with self.assertRaises(LicenseLimitError):
-            assert_limit("a2a_peers_max", 11)  # over limit: blocked
+        assert_limit("a2a_peers_max", 11)  # member envelope: unlimited; token cap ignored
 
 
 # ── Test: workflows_concurrent limit definition ───────────────────────────────

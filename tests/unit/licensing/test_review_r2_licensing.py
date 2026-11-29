@@ -33,7 +33,7 @@ def home(tmp_path):
     return tmp_path / "tenant-root"
 
 
-def _issue(home, member="alice", tier="enterprise"):
+def _issue(home, member="alice", tier="member"):
     authority = AuthorityServer(str(home))
     verifier = A2ADelegationVerifier(str(home))
     res = authority.issue_credential(member, tier)
@@ -46,7 +46,7 @@ def _issue(home, member="alice", tier="enterprise"):
 def test_old_credential_file_copied_back_after_a_downgrade_stays_refused(home):
     authority, verifier, cred, key = _issue(home)
     old_file = authority.credential_store._path(cred.credential_id)
-    saved = old_file.read_bytes()                       # valid enterprise credential
+    saved = old_file.read_bytes()                       # valid member credential
     assert verifier.verify_signed_task(_signed_task(key, cred, task_id="before")).is_valid
 
     res = authority.downgrade_tier(cred.credential_id, "free")
@@ -57,7 +57,7 @@ def test_old_credential_file_copied_back_after_a_downgrade_stays_refused(home):
     assert new.public_key_pem == cred.public_key_pem and new.expires_at == cred.expires_at
     assert authority.revocation_list.is_revoked(cred.credential_id)
 
-    # The rollback: put the old, authority-signed enterprise file back.
+    # The rollback: put the old, authority-signed member file back.
     old_file.write_bytes(saved)
     rolled = verifier.verify_signed_task(_signed_task(key, cred, task_id="rollback"))
     assert rolled.is_valid is False
@@ -76,7 +76,7 @@ def test_old_credential_file_copied_back_after_a_downgrade_stays_refused(home):
 def test_a_revoked_credential_cannot_be_downgraded_into_a_fresh_one(home):
     authority, _verifier, cred, _key = _issue(home)
     assert authority.revoke_credential(cred.credential_id, "compromised")
-    res = authority.downgrade_tier(cred.credential_id, "member")
+    res = authority.downgrade_tier(cred.credential_id, "free")
     assert res.success is False and "revoked" in res.error_message
 
 
@@ -202,6 +202,10 @@ def client(monkeypatch):
     from corvin_console import deps
     from corvin_console.routes import a2a_licensing_gate_routes as routes
 
+    # These route tests exercise the authority mechanics on a MEMBER install:
+    # the routes require the instance's own a2a.network since 2026-11-27.
+    from corvin_operator.license import capability_api as _capi
+    monkeypatch.setattr(_capi, "active_tier", lambda **_k: "member")
     routes._services.clear()
     state = {"rec": None}
 

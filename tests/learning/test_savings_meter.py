@@ -64,7 +64,11 @@ def test_hand_computed_month_totals(tmp_path):
     assert r.month == "2026-10" and r.priced is True
 
 
-def test_other_months_and_pre_epoch_turns_are_excluded(tmp_path, monkeypatch):
+def test_other_months_are_excluded_and_the_console_epoch_never_narrows_the_allowance(
+        tmp_path, monkeypatch):
+    """The allowance counts the whole UTC month. Moving the console counting
+    epoch (one click) must NOT reset it — that was a reset endpoint for the
+    ADR-2259 cap (review 2026-11-27 B2)."""
     chain = tmp_path / "audit.jsonl"
     sep = datetime(2026, 9, 30, 23, 0, tzinfo=timezone.utc).timestamp()
     _write(chain, [
@@ -72,10 +76,15 @@ def test_other_months_and_pre_epoch_turns_are_excluded(tmp_path, monkeypatch):
         _turn(HAIKU, ts=NOW - 100, i=1000, o=1000, turn_id="before-epoch"),
         _turn(HAIKU, ts=NOW, i=1000, o=1000, turn_id="in"),
     ])
-    monkeypatch.setattr(sm, "_epoch_ts", lambda tenant_id: NOW - 50)
+    monkeypatch.undo()  # drop the autouse _epoch_ts pin: exercise the real one
+    try:
+        from corvin_console import usage_epoch as UE
+        monkeypatch.setattr(UE, "epoch_ts", lambda tenant_id: NOW - 50)
+    except ImportError:
+        pass
     sm.reset_cache()
     r = _read(chain)
-    assert r.counted_turns == 1 and r.actual_usd == pytest.approx(0.006)
+    assert r.counted_turns == 2 and r.actual_usd == pytest.approx(0.012)
 
 
 def test_unpriced_and_tokenless_turns_are_counted_but_never_guessed(tmp_path):

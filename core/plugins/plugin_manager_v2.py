@@ -75,7 +75,7 @@ class PluginInfo:
     tags: List[str] = field(default_factory=list)
     dependencies: List[Dict[str, str]] = field(default_factory=list)
     min_corvinOS_version: str = "3.0.0"
-    required_tier: str = "free"  # free | pro | enterprise
+    required_tier: str = "free"  # free | member (exactly two tiers, ADR-0700 §1)
 
 
 @dataclass
@@ -323,7 +323,9 @@ class PluginManager:
                     tags=data.get("tags", []),
                     dependencies=data.get("dependencies", []),
                     min_corvinOS_version=data.get("min_corvinOS_version", "3.0.0"),
-                    required_tier=data.get("required_tier", "free"),
+                    # Two tiers only; an unknown value requires member (fail-closed).
+                    required_tier=(lambda _t: _t if _t in ("free", "member") else "member")(
+                        data.get("required_tier", "free")),
                 )
         except Exception as e:
             logger.warning(f"Failed to parse manifest from {plugin_dir}: {e}")

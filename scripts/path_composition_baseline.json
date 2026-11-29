@@ -1123,14 +1123,6 @@
     "count": 1,
     "reason": "measured-2026-10-24, not yet triaged"
   },
-  "core/skills/os_skills/video_producer/blender_orchestrator.py::BlenderHeadlessOrchestrator._default_output_path::tenant_home(self.tenant_id) / 'global'": {
-    "count": 1,
-    "reason": "measured-2026-10-24, not yet triaged"
-  },
-  "core/skills/os_skills/video_producer/src/learning/loop_integration.py::LearningLoopIntegration.__init__::self.workdir / 'learning_audit.jsonl'": {
-    "count": 1,
-    "reason": "measured-2026-10-24, not yet triaged"
-  },
   "core/skills/package_signing.py::_manager::home / 'tenants'": {
     "count": 1,
     "reason": "measured-2026-10-24, not yet triaged"
@@ -3336,10 +3328,6 @@
     "reason": "measured-2026-10-24, not yet triaged"
   },
   "scripts/verify_token_savings_marketing_claims.py::TokenSavingsVerifier.load_savings_data::self.corvin_home / 'tenants' / '_default' / 'global'": {
-    "count": 1,
-    "reason": "measured-2026-10-24, not yet triaged"
-  },
-  "tools/blender_3d_scene_generator.py::default_out_dir::home / 'tenants'": {
     "count": 1,
     "reason": "measured-2026-10-24, not yet triaged"
   }

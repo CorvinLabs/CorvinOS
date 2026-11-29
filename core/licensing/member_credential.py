@@ -161,7 +161,7 @@ class LicenseTier(Enum):
     """License tiers for A2A delegation access."""
     FREE = "free"  # No A2A access
     MEMBER = "member"  # A2A access enabled
-    ENTERPRISE = "enterprise"  # A2A + priority
+    # Exactly two tiers (ADR-0700 §1). There is no "enterprise" tier.
 
 
 # ============================================================================
@@ -260,7 +260,7 @@ class MemberCredential:
     """Credential for A2A delegation access."""
 
     member_id: str
-    license_tier: str  # "free", "member", "enterprise"
+    license_tier: str  # "free" | "member"
     issued_at: str  # ISO 8601
     expires_at: str  # ISO 8601
     public_key_pem: str  # PEM-encoded public key
@@ -322,10 +322,10 @@ class MemberCredential:
         """Check if this credential can perform A2A delegation.
 
         Returns:
-            True if tier is 'member' or 'enterprise' and not expired
+            True if tier is 'member' (the only paid tier) and not expired
         """
         return (
-            self.license_tier in ("member", "enterprise") and
+            self.license_tier == "member" and
             self.is_valid() and
             not self.is_expired()
         )

@@ -275,7 +275,9 @@ def test_refresh_daemon_three_cycles(tmp_path, monkeypatch):
     assert permit_calls == [10]
     assert daemon.state.last_permit_refresh >= before
     assert daemon.state.last_crl_merge >= before
-    assert daemon.state.last_asrl_fetch >= before
+    # The ASRL fetch is not implemented: the cycle must NOT be recorded as done
+    # (it used to claim a fetch that never happened — review 2026-11-27 A7).
+    assert daemon.state.last_asrl_fetch < before
 
 
 def test_refresh_daemon_cycle_timers_independent(tmp_path, monkeypatch):

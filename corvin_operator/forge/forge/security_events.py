@@ -452,6 +452,9 @@ EVENT_SEVERITY: dict[str, str] = {
     "license.grace_started":        "WARNING",
     "license.violated":             "WARNING",
     "license.revoked":              "WARNING",
+    # Review 2026-11-27: CRL state audit (corvin_operator/license/crl.py).
+    "license.crl_stale":            "WARNING",
+    "license.crl_updated":          "INFO",
     # ADR-0019 — customer-self-service portal (GET /v1/license/me).
     # Metadata only — JWT bytes returned to the client never appear
     # in the chain (only the customer + bearer fingerprints).
@@ -1247,7 +1250,8 @@ EVENT_SEVERITY: dict[str, str] = {
     # ADR-2294 — the operator states a paired endpoint's GDPR role (endpoint_role.set_endpoint_role);
     # mirrored in core/federation/audit.py. Endpoint id, closed role, actor - never free text.
     "federation.endpoint_role_set": "INFO",
-    # Video Producer — Blender render path (core/skills/os_skills/video_producer/audit.py)
+    # Blender render path of the removed legacy video pipeline (the pipeline left the core 2026-11;
+    # the event types stay registered so records already on a hash chain keep their severity)
     # Metadata only: file paths, resolution/codec/frame/duration numbers, error_class.
     # NEVER: subprocess stdout/stderr, exception message text.
     "blender.render_start":             "INFO",
@@ -1391,7 +1395,7 @@ EVENT_SEVERITY: dict[str, str] = {
     "operator_approval.requested":      "INFO",
     "operator_approval.decided":        "INFO",
     "operator_approval.expired":        "WARNING",
-    # Video Producer storyboard timeline (core/skills/video_producer/api/timeline.py)
+    # Storyboard timeline of the removed legacy video pipeline (event types kept for existing chains)
     "video_producer.timeline_event":    "INFO",
     # PLAN-0942: a grounding pack (knowledge-base decisions + code excerpts) left the
     # host with a video job, or the gates refused it. Ids, digest and size only —
@@ -1402,11 +1406,6 @@ EVENT_SEVERITY: dict[str, str] = {
     # applied to a job. Ids, sizes and counts only - never a filename, a colour, or any slide text.
     "video_producer.style_imported":     "INFO",
     "video_producer.style_saved":        "INFO",
-    "daddy_ready.panel_read":            "INFO",
-    "daddy_ready.settings_saved":        "INFO",
-    "daddy_ready.render_started":        "INFO",
-    "daddy_ready.render_finished":       "INFO",
-    "daddy_ready.forget":                "WARNING",
     "video_producer.style_deleted":      "INFO",
     "video_producer.style_applied":      "INFO",
     # ADR-2247 R2b: the HOST's record of a video job's lifecycle (start, the one terminal state, a
@@ -5203,8 +5202,8 @@ _EVENT_ALLOWLIST: dict[str, frozenset[str]] = {
     "federation.endpoint_role_set": frozenset({
         "endpoint_id", "gdpr_role", "actor", "tenant_id",
     }),
-    # Video Producer — Blender render path (mirrored in
-    # core/skills/os_skills/video_producer/audit.py::_ALLOWED_FIELDS).
+    # Blender render path of the removed legacy video pipeline (field allowlists kept so
+    # records already on a chain stay readable).
     "blender.render_start": frozenset({
         "blend_file", "input_video", "resolution", "fps", "frame_count",
         "output_codec", "bitrate_kbps", "timeout_sec", "tenant_id",
@@ -5429,11 +5428,6 @@ _EVENT_ALLOWLIST: dict[str, frozenset[str]] = {
     "video_producer.style_imported": frozenset({
         "tenant_id", "bytes", "warning_count", "sha256_prefix", "outcome", "format",
     }),
-    "daddy_ready.panel_read": frozenset({"tenant_id", "op"}),
-    "daddy_ready.settings_saved": frozenset({"tenant_id", "op"}),
-    "daddy_ready.render_started": frozenset({"tenant_id", "op"}),
-    "daddy_ready.render_finished": frozenset({"tenant_id", "op", "outcome"}),
-    "daddy_ready.forget": frozenset({"tenant_id", "count"}),
     "video_producer.style_saved": frozenset({
         "tenant_id", "style_id", "source_kind", "has_plate", "has_mark",
     }),
@@ -5793,6 +5787,8 @@ _EVENT_ALLOWLIST: dict[str, frozenset[str]] = {
     "license.limit_exceeded": frozenset({"capability", "channel", "chat_key", "current", "feature", "limit", "limit_value", "requested_value", "tier", "user"}),
     "license.module_unavailable": frozenset({"reason"}),
     "license.revoked": frozenset({}),
+    "license.crl_stale": frozenset({"age_seconds", "threshold_seconds"}),
+    "license.crl_updated": frozenset({"num_pages"}),
     "license.token_source": frozenset({"source"}),
     "marketplace.discover": frozenset({"indexed_count", "sid_fingerprint", "tenant_id", "visible_tiers"}),
     "marketplace.skills.discover": frozenset({"category", "count", "installed_only", "layer", "sid_fingerprint", "tenant_id"}),

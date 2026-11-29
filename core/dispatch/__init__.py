@@ -15,7 +15,6 @@ Architecture:
   - Exceptions carry lom (line-of-moral-responsibility) for traceability
   - Results standardized to {success, status, output, error, latency_ms}
 
-See docs/claude-ref/renderer-dispatcher-architecture.md for full details.
 """
 
 from .exceptions import (

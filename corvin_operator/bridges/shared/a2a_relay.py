@@ -829,6 +829,18 @@ async def _wait_for_nudge(timeout_s: float) -> None:
             return
         await _asyncio.sleep(min(0.5, max(0.0, deadline - loop.time())))
 
+
+def _relay_network_denied() -> bool:
+    """True when this install may not use the A2A network (fail-closed)."""
+    try:
+        try:
+            import a2a_license_gate as _gate  # type: ignore[import-not-found]  # noqa: PLC0415
+        except ImportError:
+            from corvin_operator.bridges.shared import a2a_license_gate as _gate  # noqa: PLC0415
+        return bool(_gate.network_denied(entry_point="a2a_relay.register"))
+    except Exception:  # noqa: BLE001 — a missing/broken gate is a refusal
+        return True
+
 class RelayListener:
     """Receiver-side persistent connection to a configured relay.
 
@@ -1012,6 +1024,13 @@ class RelayListener:
         kids = self._registrable_kids()
         if not kids:
             return  # nothing to listen for yet — try again next backoff cycle
+
+        # a2a.network is member-only (ADR-0702 §3.5): a lapsed or free install
+        # does not register on a relay at all (review 2026-11-27 B8). Checked
+        # off the event loop — the gate may read the licence / revocation list.
+        if await _asyncio.to_thread(_relay_network_denied):
+            self.status["last_error"] = "license_required"
+            return
 
         import logging as _logging  # noqa: PLC0415
         _log = _logging.getLogger("corvin.a2a.relay-listener")

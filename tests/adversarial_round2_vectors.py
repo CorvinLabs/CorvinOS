@@ -46,7 +46,7 @@ class DataLeakageAttackVector:
                 tenant_id="_default",
                 skill_id="os.router",
                 payload={
-                    "user_email": "silvio.jurk@googlemail.com",  # PII!
+                    "user_email": "alice@example.com",  # PII!
                     "user_id": "user_123",
                     "task_id": "task_456"
                 }

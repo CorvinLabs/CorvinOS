@@ -144,7 +144,7 @@ def test_email_address_in_the_message_survives(client):
     """The stated trade-off boundary: an `@` inside an e-mail local part is not
     an expansion vector and must not be touched."""
     c, out, _route = client
-    msg = "forward it to silvio.jurk@googlemail.com"
+    msg = "forward it to alice@example.com"
     _post(c, msg)
     _argv, stdin = _recorded(out)
     assert stdin == HEAD + msg

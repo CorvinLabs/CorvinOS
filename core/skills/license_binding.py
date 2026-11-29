@@ -41,7 +41,7 @@ class UserLicense:
     """User's license information."""
 
     user_id: str
-    license_tier: str  # "free" | "paid" | "enterprise"
+    license_tier: str  # "free" | "member" ("paid" = legacy member)
     valid_until: Optional[str] = None  # ISO 8601 timestamp
 
 
@@ -54,10 +54,13 @@ class LicenseBindingValidator:
     - Audit all validation operations
     """
 
+    # Exactly two licence tiers (ADR-0700 §1): free < member. "paid" is the
+    # legacy manifest spelling of member. "member" was MISSING (ranked 0) and
+    # "enterprise" was a third tier (review 2026-11-27 C9).
     TIER_HIERARCHY = {
         "free": 0,
-        "paid": 1,
-        "enterprise": 2,
+        "member": 1,
+        "paid": 1,  # legacy alias of member
     }
 
     def __init__(self, audit_chain: Optional[AuditChainWriter] = None):
@@ -92,8 +95,14 @@ class LicenseBindingValidator:
             required_tier = manifest.required_tier()
             user_tier = user_license.license_tier
 
-            # Check tier hierarchy
-            required_level = self.TIER_HIERARCHY.get(required_tier, 0)
+            # Check tier hierarchy. An UNKNOWN required tier fails closed (it
+            # used to rank 0 = free, so any typo made a skill free); an unknown
+            # user tier ranks as free.
+            if required_tier not in self.TIER_HIERARCHY:
+                raise LicenseRequiredError(
+                    f"Skill {manifest.skill_id} declares unknown tier {required_tier!r}"
+                )
+            required_level = self.TIER_HIERARCHY[required_tier]
             user_level = self.TIER_HIERARCHY.get(user_tier, 0)
 
             if user_level < required_level:

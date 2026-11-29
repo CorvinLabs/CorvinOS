@@ -2,7 +2,7 @@
 
 Adds HTTP response headers that disclose:
 1. The AI system that made the routing decision (os.delegation_router)
-2. The user's license tier (free, paid, enterprise)
+2. The user's license tier (free | member — exactly two tiers)
 3. The routing confidence score (0.0–1.0)
 4. The selected engine (haiku, sonnet, opus)
 5. The routing reason (cost_optimized, quality_priority, latency_optimized)
@@ -35,7 +35,7 @@ class RoutingDisclosureHeadersMiddleware(BaseHTTPMiddleware):
 
     Headers added:
     - X-Routed-By: "os.delegation_router" (AI system)
-    - X-User-Tier: "free" | "paid" | "enterprise" (user's license tier)
+    - X-User-Tier: "free" | "member" (user's license tier — exactly two exist)
     - X-Routing-Confidence: "0.78" (0.0–1.0 confidence score)
     - X-Routing-Engine: "haiku" | "sonnet" | "opus" (selected model)
     - X-Routing-Reason: "cost_optimized" | "quality_priority" | "latency_optimized"
@@ -85,7 +85,7 @@ async def add_routing_disclosure_headers(
 
     Args:
         request: FastAPI Request
-        user_tier: "free" | "paid" | "enterprise"
+        user_tier: "free" | "member"
         routing_decision: Optional dict with keys:
             - confidence: float (0.0–1.0)
             - engine: str ("haiku" | "sonnet" | "opus")
@@ -102,7 +102,7 @@ async def add_routing_disclosure_headers(
 # @router.post("/v1/run")
 # async def run_task(request: Request, task: TaskRequest):
 #     # Determine user tier
-#     user_tier = get_user_tier(request)  # e.g., "paid"
+#     user_tier = get_user_tier(request)  # e.g., "member"
 #
 #     # Get routing decision from os.delegation_router skill
 #     routing_decision = await os_delegation_router.execute(task)

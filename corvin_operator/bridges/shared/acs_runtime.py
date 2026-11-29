@@ -4439,6 +4439,24 @@ async def _main_run_async(argv: list[str] | None = None) -> int:
         if k and v:
             override[k.strip()] = v.strip()
 
+    # compute.run (ADR-0700 §2.1): the CLI entry calls ACSRuntime.run directly
+    # and so bypassed run_acs_workflow's charge — a full ACS fan-out per call
+    # on Free (review 2026-11-27 B12). Charge the ONE installation pool first;
+    # an unavailable licence module refuses (fail-closed). A dry run spawns
+    # nothing and is not charged.
+    if not args.dry_run:
+        try:
+            try:  # checkout layout
+                from corvin_operator.license.compute_quota import increment_and_check as _cq  # noqa: PLC0415
+                from corvin_operator.forge.forge.paths import corvin_home as _ch  # noqa: PLC0415
+            except ImportError:  # wheel layout (_vendor/corvin_operator on sys.path)
+                from license.compute_quota import increment_and_check as _cq  # type: ignore  # noqa: PLC0415
+                from forge.paths import corvin_home as _ch  # type: ignore  # noqa: PLC0415
+            _cq(Path(_ch()), channel="cli-workflow", chat_key=f"cli:{Path(args.path).name}")
+        except Exception as exc:  # noqa: BLE001 — over quota, or no licence module
+            print(f"FAIL  compute quota: {type(exc).__name__}: {exc}", file=sys.stderr)
+            return 1
+
     rt = ACSRuntime()
     result = await rt.run(args.path, budget_override=override or None, dry_run=args.dry_run)
 

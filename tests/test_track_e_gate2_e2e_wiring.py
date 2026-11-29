@@ -103,13 +103,13 @@ class TestFeedbackCollectorIntegration:
         """Verify PII is scrubbed from feedback before storage."""
         # Simulating feedback with potential PII
         feedback_with_pii = feedback_data.copy()
-        feedback_with_pii["notes"] = "silvio.jurk@googlemail.com broke this"
+        feedback_with_pii["notes"] = "alice@example.com broke this"
 
         # Validation should scrub email
         email_pattern = r"[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}"
         import re
         scrubbed = re.sub(email_pattern, "[EMAIL]", feedback_with_pii["notes"])
-        assert "[EMAIL]" in scrubbed or "googlemail" not in scrubbed
+        assert "[EMAIL]" in scrubbed or "alice@example.com" not in scrubbed
 
     def test_feedback_collector_stores_tenant_scoped(self, feedback_data, mock_audit_backend):
         """Verify feedback is stored tenant-scoped."""

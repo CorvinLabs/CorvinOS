@@ -6,7 +6,13 @@ ADR-0703 §2: Single import path `from license.capability_api import ...`
 - LicenseDenied(Exception)
 
 Fail contract: enforcement failure resolves to the free allowance.
-Class L from licence JWT (global/license.key), Class N from MC (A2A membership).
+Class L resolves from the licence JWT (global/license.key) — offline-capable,
+ADR-0700 §3. Class N (a2a.network, marketplace.publish) additionally requires
+that the active licence is proven NOT revoked by a revocation list at most
+7 days old (``CLASS_N_MAX_REVOCATION_AGE_S``, ADR-0702 §3.1); no list, a stale
+list or a revoked token denies class N. The ADR-0702 Member Credential (MC,
+7-day, device-bound) is NOT built yet — ``active_credential()`` returns None —
+so class N rests on the licence JWT plus that freshness rule until it lands.
 Audit-first via tenant_audit_chain(), tenant-scoped.
 """
 from __future__ import annotations
@@ -19,26 +25,30 @@ from enum import Enum
 from pathlib import Path
 from typing import Literal, Optional
 
-from corvin_operator.forge.forge.paths import corvin_home
+try:  # checkout layout
+    from corvin_operator.forge.forge.paths import corvin_home
+except ImportError:  # wheel layout: _vendor/corvin_operator on sys.path, not the package
+    from forge.paths import corvin_home  # type: ignore[no-redef]
 # `validate_tenant_id` is NOT in forge.paths — that module keeps a private
 # `_validate_tenant_id` copy (raising ValueError). The canonical validator,
 # the one CLAUDE.md § Multi-tenant Axis names, lives in forge.tenants and
 # raises InvalidTenantID. Importing the non-existent public name made this
 # whole module — and every licensing capability check that goes through
 # it — raise ImportError (2026-09-20 review).
-from corvin_operator.forge.forge.tenants import validate_tenant_id
-from corvin_operator.forge.forge.tenants import current_tenant
+try:  # checkout layout
+    from corvin_operator.forge.forge.tenants import validate_tenant_id
+    from corvin_operator.forge.forge.tenants import current_tenant
+except ImportError:  # wheel layout
+    from forge.tenants import validate_tenant_id  # type: ignore[no-redef]
+    from forge.tenants import current_tenant  # type: ignore[no-redef]
 
 try:
-    from .keyring import RING
-    from .crl import load_crl_state, is_revoked
     from .limits import CAPABILITIES, FREE_TIER
-    from .validator import active_tier
+    from .validator import active_tier, revocation_status_fresh
 except ImportError:
-    # Fallback for test fixtures or standalone usage
-    RING = None
-    load_crl_state = lambda *a, **k: None
-    is_revoked = lambda *a, **k: False
+    # Fallback for test fixtures or standalone usage — fail closed: free tier,
+    # and no class-N capability can prove a fresh revocation status.
+    revocation_status_fresh = lambda *a, **k: False  # noqa: E731
     CAPABILITIES = {
         "compute.run": {"class": "L", "free": {"limit": 10}, "member": {"limit": None}},
         "forge.create": {"class": "L", "free": {"limit": 0}, "member": {"limit": None}},
@@ -174,6 +184,19 @@ def require_capability(
 
     decision_enum, allowed, reason = _evaluate(capability, requested, tier)
 
+    # Class N: a member grant needs a fresh proof of non-revocation (ADR-0702
+    # §3.1 — no list or a list older than 7 days refuses the network). Class L
+    # does not: an authority outage never affects local features (ADR-0700 §3).
+    if (decision_enum == Decision.ALLOW and tier == Tier.MEMBER
+            and _capability_class(capability) == "N"):
+        try:
+            fresh = bool(revocation_status_fresh(CLASS_N_MAX_REVOCATION_AGE_S))
+        except Exception as e:  # noqa: BLE001 — cannot prove → deny
+            _log.warning("class-N revocation check failed: %s", e)
+            fresh = False
+        if not fresh:
+            decision_enum, allowed, reason = Decision.DENY, 0, "revocation_unverified"
+
     # Recorded before it takes effect. A write that does not commit is logged
     # and does NOT change the verdict: ``write_event`` refuses a record whose
     # tenant differs from the PROCESS tenant (AuditTenantMismatch), so in a
@@ -207,6 +230,17 @@ def require_capability(
         allowed=allowed,
         reason=None,
     )
+
+
+#: ADR-0702 §3.1: a revocation list older than this refuses class N.
+CLASS_N_MAX_REVOCATION_AGE_S: float = 7 * 86400.0
+
+
+def _capability_class(capability: str) -> str:
+    try:
+        return str(CAPABILITIES[capability].get("class", ""))
+    except Exception:  # noqa: BLE001
+        return ""
 
 
 def _evaluate(capability: str, requested: int, tier: Tier):

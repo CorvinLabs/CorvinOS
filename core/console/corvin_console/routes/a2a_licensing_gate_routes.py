@@ -114,7 +114,7 @@ class VerificationResultResponse(BaseModel):
 class CredentialIssueRequest(BaseModel):
     """API request to issue a credential."""
     member_id: str
-    license_tier: str  # "free", "member", "enterprise"
+    license_tier: str  # "free" | "member" (anything else is refused)
     validity_days: int = Field(90, ge=MIN_VALIDITY_DAYS, le=MAX_VALIDITY_DAYS)
     metadata: Optional[Dict[str, Any]] = None
     # The member's own RSA public key (PEM). Preferred: no private key then
@@ -243,6 +243,38 @@ def _owner_read(
     return _require_owner(rec)
 
 
+def _require_a2a_network(rec: session_auth.SessionRecord, entry_point: str) -> None:
+    """A2A delegation is class N, member-only (ADR-0700 §2.1, ADR-0702).
+
+    Without this, an owner of a FREE install could issue itself "member"
+    credentials from its own local authority and have them verified as
+    delegation-capable (review 2026-11-27 B3/C1/C2). Fail-closed: an
+    unavailable licence module refuses too.
+    """
+    try:
+        try:  # checkout layout
+            from corvin_operator.license.capability_api import (  # noqa: PLC0415
+                LicenseDenied,
+                require_capability,
+            )
+        except ImportError:  # wheel layout (_vendor/corvin_operator on sys.path)
+            from license.capability_api import (  # type: ignore  # noqa: PLC0415
+                LicenseDenied,
+                require_capability,
+            )
+    except ImportError:
+        raise HTTPException(status_code=503, detail={
+            "error": "licence_check_unavailable"}) from None
+    try:
+        require_capability("a2a.network", requested=1,
+                           tenant_id=rec.tenant_id, entry_point=entry_point)
+    except LicenseDenied as exc:
+        raise HTTPException(status_code=402, detail={
+            "error": "license_required", "capability": "a2a.network",
+            "reason": exc.reason,
+        }) from None
+
+
 # ============================================================================
 # API Routes
 # ============================================================================
@@ -267,6 +299,7 @@ def verify_signed_task(
     Returns:
         VerificationResultResponse with validation details
     """
+    _require_a2a_network(rec, "http:/v1/licensing/a2a/verify")
     verifier, _authority = _tenant_services(rec)
 
     try:
@@ -320,6 +353,8 @@ def issue_credential(
     Returns:
         CredentialResponse with issued credential details
     """
+    if request.license_tier != "free":
+        _require_a2a_network(rec, "http:/v1/licensing/a2a/credential/issue")
     _verifier, authority = _tenant_services(rec)
 
     try:

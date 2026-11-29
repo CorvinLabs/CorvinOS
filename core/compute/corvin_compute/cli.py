@@ -439,6 +439,21 @@ async def _cmd_serve(args: argparse.Namespace) -> int:
 
 
 def _cmd_submit(args: argparse.Namespace) -> int:
+    # compute.run (ADR-0700 §2.1): this shipped subcommand submitted straight
+    # to the worker socket and was never charged (review 2026-11-27 B4).
+    # Charge the ONE installation pool; refuse when the licence module is
+    # unavailable (fail-closed).
+    try:
+        try:  # checkout layout
+            from corvin_operator.license.compute_quota import increment_and_check as _cq  # noqa: PLC0415
+            from corvin_operator.forge.forge.paths import corvin_home as _ch  # noqa: PLC0415
+        except ImportError:  # wheel layout (_vendor/corvin_operator on sys.path)
+            from license.compute_quota import increment_and_check as _cq  # type: ignore  # noqa: PLC0415
+            from forge.paths import corvin_home as _ch  # type: ignore  # noqa: PLC0415
+        _cq(Path(_ch()), channel="cli-compute", chat_key=f"cli:{args.tenant}")
+    except Exception as exc:  # noqa: BLE001
+        print(f"compute quota refused the submit: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return 3
     home = Path(args.corvin_home)
     socket_path = Path(args.socket) if args.socket \
         else _default_socket_path(home, args.tenant)

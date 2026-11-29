@@ -85,6 +85,17 @@ def fetch_and_cache(
         manifest = json.loads(manifest_json)
     except Exception:
         return None
+    if not isinstance(manifest, dict):
+        return None
+
+    # Monotonicity (review 2026-11-27 A4): a verified manifest that is OLDER
+    # than one already accepted is a rollback (it could un-revoke a kid) and is
+    # refused. The revoked_kids seen so far are kept as a union in the floor
+    # file, so neither a rollback nor cache staleness ever un-revokes a kid.
+    if not _accept_into_floor(corvin_home, manifest):
+        log.warning("manifest: older than the accepted floor — refused (rollback)")
+        _audit("license.manifest_sig_invalid")
+        return None
 
     # FND-04: cache the ORIGINAL signed bytes + the signature, so the cache can
     # be re-verified on read. Do NOT inject _fetched_at into the JSON (that
@@ -118,6 +129,97 @@ def fetch_and_cache(
         log.warning("manifest: cache write failed (%s)", exc)
 
     return manifest
+
+
+# ── Monotonic floor (serial / issued_at + revoked_kids union) ────────────────
+
+_FLOOR_FILENAME = "license_manifest_floor.json"
+
+
+def _floor_path(corvin_home: Path | None = None) -> Path:
+    return _cache_path(corvin_home).with_name(_FLOOR_FILENAME)
+
+
+def _manifest_order(manifest: dict[str, Any]) -> int:
+    """The manifest's monotonic order key: ``serial`` if present, else ``issued_at``."""
+    for key in ("serial", "issued_at"):
+        v = manifest.get(key)
+        if isinstance(v, int) and not isinstance(v, bool) and v >= 0:
+            return v
+    return -1  # no order key: cannot prove freshness, but cannot prove rollback either
+
+
+_CORRUPT = object()
+
+
+def _read_floor(corvin_home: Path | None = None) -> "dict[str, Any] | object":
+    """The floor dict; an empty floor when absent; ``_CORRUPT`` when present but unusable."""
+    p = _floor_path(corvin_home)
+    if not p.exists():
+        return {"order": -1, "revoked_kids": []}
+    try:
+        d = json.loads(p.read_text(encoding="utf-8"))
+        if (isinstance(d, dict) and isinstance(d.get("order", -1), int)
+                and isinstance(d.get("revoked_kids", []), list)):
+            return d
+    except Exception:  # noqa: BLE001
+        pass
+    return _CORRUPT
+
+
+def _accept_into_floor(corvin_home: Path | None, manifest: dict[str, Any]) -> bool:
+    """False if ``manifest`` is older than the accepted floor; else record it."""
+    floor = _read_floor(corvin_home)
+    if floor is _CORRUPT:
+        # A present but unusable floor fails CLOSED: refuse new manifests (the
+        # cached one keeps being enforced) rather than overwrite and lose the
+        # revoked-kid union (review 2026-11-27 R2-A10).
+        log.warning("manifest: floor file unreadable — refusing manifest updates")
+        return False
+    order = _manifest_order(manifest)
+    prev = floor.get("order", -1)
+    if isinstance(prev, int) and prev >= 0 and (order < 0 or order < prev):
+        return False  # older, or no order key once an order is established
+    seen = {k for k in floor.get("revoked_kids", []) if isinstance(k, str)}
+    new = manifest.get("revoked_kids", [])
+    if isinstance(new, list):
+        seen |= {k for k in new if isinstance(k, str)}
+    try:
+        _floor_path(corvin_home).parent.mkdir(parents=True, exist_ok=True)
+        _atomic_write(
+            _floor_path(corvin_home),
+            json.dumps({"order": max(order, prev if isinstance(prev, int) else -1),
+                        "revoked_kids": sorted(seen)}).encode("utf-8"),
+        )
+    except Exception as exc:  # noqa: BLE001
+        log.warning("manifest: floor write failed (%s)", exc)
+    return True
+
+
+def revoked_kids(corvin_home: Path | None = None) -> set[str]:
+    """Every kid ever revoked by a verified manifest (union; never shrinks).
+
+    The cached manifest's list (if its signature verifies) plus the persisted
+    union — a stale or deleted cache can only MISS a new revocation, never
+    un-revoke an old one.
+    """
+    floor = _read_floor(corvin_home)
+    out = ({k for k in floor.get("revoked_kids", []) if isinstance(k, str)}
+           if isinstance(floor, dict) else set())
+    m = load_cached_manifest(corvin_home)
+    if m is not None and isinstance(m.get("revoked_kids"), list):
+        out |= {k for k in m["revoked_kids"] if isinstance(k, str)}
+    return out
+
+
+def refresh_if_older_than(max_age_s: float, corvin_home: Path | None = None) -> None:
+    """Fetch the manifest when the cache is absent or older than ``max_age_s``."""
+    try:
+        age = time.time() - _cache_path(corvin_home).stat().st_mtime
+    except OSError:
+        age = float("inf")
+    if age > max_age_s:
+        fetch_and_cache(corvin_home)
 
 
 # ── Load cached ───────────────────────────────────────────────────────────────

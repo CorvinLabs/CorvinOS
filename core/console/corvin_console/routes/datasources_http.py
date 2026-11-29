@@ -527,8 +527,24 @@ def register_http_adapter(
         "updated_at": time.time(),
     }
 
+    # datasource.connections_concurrent (ADR-0700 §2.1): one pool with the DSI v1
+    # connections, counted and written under the same slot lock (review
+    # 2026-11-27 B6). An update of an existing adapter is not a new slot.
     try:
-        _write_adapter(rec.tenant_id, adapter_id, manifest)
+        from corvin_compute.fabric.datasources.registry import connection_slot  # noqa: PLC0415
+    except ImportError:
+        raise HTTPException(http_status.HTTP_503_SERVICE_UNAVAILABLE,
+                            "licence check unavailable (fail-closed)") from None
+    _home = _forge_paths.tenant_global_dir(rec.tenant_id).parents[2]
+    try:
+        with connection_slot(_home, rec.tenant_id, replaces_existing=bool(is_update),
+                             entry_point="http:/data-sources/adapters/http"):
+            _write_adapter(rec.tenant_id, adapter_id, manifest)
+    except PermissionError as exc:
+        raise HTTPException(http_status.HTTP_402_PAYMENT_REQUIRED, {
+            "error": "license_limit", "feature": "datasource.connections_concurrent",
+            "msg": str(exc),
+        }) from None
     except OSError as exc:
         raise HTTPException(http_status.HTTP_500_INTERNAL_SERVER_ERROR, "storage error") from exc
 

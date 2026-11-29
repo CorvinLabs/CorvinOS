@@ -72,6 +72,12 @@ class Capability:
         claims = self._sob.get_claims()
         if claims is None:
             return None
+        # Two tiers only (ADR-0700 §1): a feature config is honoured for the
+        # member tier ONLY — a signed per-customer ``features`` dict on any
+        # other tier would be an intermediate entitlement (review 2026-11-27 R2-C5).
+        from .validator import canonical_tier  # noqa: PLC0415
+        if canonical_tier(str(claims.get("tier", "free"))) != "member":
+            return None
         features = claims.get("features")
         if not isinstance(features, dict):
             return None
@@ -95,32 +101,11 @@ class Capability:
         claims = self._sob.get_claims()
         if claims is None:
             return FREE_TIER.get(feature, 0)
-        limits = claims.get("limits", {})
-        if isinstance(limits, dict) and feature in limits:
-            val = limits[feature]
-            # ADR-0144 string-coercion guard (mirrors validator._resolve_limit):
-            # a string value in the signed limits dict (e.g. "9999") would coerce
-            # via int() in assert_limit and silently grant an arbitrary cap. Reject
-            # strings — fall through to the tier default so the mis-serialised value
-            # has no effect. None, bool, int, float, and list are all valid types.
-            if isinstance(val, str):
-                pass  # fall through to tier/free-tier default below
-            elif (
-                isinstance(val, (int, float))
-                and not isinstance(val, bool)
-                and val < 0
-            ):
-                # ADR-0144 negative-limit guard: int(-1) makes any `requested > limit`
-                # check behave pathologically; clamp to 0 so the denial is explicit
-                # and audit-visible rather than a silent over-grant or silent DoS.
-                return 0
-            else:
-                return val
-        tier = claims.get("tier", "free")
-        tier_limits = TIER_RESOURCE_LIMITS.get(tier, {})
-        if feature in tier_limits:
-            return tier_limits[feature]
-        return FREE_TIER.get(feature, 0)
+        # ONE resolution rule for every licence source (review 2026-11-27 C4):
+        # the canonical tier (free | member) sets the envelope, and a signed
+        # per-customer value may only tighten it — never an intermediate tier.
+        from .validator import _resolve_limit  # noqa: PLC0415
+        return _resolve_limit(feature, claims)
 
     def assert_limit(self, feature: str, requested: Any = 1) -> None:
         """Raise ``LicenseLimitError`` when requested exceeds the limit.

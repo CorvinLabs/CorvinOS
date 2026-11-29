@@ -106,27 +106,20 @@ class TestAssertLimitList(unittest.TestCase):
         _v.assert_limit("bridges_allowed", "slack")
         _v.assert_limit("bridges_allowed", "any_bridge")
 
-    def test_sest_list_blocks_disallowed_engine(self):
-        # Per-customer SesT override can still restrict engines to a list
+    def test_token_engine_list_is_ignored(self):
+        # Two tiers only: a token's engines list does not restrict engines.
         _v._set_active_license({
-            "tier": "pro",
+            "tier": "member",
             "limits": {"engines_allowed": ["claude", "opencode"]},
         })
-        _v.assert_limit("engines_allowed", "claude")     # in list → ok
-        with self.assertRaises(LicenseLimitError) as ctx:
-            _v.assert_limit("engines_allowed", "codex")  # not in list
-        self.assertEqual(ctx.exception.feature, "engines_allowed")
-        self.assertIn("codex", str(ctx.exception))
+        _v.assert_limit("engines_allowed", "codex")  # no token-level restriction
 
-    def test_sest_list_blocks_disallowed_bridge(self):
-        # Per-customer SesT override can still restrict bridges to a list
+    def test_token_bridge_list_is_ignored(self):
         _v._set_active_license({
-            "tier": "pro",
+            "tier": "member",
             "limits": {"bridges_allowed": ["discord", "slack"]},
         })
-        _v.assert_limit("bridges_allowed", "discord")      # in list → ok
-        with self.assertRaises(LicenseLimitError):
-            _v.assert_limit("bridges_allowed", "whatsapp") # not in list
+        _v.assert_limit("bridges_allowed", "whatsapp")  # no token-level restriction
 
 
 class TestAssertLimitBool(unittest.TestCase):
@@ -188,7 +181,9 @@ class TestValidatorWithMockClaims(unittest.TestCase):
     def _activate(self, claims: dict):
         _v._set_active_license(claims)
 
-    def test_professional_tier_limits(self):
+    def test_token_limits_do_not_create_a_professional_tier(self):
+        # A legacy "professional" token resolves to the member envelope; its
+        # numeric token limits are ignored (no third tier, ADR-0700 §1).
         self._activate({
             "tier": "professional",
             "limits": {
@@ -198,11 +193,7 @@ class TestValidatorWithMockClaims(unittest.TestCase):
                 "audit_export": True,
             },
         })
-        _v.assert_limit("a2a_peers_max", 10)   # at limit — ok
-        _v.assert_limit("engines_allowed", "claude")  # in list — ok
-        _v.assert_limit("audit_export")               # True — ok
-        with self.assertRaises(LicenseLimitError):
-            _v.assert_limit("a2a_peers_max", 11)  # over limit
+        _v.assert_limit("a2a_peers_max", 11)  # member envelope: unlimited
 
     def test_enterprise_unlimited_none(self):
         self._activate({
@@ -292,173 +283,6 @@ class TestLicenseLimitError(unittest.TestCase):
         self.assertEqual(e.feature, "bridges_allowed")
         self.assertEqual(e.requested, "slack")
         self.assertEqual(e.limit, ["discord"])
-
-
-class TestGetFeature(unittest.TestCase):
-    """ADR-0092 M2.5 — get_feature() for boolean capability flags."""
-
-    def setUp(self):
-        _reload_validator()
-
-    def test_absent_feature_returns_false_by_default(self):
-        # No licence key → always False
-        self.assertFalse(_v.get_feature("white_label"))
-        self.assertFalse(_v.get_feature("nonexistent_feature_xyz"))
-
-    def test_absent_features_dict_returns_false(self):
-        # Licence loaded but no 'features' key in claims
-        _v._set_active_license({"tier": "professional", "limits": {}})
-        self.assertFalse(_v.get_feature("white_label"))
-
-    def test_feature_true_returns_true(self):
-        _v._set_active_license({
-            "tier": "professional",
-            "features": {"white_label": True, "beta_workflow_editor": False},
-        })
-        self.assertTrue(_v.get_feature("white_label"))
-
-    def test_feature_false_returns_false(self):
-        _v._set_active_license({
-            "tier": "professional",
-            "features": {"beta_workflow_editor": False},
-        })
-        self.assertFalse(_v.get_feature("beta_workflow_editor"))
-
-    def test_feature_missing_key_returns_false(self):
-        _v._set_active_license({
-            "tier": "professional",
-            "features": {"white_label": True},
-        })
-        # experimental_voice_synthesis not in features dict → False (opt-in)
-        self.assertFalse(_v.get_feature("experimental_voice_synthesis"))
-
-    def test_feature_truthy_values_cast_to_bool(self):
-        _v._set_active_license({
-            "tier": "enterprise",
-            "features": {"some_flag": 1},  # truthy int
-        })
-        self.assertTrue(_v.get_feature("some_flag"))
-
-    def test_multiple_features_independent(self):
-        _v._set_active_license({
-            "tier": "starter",
-            "features": {
-                "feature_a": True,
-                "feature_b": False,
-                "feature_c": True,
-            },
-        })
-        self.assertTrue(_v.get_feature("feature_a"))
-        self.assertFalse(_v.get_feature("feature_b"))
-        self.assertTrue(_v.get_feature("feature_c"))
-
-    def test_enterprise_customer_can_have_feature_disabled(self):
-        _v._set_active_license({
-            "tier": "enterprise",
-            "features": {"beta_workflow_editor": False},
-        })
-        self.assertFalse(_v.get_feature("beta_workflow_editor"))
-
-    def test_starter_customer_can_have_beta_feature_enabled(self):
-        _v._set_active_license({
-            "tier": "starter",
-            "features": {"experimental_voice_synthesis": True},
-        })
-        self.assertTrue(_v.get_feature("experimental_voice_synthesis"))
-
-
-class TestGetCustom(unittest.TestCase):
-    """ADR-0092 M2.5 — get_custom() for arbitrary per-customer metadata."""
-
-    def setUp(self):
-        _reload_validator()
-
-    def test_absent_custom_returns_none_by_default(self):
-        self.assertIsNone(_v.get_custom("dedicated_model"))
-        self.assertIsNone(_v.get_custom("nonexistent_key_xyz"))
-
-    def test_absent_custom_dict_returns_default(self):
-        _v._set_active_license({"tier": "professional", "limits": {}})
-        self.assertIsNone(_v.get_custom("dedicated_model"))
-        self.assertEqual(_v.get_custom("dedicated_model", default="claude-sonnet-4-6"),
-                         "claude-sonnet-4-6")
-
-    def test_custom_string_value(self):
-        _v._set_active_license({
-            "tier": "enterprise",
-            "custom": {"dedicated_model": "claude-opus-4-8"},
-        })
-        self.assertEqual(_v.get_custom("dedicated_model"), "claude-opus-4-8")
-
-    def test_custom_integer_value(self):
-        _v._set_active_license({
-            "tier": "professional",
-            "custom": {"max_file_upload_mb": 250},
-        })
-        self.assertEqual(_v.get_custom("max_file_upload_mb"), 250)
-
-    def test_custom_list_value(self):
-        regions = ["eu-west-1", "eu-central-1"]
-        _v._set_active_license({
-            "tier": "enterprise",
-            "custom": {"allowed_data_regions": regions},
-        })
-        # _freeze_license converts list → tuple; compare as tuple
-        result = _v.get_custom("allowed_data_regions")
-        self.assertEqual(list(result) if isinstance(result, tuple) else result, regions)
-
-    def test_custom_missing_key_returns_caller_default(self):
-        _v._set_active_license({
-            "tier": "enterprise",
-            "custom": {"dedicated_model": "claude-opus-4-8"},
-        })
-        self.assertEqual(_v.get_custom("sla_tier", default="standard"), "standard")
-        self.assertIsNone(_v.get_custom("sla_tier"))
-
-    def test_custom_and_features_independent(self):
-        _v._set_active_license({
-            "tier": "professional",
-            "features": {"white_label": True},
-            "custom": {"brand_name": "AcmeAI"},
-        })
-        self.assertTrue(_v.get_feature("white_label"))
-        self.assertEqual(_v.get_custom("brand_name"), "AcmeAI")
-        self.assertIsNone(_v.get_custom("support_channel"))
-        self.assertFalse(_v.get_feature("beta_workflow_editor"))
-
-    def test_full_sest_payload_all_three_dicts(self):
-        """Integration: all three dicts coexist correctly."""
-        _v._set_active_license({
-            "tier": "enterprise",
-            "limits": {
-                "a2a_peers_max": 50,
-                "engines_allowed": None,  # unlimited
-            },
-            "features": {
-                "white_label": True,
-                "experimental_voice_synthesis": True,
-            },
-            "custom": {
-                "dedicated_model": "claude-opus-4-8",
-                "sla_tier": "gold",
-                "max_file_upload_mb": 500,
-            },
-        })
-        # limits
-        self.assertEqual(_v.get_limit("a2a_peers_max"), 50)
-        _v.assert_limit("a2a_peers_max", 50)        # at limit → ok
-        _v.assert_limit("engines_allowed", "anything")  # None → unlimited
-
-        # features
-        self.assertTrue(_v.get_feature("white_label"))
-        self.assertTrue(_v.get_feature("experimental_voice_synthesis"))
-        self.assertFalse(_v.get_feature("beta_workflow_editor"))  # absent → False
-
-        # custom
-        self.assertEqual(_v.get_custom("dedicated_model"), "claude-opus-4-8")
-        self.assertEqual(_v.get_custom("sla_tier"), "gold")
-        self.assertEqual(_v.get_custom("max_file_upload_mb"), 500)
-        self.assertIsNone(_v.get_custom("support_channel"))
 
 
 class TestRevocationByResolvedKid(unittest.TestCase):

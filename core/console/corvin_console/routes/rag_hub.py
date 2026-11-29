@@ -158,6 +158,7 @@ async def get_provider(
 
 
 # ── Publishing ─────────────────────────────────────────────
+from ._rag_license_gate import serialized_rag_write as _serialized_rag_write  # noqa: E402
 
 @router.post("/providers")
 async def publish_provider(
@@ -441,6 +442,7 @@ async def get_reviews(
 # ── Import / Export ────────────────────────────────────────
 
 @router.post("/import")
+@_serialized_rag_write
 async def import_provider(
     req: dict[str, Any],
     _session: Annotated[session_auth.SessionRecord, Depends(require_csrf)],

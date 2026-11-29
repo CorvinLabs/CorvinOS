@@ -420,7 +420,6 @@ def test_real_tree_missed_roots():
     """Review R5-3 on the real tree."""
     _, live, roots, _ = _real()
     assert REPO / "core/compute/corvin_compute/__main__.py" in roots   # corvin-compute@.service
-    assert REPO / "tools/loop_a_pipeline.py" in roots                  # tools/systemd/corvin-loop-a.service
     assert REPO / "corvin_operator/voice/scripts/voice_audit.py" in roots   # continued ExecStart
 
 
@@ -428,8 +427,7 @@ def test_real_tree_stdlib_namesakes_are_not_linked():
     """Review R5-1 on the real tree: these were reachable only as stdlib
     namesakes (``types``, ``queue``, ``platform``)."""
     idx, live, _, _ = _real()
-    for rel in ("core/skills/os_skills/video_producer/types.py", "core/queue/__init__.py",
-                "core/platform/__init__.py"):
+    for rel in ("core/queue/__init__.py", "core/platform/__init__.py"):
         assert REPO / rel not in live, rel
     src = REPO / "corvin_operator/bridges/shared/adapter.py"
     assert idx.resolve("types", src) == [] and idx.resolve("queue", src) == []

@@ -19,7 +19,7 @@ Covers:
 #
 # Until 2026-09-20 this presented as a COLLECTION ERROR in every full run, so
 # the file was invisible rather than pending. The live Video Producer surface
-# IS covered: tests/skills/video_producer/ and
+# IS covered: the plugin's own test suite (Corvin-Marketplace, plugins/buildin/media/corvintv/tests) and
 # tests/skills/test_video_producer_phase1.py collect 72 tests against the
 # real API. Delete this guard in the commit that introduces the model, or
 # delete the file if the design stays as it is.
@@ -27,7 +27,7 @@ import pytest
 
 pytest.skip(
     "VideoProducerRequest does not exist on main; the console route takes "
-    "CreateJobRequest(task: str). See tests/skills/video_producer/ for the "
+    "CreateJobRequest(task: str). See the plugin's own test suite (Corvin-Marketplace, plugins/buildin/media/corvintv/tests) for the "
     "coverage that runs.",
     allow_module_level=True,
 )

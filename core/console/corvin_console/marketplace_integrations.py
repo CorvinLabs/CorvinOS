@@ -52,7 +52,6 @@ class MarketplaceIntegrations:
         badge_map = {
             "free": {"label": "FREE", "color": "gray"},
             "member": {"label": "MEMBER", "color": "blue"},
-            "enterprise": {"label": "ENTERPRISE", "color": "purple"},
         }
 
         badge = badge_map.get(tier.lower(), {"label": "UNKNOWN", "color": "gray"})
@@ -190,7 +189,6 @@ class MarketplaceIntegrations:
         tier_models = {
             "free": ["claude-haiku-4-5", "claude-sonnet-3"],
             "member": ["claude-haiku-4-5", "claude-sonnet-3", "claude-opus-4"],
-            "enterprise": ["claude-haiku-4-5", "claude-sonnet-3", "claude-opus-4"],
         }
 
         available_models = tier_models.get(tier_filter.lower(), [])

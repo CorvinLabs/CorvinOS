@@ -40,9 +40,8 @@ _SAVED: dict = {}
 def setUpModule() -> None:
     # Same isolation as test_a2a_worker.py: the license quota modules are
     # treated as absent and L44 (which would spawn the real CLI) permits.
-    for name in ("license.compute_quota", "license.limits"):
-        _SAVED[name] = sys.modules.get(name)
-        sys.modules[name] = None  # type: ignore[assignment]
+    import _a2a_quota_stub  # allowing stub: the worker refuses when the module is missing
+    _SAVED.update(_a2a_quota_stub.install())
     _SAVED["_l44"] = mock.patch.object(spawn_gates, "check_l44", lambda *a, **k: None)
     _SAVED["_l44"].start()
 

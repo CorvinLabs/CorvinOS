@@ -7,7 +7,7 @@ Capabilities (8 + room for 2 more in M3):
   1. egress-paid-preset (L35, M1 base) — allowlist for paid EU_PRODUCTION
   2. a2a-sestoken (ADR-0103) — network membership credential
   3–5. mcp-auth-imagegen, mcp-auth-slack, mcp-auth-custom (paid MCP)
-  6–7. cls-tier-b-key, cls-tier-c-key (ADR-0156 CLS activation)
+  (6–7. cls-tier-b/c keys removed 2026-11-27 — tier alone decides, ADR-0700)
   8. [reserved for future]
 
 Each capability dict includes: version, expiry (ttl from derivation), and
@@ -200,64 +200,10 @@ class MCPAuthCapability:
             return None
 
 
-# ADR-0156 — Custom-Layer (CLS) Tier-B/C activation
-
-@dataclass
-class CLSActivationCapability:
-    """Custom-Layer activation key for Tier-B/C features.
-
-    Plaintext schema:
-    {
-      "capability_id": "cls-tier-<b|c>-key",
-      "version": 1,
-      "expires_at_epoch_k": <k>,
-      "tier": "B" | "C",
-      "max_concurrent_layers": <N>,
-      "allowed_tools": ["list", "of", "tool", "namespaces"],
-      "allowed_skills": ["list", "of", "skill", "namespaces"]
-    }
-
-    Unwrap failure → fall back to free tier (fail-closed).
-    """
-    capability_id: str = ""
-    version: int = 1
-    expires_at_epoch_k: int = 0
-    tier: str = "B"
-    max_concurrent_layers: int = 1
-    allowed_tools: list[str] = None
-    allowed_skills: list[str] = None
-
-    def __post_init__(self) -> None:
-        if self.allowed_tools is None:
-            self.allowed_tools = []
-        if self.allowed_skills is None:
-            self.allowed_skills = []
-
-    def to_dict(self) -> dict[str, Any]:
-        return {
-            "capability_id": self.capability_id,
-            "version": self.version,
-            "expires_at_epoch_k": self.expires_at_epoch_k,
-            "tier": self.tier,
-            "max_concurrent_layers": self.max_concurrent_layers,
-            "allowed_tools": self.allowed_tools,
-            "allowed_skills": self.allowed_skills,
-        }
-
-    @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> CLSActivationCapability | None:
-        try:
-            return cls(
-                capability_id=str(data.get("capability_id", "")),
-                version=int(data.get("version", 1)),
-                expires_at_epoch_k=int(data.get("expires_at_epoch_k", 0)),
-                tier=str(data.get("tier", "B")),
-                max_concurrent_layers=int(data.get("max_concurrent_layers", 1)),
-                allowed_tools=list(data.get("allowed_tools", [])),
-                allowed_skills=list(data.get("allowed_skills", [])),
-            )
-        except (KeyError, ValueError, TypeError):
-            return None
+# ADR-0156 CLS activation keys (per-customer max layers / tool and skill
+# allow-lists) were removed 2026-11-27: an intermediate entitlement set beside
+# free/member, with no consumer (layers.custom_bc is decided by the tier alone,
+# ADR-0700 §2.1; review 2026-11-27 R2-C6).
 
 
 # Capability factory (dispatch by label)
@@ -276,7 +222,5 @@ def create_capability_from_dict(
         return A2ASesTokenCapability.from_dict(plaintext)
     elif capability_label.startswith("mcp-auth-"):
         return MCPAuthCapability.from_dict(plaintext)
-    elif capability_label.startswith("cls-tier-"):
-        return CLSActivationCapability.from_dict(plaintext)
     else:
         return None

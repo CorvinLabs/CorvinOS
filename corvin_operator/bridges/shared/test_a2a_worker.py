@@ -51,9 +51,8 @@ def setUpModule() -> None:
     """Poison the license compute-quota module so spawn_a2a_worker treats it
     as absent (ImportError → fail-open) — see the note near the imports
     above for why this must not happen at module-import/collection time."""
-    for name in ("license.compute_quota", "license.limits"):
-        _SAVED_LICENSE_MODULES[name] = sys.modules.get(name)
-        sys.modules[name] = None  # type: ignore[assignment]
+    import _a2a_quota_stub  # allowing stub: the worker refuses when the module is missing
+    _SAVED_LICENSE_MODULES.update(_a2a_quota_stub.install())
     _L44_PATCH.start()
 
 

@@ -153,6 +153,17 @@ def _is_throwaway_home() -> bool:
 
 
 def main() -> int:
+    # Review 2026-11-27 (R2-B4): the bypass made this shipped module a one-command
+    # way to run a working A2A instance on a Free install. It is now (a) excluded
+    # from the wheel (hatch_build._BRIDGE_WHEEL_SKIP_NAMES) and (b) refused unless
+    # CORVIN_HOME is a throwaway test home — the same rule as E2E_SKIP_L44 below.
+    if not _is_throwaway_home():
+        print(
+            "a2a_e2e_host: refused - this test host bypasses the member-only A2A gate "
+            "and runs only with CORVIN_HOME set under /tmp (a throwaway test home).",
+            file=sys.stderr,
+        )
+        return 2
     ap_ = argparse.ArgumentParser()
     ap_.add_argument("--control-port", type=int, required=True)
     args = ap_.parse_args()

@@ -1,7 +1,7 @@
 """Tier-Based Gating for Model Access (k=3, ADR-0700 Phase 2).
 
 Implements:
-1. Tier enforcement: FREE/MEMBER/ENTERPRISE tiers
+1. Tier enforcement: FREE/MEMBER — exactly two tiers (ADR-0700 §1)
 2. Forge = MEMBER-only (Opus unavailable to FREE)
 3. Model availability by tier
 4. Tier downgrade on quota expire (hard cutoff at UTC midnight)
@@ -27,7 +27,7 @@ class UserTier(str, Enum):
     """User subscription tier."""
     FREE = "free"           # Community (50 req/day, 100k tok/day)
     MEMBER = "member"       # Paid (unlimited)
-    ENTERPRISE = "enterprise"  # Custom (negotiated limits)
+    # No third tier: "enterprise" was removed 2026-11-27 (two-tier rule).
 
 
 @dataclass(frozen=True)
@@ -47,7 +47,6 @@ class TierEnforcer:
     Rules:
     - FREE: Haiku, Sonnet only (no Opus)
     - MEMBER: All models (Haiku, Sonnet, Opus)
-    - ENTERPRISE: Custom (all by default)
 
     Tier downgrade: On quota expire (UTC midnight), automatically downgrade
     users to FREE tier.
@@ -83,15 +82,15 @@ class TierEnforcer:
         return {
             "claude-opus-4": TierModel(
                 model_id="claude-opus-4",
-                available_in={UserTier.MEMBER, UserTier.ENTERPRISE},
+                available_in={UserTier.MEMBER},
             ),
             "claude-sonnet-3": TierModel(
                 model_id="claude-sonnet-3",
-                available_in={UserTier.FREE, UserTier.MEMBER, UserTier.ENTERPRISE},
+                available_in={UserTier.FREE, UserTier.MEMBER},
             ),
             "claude-haiku-4-5": TierModel(
                 model_id="claude-haiku-4-5",
-                available_in={UserTier.FREE, UserTier.MEMBER, UserTier.ENTERPRISE},
+                available_in={UserTier.FREE, UserTier.MEMBER},
             ),
         }
 
@@ -128,12 +127,12 @@ class TierEnforcer:
             user_tier = self._user_tiers.get(user_id, UserTier.FREE)
 
             # Check tier expiry
-            if user_tier != UserTier.ENTERPRISE:
-                expire_date = self._tier_expire_date.get(user_id)
-                if expire_date and datetime.utcnow() >= expire_date:
-                    # Auto-downgrade to FREE
-                    user_tier = UserTier.FREE
-                    self._user_tiers[user_id] = user_tier
+            # Every tier can expire (there is no exempt third tier).
+            expire_date = self._tier_expire_date.get(user_id)
+            if expire_date and datetime.utcnow() >= expire_date:
+                # Auto-downgrade to FREE
+                user_tier = UserTier.FREE
+                self._user_tiers[user_id] = user_tier
 
             # Get model availability
             if model_id not in self._model_availability:
@@ -184,7 +183,7 @@ class TierEnforcer:
 
         Args:
             user_id: User ID
-            tier: NEW tier (FREE/MEMBER/ENTERPRISE)
+            tier: NEW tier (FREE/MEMBER)
             expire_days: Days until tier expires (None = no expiry)
 
         Returns:

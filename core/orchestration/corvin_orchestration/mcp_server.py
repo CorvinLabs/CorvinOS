@@ -244,6 +244,27 @@ def _slot_dir(tenant_id: str) -> Path:
     return _tenant_home(tenant_id) / "workflows" / _SLOT_DIRNAME
 
 
+
+def _charge_compute_direct(tenant_id: str, sid_fp: str, *, audit_action: str = "",
+                           channel: str = "mcp-workflows") -> None:
+    """Charge one compute_units_per_day unit without the console gate (fail-closed).
+
+    Raises on an exhausted quota AND when the licence package cannot be
+    imported — the caller turns any exception into a license_limit answer.
+    """
+    del sid_fp, audit_action
+    try:
+        from corvin_operator.license.compute_quota import increment_and_check as cq  # noqa: PLC0415
+        from corvin_operator.forge.forge.paths import corvin_home as ch  # noqa: PLC0415
+    except ImportError:
+        try:
+            from license.compute_quota import increment_and_check as cq  # type: ignore  # noqa: PLC0415
+            from forge.paths import corvin_home as ch  # type: ignore  # noqa: PLC0415
+        except ImportError as exc:
+            raise RuntimeError("compute quota unavailable (fail-closed)") from exc
+    from pathlib import Path as _P  # noqa: PLC0415
+    cq(_P(ch()), channel=channel, chat_key=f"{channel}:{tenant_id}")
+
 class _SlotLock:
     """Exclusive, bounded lock on ``<slot dir>/.lock`` (POSIX flock, Windows
     msvcrt range lock). Raises ``TimeoutError`` at the deadline - the caller
@@ -1279,8 +1300,8 @@ class OrchestrationServer:
         # engine (agent nodes, fan_out, delegation_loop manager/workers, etc.)
         # but was missing compute_units_per_day + chat_turns_per_day gates —
         # a second EXECUTE path bypassing the meter the console routes enforce.
-        # Charge fail-CLOSED here, before engine construction. License-module-
-        # absent is fail-open (boot self_test covers genuine absence).
+        # Charge fail-CLOSED here, before engine construction — also when the
+        # console gate or the licence module is absent.
         # Derive sid_fingerprint from caller identity (MCP caller_channel_id).
         _sid_fp = (self.caller_channel_id or tenant_id)[:32] or tenant_id
         try:
@@ -1289,7 +1310,10 @@ class OrchestrationServer:
                 enforce_chat_turns as _mcp_enforce_chat,  # noqa: PLC0415
             )
         except ImportError:
-            _mcp_enforce_compute = None  # type: ignore[assignment]
+            # Fail CLOSED (ADR-0703 §2.2): without the console gate the unit is
+            # charged straight from the licence package; if that is missing too
+            # the run is refused — never run unmetered (review 2026-11-27 R2-B3).
+            _mcp_enforce_compute = _charge_compute_direct  # type: ignore[assignment]
             _mcp_enforce_chat = None  # type: ignore[assignment]
 
         if _mcp_enforce_compute is not None:
@@ -1409,7 +1433,10 @@ class OrchestrationServer:
                 enforce_chat_turns as _mcp_enforce_chat,  # noqa: PLC0415
             )
         except ImportError:
-            _mcp_enforce_compute = None  # type: ignore[assignment]
+            # Fail CLOSED (ADR-0703 §2.2): without the console gate the unit is
+            # charged straight from the licence package; if that is missing too
+            # the run is refused — never run unmetered (review 2026-11-27 R2-B3).
+            _mcp_enforce_compute = _charge_compute_direct  # type: ignore[assignment]
             _mcp_enforce_chat = None  # type: ignore[assignment]
 
         if _mcp_enforce_compute is not None:

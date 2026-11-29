@@ -113,6 +113,10 @@ class TestLayerTwoIntegrityCheck:
 
         # Mock _load_manifest_hash to return a hash
         validator._load_manifest_hash = Mock(return_value="abc123")
+        # Origin layer is not under test here: an operator skill passes it.
+        validator.origin_validator = Mock()
+        validator.origin_validator.check_skill_origin = Mock(return_value="operator")
+        validator.origin_validator.is_origin_authorized = Mock(return_value=True)
 
         # Create test manifest and user
         manifest = SkillManifestV2(
@@ -120,7 +124,7 @@ class TestLayerTwoIntegrityCheck:
             version="1.0.0",
             boot_layer="bundled",
         )
-        user = UserLicense(user_id="test_user", license_tier="enterprise")
+        user = UserLicense(user_id="test_user", license_tier="member")
 
         # Validate
         result = validator.validate_and_load(manifest, "sig_abc123", user)

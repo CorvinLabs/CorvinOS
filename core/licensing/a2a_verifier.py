@@ -447,7 +447,7 @@ class A2ADelegationVerifier:
     - Credential must exist, belong to the claimed member and carry a valid
       AUTHORITY signature (no authority public key -> denied)
     - Credential must not be expired or revoked
-    - License tier must be 'member' or 'enterprise'
+    - License tier must be 'member' (exactly two tiers exist: free, member)
     - Task signature must be valid (covers task_id, credential_id, ttl_seconds)
     - Task must not be expired (TTL capped server-side) and not replayed
     - Every outcome is a record in the tenant audit chain; a PASS whose

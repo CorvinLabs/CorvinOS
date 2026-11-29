@@ -79,9 +79,9 @@ class SobIssuer:
             instance_id: UUID4 of the installation.
             device_fp:   Device fingerprint (32-char hex).
             client_pub_raw: Client's X25519 public key (32 bytes).
-            tier:        License tier (e.g. "member", "pro").
-            limits:      Per-customer limit overrides.  None = tier defaults.
-            features:    Feature config dicts.  None = tier defaults.
+            tier:        "free" or "member" (anything else is refused).
+            limits:      IGNORED — kept for signature compatibility.
+            features:    IGNORED — kept for signature compatibility.
             nonce_count: Offline validity window in days (default 30).
             nonce_epoch: Monotonic epoch — increment when server rotates.
             valid_from:  Unix timestamp for window start (default: now).
@@ -100,9 +100,12 @@ class SobIssuer:
             "schema":      2,
             "instance_id": instance_id,
             "device_fp":   device_fp,
-            "tier":        tier,
-            "limits":      limits if limits is not None else _default_limits(tier),
-            "features":    features if features is not None else _default_features(tier),
+            "tier":        _two_tier(tier),
+            # No per-customer limits/features: the tier alone decides the
+            # entitlement (exactly free | member, ADR-0700 §1; review
+            # 2026-11-27 C5) — an override would be an intermediate tier.
+            "limits":      _default_limits(_two_tier(tier)),
+            "features":    _default_features(_two_tier(tier)),
             "valid_from":  int(vf),
             "valid_until": int(vu),
             "nonce_seed":  nonce_seed,
@@ -119,6 +122,13 @@ class SobIssuer:
 
 # ── Default tier configurations ───────────────────────────────────────────────
 
+def _two_tier(tier: str) -> str:
+    """Exactly two licence tiers: free | member. Anything else is refused."""
+    if tier not in ("free", "member"):
+        raise ValueError(f"unknown licence tier {tier!r}: only 'free' and 'member' exist")
+    return tier
+
+
 def _default_limits(tier: str) -> dict[str, Any]:
     return {
         "free": {
@@ -132,34 +142,12 @@ def _default_limits(tier: str) -> dict[str, Any]:
             "a2a_peers_max": None,
             "workflows_concurrent": None,
             "tenants_max": None,
-            "data_residency": True,
-            "audit_export": True,
-            "sso_enabled": True,
-            "enterprise_portal": True,
         },
-        "pro": {
-            "compute_units_per_day": 500,
-            "a2a_peers_max": 10,
-            "workflows_concurrent": 15,
-            "tenants_max": 3,
-            "data_residency": True,
-            "audit_export": True,
-        },
-    }.get(tier, {"compute_units_per_day": 1})
+    }[_two_tier(tier)]
 
 
 def _default_features(tier: str) -> dict[str, Any]:
-    if tier in ("member", "enterprise"):
-        return {
-            "data_residency": {"zones": ["eu-west-1"], "strict": True},
-            "sso_enabled":    {"provider": "oidc"},
-            "audit_export":   {"formats": ["jsonl", "csv"]},
-        }
-    if tier == "pro":
-        return {
-            "data_residency": {"zones": ["eu-west-1"], "strict": False},
-            "audit_export":   {"formats": ["jsonl"]},
-        }
+    _two_tier(tier)
     return {}
 
 

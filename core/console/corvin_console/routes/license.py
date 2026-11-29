@@ -51,8 +51,6 @@ if str(_OPERATOR) not in sys.path:
 try:
     from license.validator import (  # type: ignore
         get_limit as _lic_get_limit,
-        get_feature as _lic_get_feature,
-        get_custom as _lic_get_custom,
         active_tier as _lic_active_tier,
         is_loaded as _lic_is_loaded,
     )
@@ -61,8 +59,6 @@ try:
 except Exception:
     _ADR0092_OK = False
     _lic_get_limit = lambda f: 0  # type: ignore[assignment]  # noqa: E731
-    _lic_get_feature = lambda f: False  # type: ignore[assignment]  # noqa: E731
-    _lic_get_custom = lambda f, **kw: None  # type: ignore[assignment]  # noqa: E731
     _lic_active_tier = lambda: "free"  # type: ignore[assignment]  # noqa: E731
     _lic_is_loaded = lambda: False  # type: ignore[assignment]  # noqa: E731
     _FREE_TIER: dict = {}  # type: ignore[assignment]
@@ -144,6 +140,15 @@ class AuditEvent(BaseModel):
 # ── Helper functions ────────────────────────────────────────────────────
 
 
+def _canonical_tier_name(tier: Any) -> str:
+    """free | member — the legacy plugin path never surfaces a third tier (ADR-0700 §1)."""
+    try:
+        from license.validator import canonical_tier  # type: ignore  # noqa: PLC0415
+        return canonical_tier(str(tier))
+    except Exception:  # noqa: BLE001
+        return "free"
+
+
 def _check_license_plugin() -> None:
     """Verify corvin_license plugin is available."""
     if _verifier is None:
@@ -201,7 +206,7 @@ def _compute_license_status() -> LicenseStatus:
         grace_status = _grace.assess(valid_until=lic.valid_until)
         if grace_status.in_grace:
             return LicenseStatus(
-                tier=lic.tier,
+                tier=_canonical_tier_name(lic.tier),
                 mode="grace",
                 expires_at=lic.valid_until,
                 grace_ends_at=grace_status.grace_ends_at,
@@ -212,7 +217,7 @@ def _compute_license_status() -> LicenseStatus:
         # Check expiry
         if int(time.time()) >= lic.valid_until:
             return LicenseStatus(
-                tier=lic.tier,
+                tier=_canonical_tier_name(lic.tier),
                 mode="expired",
                 expires_at=lic.valid_until,
                 customer_fp=fp,
@@ -221,7 +226,7 @@ def _compute_license_status() -> LicenseStatus:
 
         # Active license
         return LicenseStatus(
-            tier=lic.tier,
+            tier=_canonical_tier_name(lic.tier),
             mode="active",
             expires_at=lic.valid_until,
             customer_fp=fp,
@@ -232,7 +237,7 @@ def _compute_license_status() -> LicenseStatus:
         return LicenseStatus(tier="free", mode="free", customer_fp=None)
     except _verifier.LicenseExpired as e:
         fp = e.customer_fingerprint
-        tier = e.tier or "unknown"
+        tier = _canonical_tier_name(e.tier) if e.tier else "unknown"
         expired_at = e.expired_at
         grace_status = _grace.assess(valid_until=expired_at)
         if grace_status.in_grace:
@@ -413,7 +418,7 @@ async def upload_license(
     try:
         await asyncio.to_thread(
             _license_audit.license_activated,
-            tier=lic.tier,
+            tier=_canonical_tier_name(lic.tier),
             customer_fp=fp,
             valid_until=lic.valid_until,
             issued_at=lic.issued_at,
@@ -486,7 +491,7 @@ async def upload_license(
 
     return LicenseUploadResponse(
         ok=True,
-        tier=lic.tier,
+        tier=_canonical_tier_name(lic.tier),
         customer_fp=fp,
         expires_at=lic.valid_until,
     )
@@ -764,8 +769,11 @@ async def get_license_info(
         subscription_active_until=claims.get("subscription_active_until") or None,
         jti_prefix=jti_prefix,
         limits=limits,
-        features=features,
-        custom=custom,
+        # Two tiers only (ADR-0700 §1): no per-customer feature flags or custom
+        # entitlements are surfaced — the tier alone decides (review 2026-11-27
+        # R2-C3). The fields stay for API shape compatibility, always empty.
+        features={},
+        custom={},
         free_tier=dict(_FREE_TIER),
     )
 

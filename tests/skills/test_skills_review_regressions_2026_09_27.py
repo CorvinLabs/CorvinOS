@@ -298,24 +298,3 @@ def test_workflow_optimizer_imports_and_chains_content_free(tmp_path, monkeypatc
     assert "ABC-SECRET-123" not in raw
     recs = _events(chain, "workflow_routing_decision")
     assert recs and recs[-1]["complexity"] == "complex"
-
-
-def test_video_producer_audit_writer_resolves_in_a_fresh_process():
-    """Round 2: in a fresh process (the Blender CLI) with only the repo root and
-    corvin_operator on PYTHONPATH, ``forge`` resolved to the corvin_operator/forge
-    directory as a namespace package and every CLI render failed audit-first."""
-    import os
-    import subprocess
-    import sys
-
-    repo = Path(__file__).resolve().parents[2]
-    env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
-    env["PYTHONPATH"] = os.pathsep.join((str(repo), str(repo / 'corvin_operator')))
-    proc = subprocess.run(
-        [sys.executable, "-c",
-         "import forge; from core.skills.os_skills.video_producer.audit import _core_write_event;"
-         "fn = _core_write_event(); print(fn.__module__)"],
-        cwd=str(repo), env=env, capture_output=True, text=True, timeout=60, encoding="utf-8", errors="replace",
-    )
-    assert proc.returncode == 0, proc.stderr[-1500:]
-    assert proc.stdout.strip() == "forge.security_events"

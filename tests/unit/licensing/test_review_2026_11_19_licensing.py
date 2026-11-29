@@ -479,6 +479,10 @@ def client(monkeypatch):
     from corvin_console import deps
     from corvin_console.routes import a2a_licensing_gate_routes as routes
 
+    # These route tests exercise the authority mechanics on a MEMBER install:
+    # the routes require the instance's own a2a.network since 2026-11-27.
+    from corvin_operator.license import capability_api as _capi
+    monkeypatch.setattr(_capi, "active_tier", lambda **_k: "member")
     routes._services.clear()
     state = {"rec": None}
 

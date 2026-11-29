@@ -162,14 +162,14 @@ def test_malformed_limit_fails_closed(tmp_path):
 
 
 @pytest.mark.parametrize("payload", ['{"count": -100}', '{"count": "9"}', "[1,2]", "not json"])
-def test_tampered_counter_file_is_read_as_zero(tmp_path, payload):
-    """Documented behaviour: an unreadable/garbled counter starts fresh at 0.
-    (The local counter is not a security boundary — deleting the file has the
-    same effect — so this pins that tampering buys nothing BEYOND that.)"""
+def test_tampered_counter_file_is_read_as_exhausted(tmp_path, payload):
+    """A PRESENT but garbled counter reads as exhausted (fail-closed). It used to
+    start fresh at 0, so corrupting the file reset the quota (review 2026-11-27
+    B13). Deleting the file is still a first run — an owner-local residual."""
     home = tmp_path / "h"
     path = quota_counter._quota_path(home, "_default", "f", quota_counter._today_utc())
     path.write_text(payload, encoding="utf-8")
     os.chmod(path, 0o600)
     with mock.patch.object(quota_counter, "get_limit", lambda f: 10):
-        assert quota_counter.increment_and_check(home, "f", "_default") == 1
-    assert json.loads(path.read_text(encoding="utf-8"))["count"] == 1
+        with pytest.raises(limits.LicenseLimitError):
+            quota_counter.increment_and_check(home, "f", "_default")

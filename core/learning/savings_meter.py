@@ -87,13 +87,16 @@ def reset_cache() -> None:
 
 
 def _epoch_ts(tenant_id: str) -> float:
-    """ADR-0760: the SAME counting epoch every other cost reader applies."""
-    try:
-        from corvin_console import usage_epoch  # noqa: PLC0415
+    """Start of counting inside the month: always 0.0 (the whole UTC month).
 
-        return float(usage_epoch.epoch_ts(tenant_id))
-    except Exception:  # noqa: BLE001 — no console in this process: count everything
-        return 0.0
+    This meter decides a LICENCE allowance (ADR-2259 ``cost.optimize``), so it
+    must not follow the ADR-0760 console counting epoch: that epoch is moved
+    to "now" by one click (``POST .../usage-epoch``), and following it gave a
+    Free install a fresh monthly allowance per click — a reset endpoint for the
+    cap, which ADR-2259 forbids (review 2026-11-27 B2). The epoch narrows only
+    what the console DISPLAYS; the allowance always counts the calendar month.
+    """
+    return 0.0
 
 
 def _chain_path(tenant_id: str) -> Path:

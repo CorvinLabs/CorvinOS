@@ -10,7 +10,7 @@ tenants:
       timeout_ms: 5000
 
     capabilities:
-      tier: "community"  # community, professional, enterprise
+      tier: "community"  # skill capability profile label, NOT a licence tier (licence: free | member)
       features:
         - "os_skills"
         - "marketplace_plugins"

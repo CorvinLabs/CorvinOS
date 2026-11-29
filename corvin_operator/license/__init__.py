@@ -85,8 +85,6 @@ if not any(getattr(f, "_corvin_license_twin_finder", False) for f in _sys.meta_p
 from .validator import (
     get_limit,
     assert_limit,
-    get_feature,
-    get_custom,
     is_feature_allowed,
     load_license_from_env,
     active_tier,
@@ -110,8 +108,6 @@ __all__ = [
     # Legacy (SesT / validator.py)
     "get_limit",
     "assert_limit",
-    "get_feature",
-    "get_custom",
     "is_feature_allowed",
     "load_license_from_env",
     "active_tier",

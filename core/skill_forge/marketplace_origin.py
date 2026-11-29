@@ -57,7 +57,7 @@ class MarketplaceOriginValidator:
         if user.license_tier == "free":
             return False
 
-        # Paid-Tier and Enterprise can publish (but not override operator Skills)
+        # The member tier can publish (but not override operator Skills)
         if self.is_operator_verified(skill_id):
             return False  # Can't override operator Skills
 
@@ -99,13 +99,19 @@ class MarketplaceOriginValidator:
         if origin == "operator":
             return True
 
-        # Verified Vendor: authorized for Paid-Tier and above
-        if origin == "verified_vendor":
-            return user.license_tier in ("paid", "enterprise")
+        # Exactly two licence tiers (ADR-0700 §1): free and member ("paid" is
+        # the legacy spelling of member). "enterprise" no longer exists.
+        _member = user.license_tier in ("member", "paid")
 
-        # Unverified: only authorized for Enterprise-Tier
+        # Verified Vendor: authorized for the member tier
+        if origin == "verified_vendor":
+            return _member
+
+        # Unverified: authorized for NO tier on this path. It used to require
+        # the former third tier "enterprise"; with exactly two tiers the
+        # strictest equivalent keeps the safety intent (fail-closed).
         if origin == "unverified":
-            return user.license_tier == "enterprise"
+            return False
 
         return False
 

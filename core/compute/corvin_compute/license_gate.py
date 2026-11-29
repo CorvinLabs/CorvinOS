@@ -4,10 +4,16 @@ Access matrix
 ─────────────
   free / no license        → trial mode: TRIAL_ITERATION_CAP total iterations,
                              all strategies available, 1 concurrent worker.
-  pro / business tier      → full compute (all strategies, tenant caps)
-  enterprise tier          → full compute + Compute Fabric
+  member                   → full compute (all strategies, tenant caps)
   expired license          → 30-day grace: full compute, audit warning
   expired past grace       → denied
+
+Exactly two licence tiers exist, free and member (ADR-0700 §1). Every tier
+string reaching this gate is canonicalised (legacy pro/business/enterprise →
+member, anything unknown → free); Compute Fabric is not a licensed grant
+(ADR-0700 §2.1 removed ``compute_fabric``), so ``fabric_allowed`` is always
+False. This holds also for the dormant ``corvin_license`` branch below, which a
+fork could re-activate by shipping that package (review 2026-11-27 C13).
 
 Invocation contract
 ───────────────────
@@ -89,8 +95,9 @@ class TrialState:
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> "TrialState":
         return cls(
-            iterations_used=int(d.get("iterations_used", 0)),
-            bayesian_iterations_used=int(d.get("bayesian_iterations_used", 0)),
+            # A negative count would grant more than the cap — clamp at 0.
+            iterations_used=max(0, int(d.get("iterations_used", 0))),
+            bayesian_iterations_used=max(0, int(d.get("bayesian_iterations_used", 0))),
             first_run_at=d.get("first_run_at"),
             schema_version=int(d.get("schema_version", _TRIAL_STATE_SCHEMA_VERSION)),
         )
@@ -106,14 +113,18 @@ def _load_trial_state(corvin_home: Path) -> TrialState:
         return TrialState()
     mode = path.stat().st_mode & 0o777
     if os.name != "nt" and mode & 0o077:  # POSIX-only: NTFS has no group/other bits, st_mode is always 0o666 on Windows.
-        # World-readable state file — treat as tampered; enforce cap immediately
-        # so chmod 644 → rm trick can't reset the counter.
+        # World-readable state file — treat as tampered; enforce cap immediately.
+        # (This does not stop deleting the file: a missing file is a first run.)
         return TrialState(iterations_used=TRIAL_ITERATION_CAP)
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
         return TrialState.from_dict(raw)
-    except (json.JSONDecodeError, OSError):
-        return TrialState()
+    except Exception:  # noqa: BLE001
+        # A PRESENT but unreadable/corrupt state file is treated as exhausted
+        # (fail-closed): corrupting it used to restart the trial at zero. A
+        # MISSING file is a first run (above) — deleting it is an owner-local
+        # residual this file alone cannot prevent (ADR-0700/0704 deterrence).
+        return TrialState(iterations_used=TRIAL_ITERATION_CAP)
 
 
 def _save_trial_state(state: TrialState, corvin_home: Path) -> None:
@@ -192,7 +203,7 @@ class ComputeAccessResult:
     ──────
     allowed                    Whether the call may proceed.
     mode                       "trial" | "licensed" | "grace" | "denied"
-    tier                       "free" | "pro" | "business" | "enterprise"
+    tier                       "free" | "member"
     reason                     Populated when allowed=False or mode="grace".
     fabric_allowed             True when the compute_fabric flag is present.
     trial_iterations_remaining Populated in trial mode.
@@ -249,20 +260,38 @@ def _trial(iterations_remaining: int) -> ComputeAccessResult:
     )
 
 
+def _canonical_tier(tier: str) -> str:
+    """free | member — the ONE canonicaliser (license.validator); fail-closed."""
+    try:
+        try:
+            from license.validator import canonical_tier  # type: ignore[import]
+        except ImportError:
+            from corvin_operator.license.validator import canonical_tier  # type: ignore[import]
+        return canonical_tier(str(tier))
+    except Exception:  # noqa: BLE001 — cannot canonicalise → no paid tier
+        return "free"
+
+
 def _licensed(
     tier: str,
     *,
     fabric: bool = False,
     in_grace: bool = False,
 ) -> ComputeAccessResult:
+    canon = _canonical_tier(tier)
+    if canon != "member":
+        # Only the member tier is licensed for compute; a raw "pro"/garbage
+        # tier string can never mint a licensed result of its own.
+        return _denied(f"licence tier does not include compute ({UPGRADE_URL})")
+    del fabric  # Compute Fabric is no licensed grant (ADR-0700 §2.1)
     return ComputeAccessResult(
         allowed=True,
         mode="grace" if in_grace else "licensed",
-        tier=tier,
+        tier=canon,
         reason=(
             f"License expiring — renew at {UPGRADE_URL}" if in_grace else None
         ),
-        fabric_allowed=fabric,
+        fabric_allowed=False,
         trial_iterations_remaining=None,
         trial_strategies_allowed=None,
     )
@@ -434,8 +463,8 @@ def check_compute_access(
     except Exception:
         pass
 
-    if not lic.has_flag(COMPUTE_FLAG):
-        # Installed license but tier does not include compute.
+    if not lic.has_flag(COMPUTE_FLAG) or _canonical_tier(lic.tier) != "member":
+        # Installed license but tier does not include compute (only member does).
         return _check_trial(corvin_home)
 
     return _licensed(lic.tier, fabric=lic.has_flag(COMPUTE_FABRIC_FLAG))

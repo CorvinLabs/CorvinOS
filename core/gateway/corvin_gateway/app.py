@@ -961,59 +961,13 @@ except Exception as _plugin_exc:
     _logging.getLogger(__name__).warning("plugin load failed: %r", _plugin_exc)
 
 
-# ── ADR-0017 Phase V — corvin-enterprise plugin opt-in mount ─────────
-#
-# Proprietary overlay (distributed via signed .corvin-pkg per
-# ADR-0007 Phase 5). Lives OUTSIDE the open-core tree — operator
-# installs it under a separate directory the gateway resolves via:
-#
-#   1. CORVIN_ENTERPRISE_PATH env var (production override)
-#   2. <corvin_home>/plugins/corvin-enterprise/ (canonical install)
-#   3. ~/.corvin/plugins/corvin-enterprise/ (XDG-style default)
-#   4. ~/projects/corvin-enterprise/ (developer working-tree fallback)
-#
-# Same opt-in pattern as the other plugins: absent / import-broken →
-# silently skipped. The gateway works exactly as before; free-tier
-# deployments keep every Apache-core route unconditionally.
-#
-# License-gate semantics ride INSIDE the plugin — its own
-# `_try_mount_scheduled_reports()` consults
-# `corvin_license.has_feature(flag)` at mount time and only
-# registers premium routes when the active license carries the
-# matching feature flag.
-try:
-    import os as _os4
-    import sys as _sys4
-    from pathlib import Path as _Path4
-    _ent_candidates: list[_Path4] = []
-    _ent_env = _os4.environ.get("CORVIN_ENTERPRISE_PATH")
-    if _ent_env:
-        _ent_candidates.append(_Path4(_ent_env))
-    _ent_home_env = _os4.environ.get("CORVIN_HOME")
-    if _ent_home_env:
-        _ent_candidates.append(
-            _Path4(_ent_home_env) / "plugins" / "corvin-enterprise"
-        )
-    _ent_candidates.append(
-        _Path4.home() / ".corvin" / "plugins" / "corvin-enterprise"
-    )
-    _ent_candidates.append(
-        _Path4.home() / "projects" / "corvin-enterprise"
-    )
-    for _ent_path in _ent_candidates:
-        if (_ent_path / "corvin_enterprise" / "app.py").exists():
-            if str(_ent_path) not in _sys4.path:
-                _sys4.path.insert(0, str(_ent_path))
-            from corvin_enterprise import (  # type: ignore[import-not-found]
-                app as _enterprise_app,
-            )
-            app.include_router(_enterprise_app.router, prefix="/v1/enterprise")
-            break
-except ImportError:
-    pass
-except Exception as _plugin_exc:
-    import logging as _logging
-    _logging.getLogger(__name__).warning("plugin load failed: %r", _plugin_exc)
+# ── Enterprise overlay: REMOVED (review 2026-11-27, round 3) ─────────
+# A proprietary "corvin-enterprise" mount used to be loaded here from
+# CORVIN_ENTERPRISE_PATH / ~/.corvin / ~/projects, with its own route gating on
+# a licence feature flag. Enterprise is a contract overlay, not a licence tier
+# (ADR-0700 §1: exactly free and member). The mount also put its directory at
+# sys.path[0], where a same-named file could shadow the core A2A modules
+# (A2A stays in the core). Nothing here is loaded any more.
 
 
 # ── Layer 38 — A2A inbound receive endpoint ──────────────────────────

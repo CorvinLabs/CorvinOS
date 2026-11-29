@@ -1332,13 +1332,22 @@ class MCPServer:
                         })
                         return
             except Exception as gate_exc:  # noqa: BLE001
-                # Gate errors must never crash the compute surface. Fall through
-                # and let the worker validate. Log so operators can investigate.
+                # Fail CLOSED (review 2026-11-27 R3-B4): an error in the trial gate
+                # used to fall through with the unclamped arguments, so the worker
+                # got the full budget. Refuse instead, as the quota block below does.
                 self._log_security_event(
                     "compute.license.gate_error",
                     tool=name,
                     details={"error": str(gate_exc)},
                 )
+                self._respond(msgid, {
+                    "content": [{"type": "text", "text": json.dumps({
+                        "status": "error", "error": "compute_gate_unavailable",
+                        "message": "compute licence gate failed (fail-closed)",
+                    }, ensure_ascii=False)}],
+                    "isError": True,
+                })
+                return
 
         # ADR-0094 M2 / ADR-0095 M3 — daily compute-unit quota gate.
         # Tries server-side permit first; falls back to local counter.
@@ -1422,14 +1431,17 @@ class MCPServer:
                             _cq_blocked = True
                             _cq_msg = str(_cq_exc)
                         else:
-                            # Operational error (e.g. license package genuinely absent —
-                            # a boot self_test CRITICAL) — log + fall through (fail-open
-                            # for free tier, adapter/a2a_worker parity).
+                            # Operational error (e.g. license package absent or
+                            # shadowed): fail CLOSED — the free allowance cannot be
+                            # proven, so the run is refused, never left unmetered
+                            # (ADR-0703 §2.2; review 2026-11-27 B9).
                             self._log_security_event(
                                 "compute.license.gate_error",
                                 tool=name,
                                 details={"error": str(_cq_exc)},
                             )
+                            _cq_blocked = True
+                            _cq_msg = "compute quota check unavailable (fail-closed)"
                 # "granted" → no action needed, proceed to compute
             if _cq_blocked:
                 self._respond(msgid, {
@@ -3098,6 +3110,18 @@ class MCPServer:
         if not event_type:
             self._error(msgid, INVALID_PARAMS, "event_type is required")
             return
+        # Worker turns may not write the records the licence meters read: a turn
+        # record on a dearer model would falsify the measured saving (review
+        # 2026-11-27 R3-B1), and billing/licence/compute records are the core's own.
+        _RESERVED = ("os_turn.", "engine.span.", "license.", "compute.", "skill.", "audit.")
+        if event_type.startswith(_RESERVED):
+            self._log_security_event(
+                "audit.worker_event_rejected",
+                details={"event_type": event_type[:64], "reason": "reserved_event_type"},
+            )
+            self._error(msgid, INVALID_PARAMS,
+                        f"event_type {event_type!r} is reserved for the core")
+            return
         if event_type not in _ES:
             self._log_security_event(
                 "audit.worker_event_rejected",
@@ -3241,6 +3265,15 @@ def _request_server_compute_permit(job_id: str, tenant_id: str) -> str:
     import hmac as _hmac
     import urllib.error
     import urllib.request
+
+    # compute.run is class L (ADR-0700 §2.1/§3): it resolves from the locally
+    # verified licence, and "an authority outage never affects features on the
+    # member's own machine". The server permit made a member's compute fail
+    # whenever Corvin-Features was unreachable (review 2026-11-27 R2-B2), and an
+    # unverified features.json + license.key pair used to skip the free counter
+    # (R1 B14). ADR-0704 §4.7 removes /v1/permits/compute. Every install now
+    # meters locally: the free daily pool for free, unlimited for member.
+    return "no_credentials"
 
     features_url = _forge_features_url()
 
