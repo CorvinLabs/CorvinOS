@@ -65,7 +65,7 @@ def verify_audit_durability(tenant_id: str = "_default") -> tuple[bool, str]:
         if not audit_file.exists() or audit_file.stat().st_size == 0:
             anchored = ""
             try:
-                from core.compliance.corvin_compliance_reports import tripwire as _tw
+                from corvin_compliance_reports import tripwire as _tw
                 anchored = _tw._anchored_chain_identity(audit_file)
             except Exception:  # noqa: BLE001 - tripwire not importable in this layout
                 anchored = ""
@@ -87,7 +87,7 @@ def verify_audit_durability(tenant_id: str = "_default") -> tuple[bool, str]:
         # states. The incremental form re-hashes the already-proven prefix bytes
         # instead of re-walking a multi-hundred-MB chain on every boot; a
         # missing witness falls back to a full walk, never to trust.
-        from core.compliance.corvin_compliance_reports import tripwire as _tripwire
+        from corvin_compliance_reports import tripwire as _tripwire
         audit = _tripwire._audit_module()   # the bridge audit module, sys.path handled
         if audit is None:
             raise RuntimeError("bridge audit module not importable")
