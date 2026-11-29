@@ -76,3 +76,12 @@ add a second literal of the ratio · let a pin be capped · raise the Free ceili
 settings file · add a reset/quota endpoint · write the audit event per turn instead of per
 transition · import the meter on the request path blocking · call `resolve_os_model_with_source`
 from production code outside `model_selector.py` · describe the cap as a lock.
+
+## The allowance ignores the console counting epoch (2026-11-27)
+
+`savings_meter` always counts the whole UTC month. It used to follow the ADR-0760 console
+counting epoch, which `POST /v1/console/learning/model-cost-optimizer/usage-epoch` moves to "now"
+with one click — every click restarted a Free install's monthly allowance, i.e. a reset endpoint
+for the cap (forbidden above). The epoch still narrows what the console DISPLAYS elsewhere; it never
+narrows the licence decision.
+

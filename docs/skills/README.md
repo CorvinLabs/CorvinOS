@@ -16,7 +16,6 @@ Complete guides for all 7 Skills systems.
 
 - [Skill Forge User Guide](skill-forge-guide.md) — Create custom Skills
 - [DataHub Guide](datahub-guide.md) — Ingest data sources
-- [Video Producer Guide](video-producer-guide.md) — Generate videos
 - [Licensing Audit Guide](licensing-audit-guide.md) — Monitor licenses
 - [OTEL Telemetry Guide](otel-telemetry-guide.md) — View metrics
 - [Model Selection Guide](model-selection-guide.md) — Configure models

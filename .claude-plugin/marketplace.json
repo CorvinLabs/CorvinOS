@@ -3,7 +3,7 @@
   "description": "CorvinOS — local marketplace bundling voice (TTS + bridges), cowork (per-chat agent personas), forge (runtime tool generation), and skill-forge (runtime skill generation).",
   "owner": {
     "name": "silvio",
-    "email": "silvio.jurk@googlemail.com"
+    "email": "contact@corvin-labs.com"
   },
   "plugins": [
     {

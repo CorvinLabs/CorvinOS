@@ -89,7 +89,16 @@ Every entitlement is a **capability** with an enforcement class per CONCEPT-0041
 **Licence JWT** (`~/.corvin/global/license.key`)
 - Issued: at purchase activation or renewal
 - Format: `{type: license, tier, seat_fp, device_fp, instance_ref, iat, exp}`
-- TTL: period end + 14 days
+- Binding claims enforced locally WHEN PRESENT, on every token type: `instance_id` (ADR-0704 §4.5)
+  and legacy `limits.instance_id_bound` against `global/instance_id.json`; `device_fp_hash`
+  (ADR-0700 §1 formula, `device_fp.compute_device_fp_hash`) and legacy `device_fp`. Corvin-Features
+  does not mint the ADR claims yet, so today's emailed licence JWT is unbound (see "Review
+  2026-11-27" below for what that means for class N).
+- Key routing: `lic-v1` is an explicit alias of the `sess-v1` key; any other `lic-*` kid must be in
+  the ring itself (the catch-all `lic-* → sess-v1` fallback was removed).
+- TTL: period end + 14 days — no extra grace: the 6 h grace window is for session permits only.
+- Expiry is enforced at RUNTIME in every process (`_verified_license` drops to Free at `exp` /
+  `subscription_active_until`), not only at the next reload.
 - Transport: secure file, 0600 permissions
 - Renewal: automatic, every 3h (cadence; uses permit for transport)
 - Usage: read by `capability_api::active_tier()` for class-L decisions
@@ -99,6 +108,15 @@ Every entitlement is a **capability** with an enforcement class per CONCEPT-0041
   the active one — a rejected paste never removes a valid key (`console-security-surfaces.md`).
 
 ### Class N Credentials (Network-Verified)
+
+**Interim rule (2026-11-27, until the MC lands):** `active_credential()` is still a stub, so class
+N (`a2a.network`, `marketplace.publish`) resolves from the licence JWT PLUS a fresh proof of
+non-revocation: `require_capability` asks `validator.revocation_status_fresh(7 d)`; no list, a list
+older than 7 days (one refetch is attempted) or the active token on the list → DENY
+`revocation_unverified` (a listed token also drops the licence to Free on the spot). Class L is not
+affected by an authority outage (ADR-0700 §3). The refresh daemon re-runs that check hourly and
+refreshes the signed trust manifest (`revoked_kids`) daily; `revoked_kids` is a monotonic union
+(`manifest.revoked_kids`) and an older manifest (serial/issued_at) is refused as a rollback.
 
 **Member Credential (MC)** (transient, short-lived)
 - Issued: after successful refresh (HMAC counter check, CRL validation)
@@ -190,6 +208,10 @@ members included, ran on the 500-iteration trial. Without the package the gate n
 operator licence: `licensed` when `active_tier()` is paid AND `CAPABILITIES["compute.run"][tier]`
 is unlimited, `fabric_allowed` false; anything else (free, unresolvable, finite limit) keeps the
 trial. This matches the console's compute status (`routes/compute.py`, `except ImportError`).
+Every tier reaching `_licensed()` is canonicalised (only `member` is licensed; a raw `pro` /
+unknown tier never mints a licensed result) and `fabric_allowed` is always false — also in the
+dormant `corvin_license` branch a fork could re-activate (2026-11-27). A present but corrupt trial
+state file reads as exhausted; a negative count is clamped to 0.
 Pinned by `tests/license/test_license_deferred_load_subprocess_e2e.py` (real forge stdio server).
 
 ### Compute trial accounting (2026-11-06)
@@ -361,6 +383,58 @@ Licensing decisions are logged but not surfaced to the end-user as "a bot decide
 
 ---
 
+## Review 2026-11-27 — two tiers only, A2A in core, licence hardening
+
+**Two tiers only — also in a fork.** `free` and `member` are the only licence tiers anywhere:
+`canonical_tier` (legacy paid names → member, anything else → free) is the one canonicaliser;
+`CAPABILITIES` has exactly the columns `class/free/member`; `TIER_RESOURCE_LIMITS` holds `member`
+plus identical aliases; the local A2A authority (`TIER_RANK`, `LicenseTier`), `core/license/tier_enforcer`,
+skill licence bindings (`paid` = legacy member; an unknown required tier fails closed), the
+marketplace origin check, the TDE detector registry and `plugin_manager_v2` know two tiers. The
+dead three-tier modules `core/compliance/licensing/` and `core/licensing/licensing_1_0_0.py` are
+deleted, `get_feature()` / `get_custom()` (per-customer flags "independent of tier") are removed,
+and a signed token's per-customer `limits` map is IGNORED — the canonical tier alone decides every
+limit (`validator._resolve_limit`); a `features` config is honoured only on a member token
+(`capability.get_feature_config`); the ADR-0156 per-customer CLS activation key is removed. So no
+token, also none a fork mints for itself, can express an intermediate tier. Pinned by `tests/license/test_review_2026_11_27_two_tier_and_revocation.py`.
+
+**A2A stays in core.** Its gate and transport live in `corvin_operator/bridges/shared` and ship in
+the core wheel; `a2a.license_gate`, `a2a.transport` and `license.capability` are in
+`extension_points._NEVER_EXTENSIBLE`; the member-tier test shim `a2a_test_tier.py` is excluded
+from the wheel (`hatch_build._BRIDGE_WHEEL_SKIP_NAMES`).
+
+**Gates closed in the same review:** the marketplace plugin install/update `forge.create` gate ran
+never (it imported a nonexistent `get_tier`; now fail-closed on import error) · `task_status`,
+`enable-relay` and relay registration are `a2a.network`-gated · `datasource.connections_concurrent`
+(Free 1) is enforced across DSI v1 connections and HTTP adapters under one slot lock
+(`registry.connection_slot`) · a missing licence module now REFUSES compute in the gateway
+dispatcher, forge MCP and the A2A worker, and the workflows fallback has hard free caps · the
+server-permit path in forge MCP is taken only for a verified member · the awpkg→workflow and the
+RAG write paths count and write under one lock · the compute CLI `submit` and `corvin-workflow
+run` charge `compute_units_per_day` · a present but corrupt quota/trial counter reads as exhausted
+· the bridge ACS fan-out and the A2A worker charge the same `forge.paths.corvin_home()` pool.
+
+**Round 2 (same day):** a stale or unusable session permit no longer shadows a valid
+`global/license.key` (token selection skips a permit past exp + grace); a licence that expires at
+runtime is RE-RESOLVED from disk (rate-limited) instead of leaving the process Free; revocation
+checks the licence-JWT fingerprint on disk too (Corvin-Features lists licence fingerprints, not
+permit fingerprints); the class-N revocation fetch runs outside `_RELOAD_LOCK` with a 5-minute
+backoff after a failure; `lic-vN` resolves to `sess-vN` version-exactly; the clock-rollback guard
+rejects only when the rollback (beyond a 300 s tolerance) would revive a token expired at the
+highest time seen; present-but-corrupt monotonic/epoch/floor/counter files fail closed or are
+handled without crashing; DAG workflow runs/resumes via the workflows CLI (`/workflow run`, the
+scheduler) charge `compute_units_per_day`; forge MCP compute is metered locally for every tier
+(the server-permit round-trip is gone — class L never depends on the authority); the
+orchestration MCP charges the licence package directly when the console gate is absent;
+`a2a_e2e_host.py` (bypasses the member gate for tests) runs only on a throwaway `/tmp` home and is
+excluded from the wheel; datasource slots lock across processes (per-tenant file lock).
+
+**Residuals (stated, not fixed here):** a copied, unbound licence JWT grants member on another
+machine until Corvin-Features mints the ADR-0704 §4.5 binding claims and the MC (ADR-0702) lands;
+the refresh counter is persisted but not yet sent; the signed CRL delta feed and the ASRL are not
+served (the daemon no longer marks those cycles done); deleting a local counter/trial file and
+patching in-process code remain owner-local (ADR-0139/0140 deterrence class).
+
 ## Migration Guide
 
 ### For 1.0.0 Release (Existing Members)
@@ -405,9 +479,12 @@ No change; baseline features remain the same. Forge and A2A are now member-only 
 (`<tenant_home>/licensing/credentials/<credential_id>.json`), and
 `A2ADelegationVerifier.verify_signed_task` admits an RSA-signed delegation task only when the
 credential carries the authority's signature, is not expired, is not revoked, its tier permits
-delegation (`member` / `enterprise`), the task signature verifies, the task is inside its TTL
-and has not been seen before. Console routes: `/v1/licensing/a2a/*`
-(`routes/a2a_licensing_gate_routes.py`; issue and revoke are owner-only).
+delegation (`member` — the only paid tier; `enterprise` was removed 2026-11-27), the task
+signature verifies, the task is inside its TTL and has not been seen before. Console routes:
+`/v1/licensing/a2a/*` (`routes/a2a_licensing_gate_routes.py`; issue and revoke are owner-only).
+Issuing a non-free credential and `POST /a2a/verify` both require the instance's own
+`a2a.network` (HTTP 402 otherwise): a Free install can no longer issue itself member
+credentials.
 
 A stored credential is a file. Everything read back from the store is treated as untrusted
 until the authority signature over it verifies (review 2026-11-19, refutation round):

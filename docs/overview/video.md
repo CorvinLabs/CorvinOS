@@ -86,44 +86,7 @@ The plugin's code lives entirely in the Marketplace (`plugins/buildin/media/corv
 | Sidebar entry | **LIVE** when the plugin is installed and enabled | console manifest |
 | Video Quality panel | **GATED** — flag `video_producer_enabled` | console |
 | YouTube upload | **NOT BUILT** — answers 501 | `POST /jobs/{id}/youtube` |
-| Blender / Three.js / Manim tiers, screenshot capture, asset analysis in the **plugin** | **NOT BUILT** — removed from the plugin by its plugin-local ADR-0953 (Marketplace `video_producer/docs/`) | — (the scripted Maestro pipeline below still has Blender, screenshots and analysis) |
-
-## Scripted pipeline (Maestro)
-
-Separate from the plugin above, `core/skills/video_producer/maestro.py` is a
-phase-gated pipeline driven from Python render scripts (the projects under
-`Corvin-Videos/*/source/`). The console routes do **not** call it, and
-neither does `scripts/produce_production_video.py` (that script imports the
-workers but never runs them). A phase counts as passed only when its result
-says `success: true` explicitly; anything else stops the job where it is.
-
-| Phase | Worker | Notes |
-|---|---|---|
-| `ANALYSIS` | `AssetAnalyzerWorker` | heuristic: whole-word hedge phrases (English and German, `hedges.py`) block the job; opposite word pairs in two sentences only warn. The approved narration is frozen — editing `job.narration` afterwards fails the VOICE gate |
-| `VOICE` | `VoiceSynthesizerWorker` | OpenAI TTS, then edge-tts, then gTTS; every scene must be a readable audio stream (ffprobe), whatever the provider claims, or the phase fails; loudness-normalised to -23 LUFS (`None` when any scene was not normalised) |
-| `IMAGE_RESEARCH` | `ImageResearchWorker` | optional — only when the job has `research_queries`. Wikimedia Commons only (machine-readable licence on every file), licence allowlist, files whose licence requires attribution but name no author are skipped, every redirect hop re-checked, full pixel decode, 24 MP cap (ADR-2221) |
-| `DIAGRAM_RENDER` or `SCREENSHOTS` | `DiagramRendererWorker` / `ScreenshotCapturerWorker` | diagram specs (`box`, `arrow`, `grid`, `brace`, `highlight`, `text`, `image`) render with JavaScript off and all network blocked; screenshots are 1920x1080 viewport captures of the local console; optional scroll capture (opt-in via `scroll_steps`, `scroll_amount_px`, `scroll_to_end`, `scroll_settle_ms`, `scroll_max_frames` in `storyboard.metadata`) writes one `{scene_id}_{NNN}.png` per distinct scroll position and lists them under `scroll_frames`; without those keys the output is the single frame as before |
-| `ASSEMBLY` | `VideoAssemblerWorker` | ffmpeg, CBR 600 kbps; each scene's frames share that scene's narration time; refuses a video with no frames, no narration, under 5 s, or whose measured length is more than 0.5 s off the narration |
-| `YOUTUBE` | `YouTubeUploaderWorker` | **NOT BUILT** — prepares metadata, then fails the phase |
-
-An `image` element accepts only `src: "research:<ref>"` — never a path or
-URL — must lie fully on the canvas, be at least 320 px wide, may not overlap
-another image, and must be tall enough for its citation at the widest glyph
-(CJK counted double). The compiler draws the caption from the research
-result in a flex layout (the caption takes its real height, the picture
-shrinks) and paints images above every other element, so a spec cannot
-drop, cover or cut the attribution. A spec that names a reference the job
-never researched fails the render. On an EU_PRODUCTION tenant
-`commons.wikimedia.org`, `upload.wikimedia.org` and `thumb.wikimedia.org`
-must be added to `spec.egress.allowed_hosts` before the phase can run.
-
-Scenes are joined with `transitions.build_av_crossfade_chain`, which fades
-picture and voice at the same offsets and pads each join with a held frame
-and silence — the older `build_crossfade_chain` fades the picture only, and
-muxing concatenated audio onto it drifts by one transition per join.
-
-The pipeline's events go to an in-memory list on the orchestrator; they are
-**not** written to the tenant audit chain.
+| Blender / Three.js / Manim tiers, screenshot capture, asset analysis | **NOT BUILT** — removed from the plugin by its plugin-local ADR-0953 (Marketplace `video_producer/docs/`) | — |
 
 ## Try it
 
@@ -147,7 +110,7 @@ curl -s -b "$COOKIE" -o video.mp4 http://127.0.0.1:8765/v1/console/video/videos/
 
 - **The task goes to Anthropic, the narration to the TTS provider.** On a host with a Claude login the storyboard call sends the task text to `api.anthropic.com` (forbid that host in L35 to keep it local). OpenAI TTS (default) calls `api.openai.com` on every job (`auto` may also reach Microsoft's edge-tts endpoint and, as the last tier, Google's gTTS endpoint, which it skips when the L35 gate does not admit `translate.google.com`; `gtts` calls Google); the gate checks the host of the engine you chose. Do not put confidential text into a task unless that egress is acceptable; the L34/L35 gates exist precisely to refuse it where it is not.
 - **Grounding sends Corvin's own knowledge out.** A grounded job sends excerpts of Corvin-Knowledge decisions and of the tracked code (scrubbed of secret shapes, emails, IPs and home paths) with the storyboard prompt to Anthropic; the narration built from them goes to the TTS provider. It is declared INTERNAL: a tenant whose L34 matrix keeps INTERNAL data in the EU gets an ungrounded video instead. Only the tenant the knowledge base belongs to (`CORVIN_KB_TENANT`, default `_default`) is ever grounded. The ranking is a heuristic — name decision ids in the task to force sources — and numbers written as words are not checked.
-- **Slides, not footage.** The plugin's output is narrated slides — animated web slides, or classic stills as the fallback. Its 3D and animation tiers (Blender, Three.js, Manim), screenshot capture and asset analysis were removed by the plugin-local ADR-0953 in the Marketplace repo — they had no working path there. The separate scripted Maestro pipeline (below) is not affected by that removal.
+- **Slides, not footage.** The plugin's output is narrated slides — animated web slides, or classic stills as the fallback. Its 3D and animation tiers (Blender, Three.js, Manim), screenshot capture and asset analysis were removed by the plugin-local ADR-0953 in the Marketplace repo — they had no working path there.
 - **No publishing.** YouTube upload answers 501.
 - **Short storyboards.** At most eight scenes (six on the local fallback model, which is chosen for CPU-only hosts, not for quality).
 - **Console-only API.** The routes sit behind the single-operator console session; there is no separate public video API.
@@ -156,6 +119,6 @@ curl -s -b "$COOKIE" -o video.mp4 http://127.0.0.1:8765/v1/console/video/videos/
 
 - Host routes: `core/console/corvin_console/routes/video_producer_api.py`; spawn gates `core/console/corvin_console/_spawn_gates.py`.
 - Plugin source: `Corvin-Marketplace/plugins/buildin/media/corvintv/` (`src/skill.py` storyboard + pipeline, `src/async_runner.py`, `src/storage.py`, `panel/`).
-- `core/skills/video_producer/` in CorvinOS is maintainer tooling, not the shipped plugin.
+- The older scripted Maestro/Blender pipeline that used to sit in CorvinOS was removed from the core (2026-11); the plugin is the only video producer.
 - ADRs: plugin-local ADR-0953 in `Corvin-Marketplace/plugins/buildin/media/corvintv/docs/` (removal of the dead render tiers — not Corvin-Knowledge ADR-0953, which is an unrelated console decision); Corvin-Knowledge ADR-2219 (diagram phase), ADR-2221 (image research).
 - Related: [Marketplace &amp; plugins](marketplace.md) · [CorvinOS as an OS](operating-system.md) · [Extensibility](extensibility.md)

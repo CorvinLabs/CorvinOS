@@ -1,5 +1,11 @@
 # Licensing Architecture Implementation Spec
 
+> **SUPERSEDED — do not implement from this file.** It describes a pre-1.0 multi-tier
+> model (standard / professional / enterprise). The licence has exactly two tiers, `free`
+> and `member` (ADR-0700 §1). Current reference: [licensing.md](licensing.md), section
+> "Review 2026-11-27". Kept for history only.
+
+
 **Source:** ADR-0363  
 **Status:** Proposed  
 **Last Updated:** 2026-08-17
