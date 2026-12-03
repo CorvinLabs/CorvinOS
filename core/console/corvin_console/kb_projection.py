@@ -368,13 +368,15 @@ def _uncommitted_work(repo: Path, guard: bool = False) -> list[str]:
 
 
 def _run(repo: Path, *args: str, actor: str = "sync:kb", timeout: int = 120,
-         engine: Optional[Path] = None, guard_git: bool = False) -> tuple[int, Any]:
+         engine: Optional[Path] = None, guard_git: bool = False, member: Optional[str] = None) -> tuple[int, Any]:
     """Run ``kb.py --repo <repo> <args>``. *engine* (a ``kb.py`` path) defaults to the repo's own
     copy; a PROJECT knowledge base is always run by the bound KB's engine instead (ADR-2316
     Decision 8): no code from a project directory is executed by the console."""
     # an explicit engine means a PROJECT knowledge base (see above): its folder's own git config must not run anything through the
     # engine's git calls (review rounds 9-10)
     env = _guarded_env(repo, actor, guard_git or engine is not None)
+    if member:      # ADR-2337 D5: the member the operator proved to be; an id, never a login
+        env["KB_MEMBER"] = member
     script = engine if engine is not None else repo / "scripts" / "kb.py"
     r = subprocess.run([sys.executable, str(script), "--repo", str(repo), *args],
                        capture_output=True, text=True, timeout=timeout, env=env, encoding="utf-8", errors="replace")
@@ -1026,7 +1028,9 @@ def transition(tenant_id: str, item_id: str, to_status: str, *, reason: str = ""
     if dod:
         args.append(f"--dod={dod}")
     try:
-        rc, res = _run(repo, *args, actor=actor, engine=engine)
+        from . import kb_team  # noqa: PLC0415
+
+        rc, res = _run(repo, *args, actor=actor, engine=engine, member=kb_team.operator_member(tenant_id, scope))
     except Exception:
         service._chain(tenant_id, "task_item.kb_transition", {**details, "outcome": "error"})
         raise
@@ -1253,7 +1257,8 @@ def _kb_ref_of(tenant_id: str, item_id: str) -> tuple[str, str, Optional[str]]:
 
 def create_item(tenant_id: str, *, kind: str, title: str, parent_id: Optional[str] = None,
                 description: str = "", dod: str = "", actor: str = "operator",
-                sid_fingerprint: Optional[str] = None, scope: Optional[str] = None) -> dict[str, Any]:
+                sid_fingerprint: Optional[str] = None, scope: Optional[str] = None,
+                assignee: Optional[str] = None) -> dict[str, Any]:
     """Create an initiative / epic / task IN the tenant's knowledge base (``kb new``, the KB's one
     identity writer), re-project, and return the projected store item. The board gets no second
     writer: the store row appears only through the projection. A child goes into its parent's
@@ -1287,6 +1292,8 @@ def create_item(tenant_id: str, *, kind: str, title: str, parent_id: Optional[st
         args.append(f"--dod={dod}")
     if description:
         args.append(f"--body={description}")
+    if assignee:   # ADR-2337: a KB card's assignee is a member of that KB, set by `kb new --assignee` atomically
+        args.append(f"--assignee={assignee}")
     args.append(f"--actor={actor}")
     details = {"kind": kind, "actor_kind": actor.split(":")[0],
                **({"sid_fingerprint": sid_fingerprint} if sid_fingerprint else {}),
@@ -1305,7 +1312,9 @@ def create_item(tenant_id: str, *, kind: str, title: str, parent_id: Optional[st
             service._chain(tenant_id, "task_item.kb_create", {**details, "outcome": "refused"})
             raise KbTransitionRefused(f"board writes are paused: uncommitted knowledge-base edits {pending[:5]}")
         try:
-            rc, res = _run(repo, *args, actor=actor, engine=engine)
+            from . import kb_team  # noqa: PLC0415
+
+            rc, res = _run(repo, *args, actor=actor, engine=engine, member=kb_team.operator_member(tenant_id, scope))
         except Exception:
             service._chain(tenant_id, "task_item.kb_create", {**details, "outcome": "error"})
             raise

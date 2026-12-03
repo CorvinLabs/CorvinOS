@@ -267,6 +267,45 @@ original's uids (REVIEW-0066 M3; `projection.store_ref`/`kb_uid`, docs/claude-re
 - E2E: `core/console/tests/test_kb_projection_e2e.py` (real routes, real `kb.py`, fixture KB repo;
   `KbPeriodicLoopE2E` drives `periodic()` — drift → regression task on the board, guidance → minted skill).
 
+## Team members and attributed work (ADR-2337)
+
+Who changed what on a KB card, and who works on what in which week. The knowledge base stays the one
+writer; the console adds no store except one tenant file.
+
+- **Register:** `kb/_meta/members.yaml` of each knowledge base (the tenant's bound KB, or a project's KB),
+  written only by `kb member add|verify|unverify|deactivate|activate|erase`. A member is `M-NNNN` (never
+  reused), a GitHub login, an optional display name, `kind: human|agent`, `verified`, `active`, `erased`.
+- **Ids on items, logins in the register only:** `kb assign REF WHO|-` (or `kb new ... --assignee WHO`) stores
+  `assignee: M-NNNN` / `collaborators: [M-NNNN]` on an initiative, epic or task. `kb show`/`kb export`/`kb history`
+  resolve the id to the login at read time; an erased member reads `former member`. Audit records and commit
+  messages carry ids only. `kb member erase` removes the login and name from the CURRENT register; the
+  register's own git history still holds them - a full erasure from history is a rewrite of that one file.
+- **Board:** `assignee` is a KB-owned field of a `kb:` card (`KB_OWNED_FIELDS`, PATCH -> 409 `kb_owned`); the
+  projection writes the login (or the member id when the login is no valid board handle, e.g. it starts with a
+  digit). It used to be a free board field on KB cards - a KB card's assignee must now be a member of THAT
+  knowledge base (`POST /items` with an unknown assignee -> 409).
+- **Attribution:** `KB_MEMBER=M-NNNN` in the environment of a `kb` write adds `member` to every audit record of
+  that write (a malformed value is dropped). The console sets it from `global/team_identity.json` (mode 0600, one
+  member id per board scope), which is written only by a successful GitHub verification. Attribution, not
+  authentication: anyone who runs `kb` sets it.
+- **GitHub verification:** the operator pastes a GitHub token once; the console asks `GET /user` (behind the
+  tenant's L35 egress gate) and compares the login. The token is never stored, logged or audited.
+  `CORVIN_GITHUB_API_BASE` may name a LOOPBACK test server only. The tenant's GitHub connector cannot do this:
+  it keeps only a token hash and never calls the API.
+- **History and week:** `kb history REF` (the entity's audit records, oldest first) and `kb week [--week
+  YYYY-Www]` (derived, UTC ISO weeks: a task counts for a person while it was in progress AND assigned to them,
+  or when it moved to done that week while assigned to them; a task whose start was never audited is not seen).
+- **Routes** (`/v1/console/task-tracking`): `POST /items/{id}/kb-assign`, `GET /items/{id}/kb-history`,
+  `GET /kb/week?week=&scope=`, `GET|POST /team/members?scope=`, `POST /team/members/{M-NNNN}/verify` (token),
+  `POST /team/members/{M-NNNN}/{unverify|deactivate|activate|erase}`. Core-chain events (audit-first):
+  `task_item.kb_assign`, `team.member_changed` - ids and enums only.
+- **Panel:** Tasks -> **Team** (weekly view + member register, per board scope); a KB card's drawer has an
+  assignee picker of active members and a "Changes in the knowledge base" timeline.
+- **Older engines:** a knowledge base whose engine has no `kb member` answers the routes with a sentence that names
+  the update (Knowledge Graph plugin 1.4.0, or a Corvin-Knowledge pull), never argparse output.
+- E2E: `core/console/tests/test_kb_team_members_e2e.py` (real routes, real `kb`, loopback GitHub stub);
+  engine: `Corvin-Knowledge/tests/kb/test_kb_team_members_e2e.py`; UI logic: `web-next/tests/unit/tasks-team-logic.test.ts`.
+
 ## The `initiatives.json` cutover (historical)
 
 The importer (`task_tracking_import.py`) and the evidence verifier timer were retired on

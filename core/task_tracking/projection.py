@@ -33,14 +33,14 @@ import re
 from typing import Any, Optional
 
 from . import service, store
-from .models import ItemCreate, ItemPatch
+from .models import _HANDLE_RE, ItemCreate, ItemPatch
 
 #: KB task status -> task-store status (the store has no cancelled; archived carries the reason).
 STATUS_FROM_KB = {"open": "open", "in_progress": "in_progress", "blocked": "blocked",
                   "done": "complete", "cancelled": "archived"}
 STATUS_TO_KB = {"open": "open", "in_progress": "in_progress", "blocked": "blocked",
                 "complete": "done", "archived": "cancelled"}
-PROJECTED = ("kind", "parent_id", "title", "status", "status_reason", "category", "labels")
+PROJECTED = ("kind", "parent_id", "title", "status", "status_reason", "category", "labels", "assignee")
 _LABEL_OK = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
 MAX_LABELS = 12   # models._Fields.labels max_length
 SCOPE_PREFIX = "prj-"
@@ -113,7 +113,18 @@ def _desired(it: dict[str, Any], ref_to_id: dict[str, str], scope: Optional[str]
             labels.append(x)
     return dict(kind=it["kind"], parent_id=ref_to_id.get(it["parent_ref"]) if it.get("parent_ref") else None,
                 title=it["title"][:200], status=status, status_reason=reason, category="kb",
-                labels=labels)
+                labels=labels, assignee=board_assignee(it))
+
+
+def board_assignee(it: dict[str, Any]) -> Optional[str]:
+    """ADR-2337: the KB is the one writer of a KB card's assignee. The export carries the member id and
+    what a reader sees for it (GitHub login, "former member", or the raw id); the board keeps the readable
+    form when it is a valid board handle, else the member id (a login may start with a digit, a handle not).
+    An export from an engine without members has no ``assignee`` key: the card's assignee is cleared."""
+    for v in (it.get("assignee"), it.get("assignee_id")):
+        if isinstance(v, str) and _HANDLE_RE.match(v.strip()):
+            return v.strip()
+    return None
 
 
 def kb_items(tenant_id: str, namespace: str = "kb", scope: Optional[str] = None) -> dict[str, dict[str, Any]]:
@@ -192,7 +203,8 @@ def apply(tenant_id: str, payload: dict[str, Any], *, actor: str = service.KB_AC
                               status=want["status"])
             row = service.create(tenant_id, body, actor=actor, source="kb",
                                  extra={"external_ref": store_ref(it["ref"], scope), "category": "kb", "labels": want["labels"],
-                                        "status_reason": want["status_reason"]})
+                                        "status_reason": want["status_reason"],
+                                        **({"assignee": want["assignee"]} if want["assignee"] else {})})
             ref_to_id[it["ref"]] = row["id"]
             counts["created"] += 1
             continue

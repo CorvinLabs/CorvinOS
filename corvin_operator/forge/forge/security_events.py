@@ -818,6 +818,10 @@ EVENT_SEVERITY: dict[str, str] = {
     # console "new item" on a KB-bound board (kb new); emitted since ADR-2205 but never
     # registered, so its details fell to the vocabulary floor (found 2026-11-08, T-0348)
     "task_item.kb_create":          "INFO",
+    # ADR-2337 team members: a KB card's assignee (`kb assign`) and a member change (`kb member`),
+    # audit-first from the console; ids and enums only - never a GitHub login, a name or a token
+    "task_item.kb_assign":          "INFO",
+    "team.member_changed":          "INFO",
     # ADR-2315 projects: audit-first; fields in _EVENT_ALLOWLIST (ids and enums, never a path or free text)
     "project.plan_created":         "INFO",
     "project.created":              "INFO",
@@ -3994,6 +3998,11 @@ _EVENT_ALLOWLIST: dict[str, frozenset[str]] = {
         for _et in ("task_item.projection_applied", "task_item.projection_blocked",
                     "task_item.kb_transition")
     },
+    # ADR-2337: ids and enums only (member_id is the KB's opaque M-NNNN, never a login)
+    "task_item.kb_assign": frozenset({"item_id", "kind", "outcome", "actor_kind", "sid_fingerprint",
+                                      "tenant_id", "scope"}),
+    "team.member_changed": frozenset({"change", "member_id", "outcome", "reason_class", "actor_kind",
+                                      "sid_fingerprint", "tenant_id", "scope"}),
     **{
         _et: frozenset({"project_id", "feature", "to", "template", "files", "reason_class", "outcome", "tenant_id",
                         "role", "classification", "access",

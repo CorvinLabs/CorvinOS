@@ -1019,11 +1019,15 @@ def _pin_root() -> Path:
         return Path("/nonexistent-pin-root")
 
 
-#: kb engine 133f98518be0 (Corvin-Knowledge scripts/, unchanged since 2026-10-16; the plugin ships the same bytes), re-pinned 2026-11-05: the 2026-11-03 pin named a windows-binary-io build that was never committed anywhere, so kb.py was refused for every session.
+#: kb engine of Corvin-Knowledge 573041c3 (ADR-2337 team members), re-pinned 2026-12-03. It also carries the plugin's
+#: windows-binary-io patch, so Corvin-Knowledge scripts/, the Knowledge Graph plugin's src/kb_engine/ (1.4.0) and every
+#: tenant KB run the SAME bytes again (until this pin the plugin shipped a different kb.py/kb_model.py than the one pinned,
+#: so an agent session could not run its own tenant KB's kb.py). History: 2026-11-05 re-pin after the 2026-11-03 pin named
+#: a windows-binary-io build that was never committed anywhere.
 _KB_ENGINE_PIN: dict[str, str] = {
-    "kb.py": "1321506414271146ec8bf749548a90193f67dd71da865dce690239d0749ea027",
+    "kb.py": "bb9a47dd52638c3a003cf996f8cc57a31220e03840846c4ae89a9e3952d88990",
     "kb_lib.py": "1e0add58952fb0e2e7af754498084796e37ef4ca5a2d510346ecf1ff154f0bea",
-    "kb_model.py": "20365628ab203c1736e4a75992e504020a05126dc299fcd4537b37dbecc15fa0",
+    "kb_model.py": "0782656cbcac85f4cb97e3ff4331712c20aee4452fd56e051de1a4bd2aa5fcb3",
 }
 
 _PINNED_PYTHON_TOOLS: dict[str, dict[str, str]] = {

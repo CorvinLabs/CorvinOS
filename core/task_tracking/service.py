@@ -95,7 +95,8 @@ class KbOwned(TaskTrackingError):
 #: Prefix of items the knowledge base owns, and the one actor allowed to write their owned fields.
 KB_REF_PREFIX = "kb:"
 KB_ACTOR = "sync:kb"
-KB_OWNED_FIELDS = frozenset({"status", "parent_id", "kind", "title", "status_reason", "category", "labels"})
+# ADR-2337: "assignee" of a KB card is the KB's (`kb assign`, member ids); the board shows it, never writes it
+KB_OWNED_FIELDS = frozenset({"status", "parent_id", "kind", "title", "status_reason", "category", "labels", "assignee"})
 
 
 def _kb_owned(cur: dict[str, Any], actor: str) -> bool:

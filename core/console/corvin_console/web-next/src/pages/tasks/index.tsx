@@ -19,7 +19,7 @@ import { Link, useSearchParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlertTriangle, CalendarRange, Columns3, Download, FolderTree, Gavel, Link2, ListTree, Loader2, Network, Plus, RefreshCw,
-  Search, ShieldCheck, Table2, X,
+  Search, ShieldCheck, Table2, Users, X,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -51,15 +51,17 @@ import {
   RUN_WINDOW_MS, WORK_RUNS_FETCH, WORK_RUN_TYPES, isActiveRun, runningNow as pickRunningNow, windowTruncated, workRuns,
 } from "./run-encodings";
 import { RunsTimeline, RunsTree } from "./run-views";
+import { TeamMembersPanel, TeamWeekView } from "./team-parts";
 import { BoardView, TableView, TimelineView, TreeView } from "./views";
 
-type View = "tree" | "board" | "timeline" | "table" | "graph" | "activity";
+type View = "tree" | "board" | "timeline" | "table" | "graph" | "team" | "activity";
 const VIEWS: { id: View; label: string; icon: typeof ListTree }[] = [
   { id: "tree", label: "Tree", icon: ListTree },
   { id: "board", label: "Board", icon: Columns3 },
   { id: "timeline", label: "Timeline", icon: CalendarRange },
   { id: "table", label: "Table", icon: Table2 },
   { id: "graph", label: "Graph", icon: Network },
+  { id: "team", label: "Team", icon: Users },
   { id: "activity", label: "Activity", icon: FolderTree },
 ];
 const ITEMS_KEY = ["task-tracking", "items"] as const;
@@ -319,7 +321,7 @@ function ProjectTasks({ spaceSwitch }: { spaceSwitch: React.ReactNode }) {
   // The drawer decides from its own detail query (which includes deleted items),
   // not from the list — so a just-deleted item stays open with its Restore button.
   const selected = selectedId;
-  const workViews = view !== "activity";
+  const workViews = view !== "activity" && view !== "team";
 
   // A tile shows a count over WORK items, so its filter selects exactly those
   // (containers stay as context rows in the tree); the search text is kept.
@@ -553,6 +555,28 @@ function ProjectTasks({ spaceSwitch }: { spaceSwitch: React.ReactNode }) {
                 <DetailDrawer key={selected} id={selected} csrf={csrf} items={items}
                   onClose={() => setQuery({ item: null })} onSelect={(id) => setQuery({ item: id })}
                   onAddChild={(p) => { setCreateParent(p); setCreateError(null); setCreateOpen(true); }} />
+              )}
+            </div>
+          )}
+
+          {view === "team" && (
+            <div id="tasks-view-panel" role="tabpanel" className="space-y-6" data-testid="team-view">
+              {scope.kind === "all" ? (
+                <div className="space-y-2 text-sm text-muted-foreground" data-testid="team-scope-note">
+                  <p>Team members belong to one knowledge base. Choose the tenant&apos;s board or a project to see its team and its week.</p>
+                  <Button size="sm" variant="outline" onClick={() => setScope("bound")}>Show this workspace&apos;s board</Button>
+                </div>
+              ) : !kbQ.data?.enabled && scope.kind !== "project" ? (
+                <p className="text-sm text-muted-foreground">No knowledge base is bound to this workspace, so there is no team register.</p>
+              ) : (
+                <>
+                  <TeamWeekView scope={scope.kind === "project" ? scopeKey : undefined}
+                    onSelectKbId={(kbId) => {
+                      const hit = items.find((i) => i.title.startsWith(`${kbId} · `));
+                      if (hit) setQuery({ view: "tree", item: hit.id });
+                    }} />
+                  <TeamMembersPanel scope={scope.kind === "project" ? scopeKey : undefined} csrf={csrf} />
+                </>
               )}
             </div>
           )}

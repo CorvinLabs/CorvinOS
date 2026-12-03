@@ -303,6 +303,11 @@ regression is a NEW task with `regresses:`). The console board
 same state machine. An ADR's `accepted` means DECIDED, never "built" — "built" is the derived
 `realization` of the tasks that implement it.
 
+**Team (ADR-2337)** — `kb member add|list|verify|deactivate|activate|erase`, `kb assign REF WHO|-`, `kb history REF`,
+`kb week [--week YYYY-Www]`. Items carry member ids (`assignee: M-NNNN`), the GitHub login lives only in
+`kb/_meta/members.yaml`; a `kb:` card's assignee is KB-owned (409 `kb_owned`). `KB_MEMBER=M-NNNN` attributes a write
+(attribution, not authentication). → `docs/claude-ref/task-tracking-ssot.md` § Team members
+
 **Gates, review loop, evidence (ADR-2208)** — G1–G4 (concept, back-edge, plan, closed review) are
 WARNINGS: they derive `implementation_ready` (the board's ready badge) and never block. A review:
 `kb review open --title … --reviews ADR-…` → rounds `kb review calibrate <REVIEW> --lead-question …

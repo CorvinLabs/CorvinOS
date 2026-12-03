@@ -305,7 +305,8 @@ def _keep_local_fields(tenant_id: str, item: dict, body: ItemCreate, rec: sessio
     """A knowledge-base item is created by ``kb new``, which knows title, parent and text only. Priority, deadline and assignee
     are board fields of the card (editable on a KB card too): they are written onto the projected card right away, so what the
     dialog asked for is what the card shows (REVIEW-0084 N35)."""
-    local = {k: getattr(body, k) for k in ("priority", "deadline", "assignee") if getattr(body, k, None) not in (None, "")}
+    # ADR-2337: a KB card's assignee is the KB's (already set by `kb new --assignee`), never a board write
+    local = {k: getattr(body, k) for k in ("priority", "deadline") if getattr(body, k, None) not in (None, "")}
     if not local or local == {"priority": item.get("priority")}:
         return item
     from core.task_tracking.models import ItemPatch  # noqa: PLC0415
@@ -335,7 +336,8 @@ def post_item(body: ItemCreate, rec: Annotated[session_auth.SessionRecord, Depen
             raise HTTPException(status_code=409, detail={
                 "message": "a knowledge-base item starts open — move it on the board (kb transition)", "kb_refused": True})
         made = _call(kb_projection.create_item, rec.tenant_id, kind=body.kind, title=body.title, parent_id=body.parent_id,
-                     description=body.description or "", actor=_ACTOR, sid_fingerprint=rec.sid_fingerprint, scope=project)
+                     description=body.description or "", actor=_ACTOR, sid_fingerprint=rec.sid_fingerprint, scope=project,
+                     assignee=body.assignee or None)
         return _keep_local_fields(rec.tenant_id, made, body, rec)
     if body.kind in ("initiative", "epic", "task") and _kb_bound(rec.tenant_id):
         from .. import kb_projection  # noqa: PLC0415
@@ -354,7 +356,7 @@ def post_item(body: ItemCreate, rec: Annotated[session_auth.SessionRecord, Depen
                     "kb_refused": True})
             made = _call(kb_projection.create_item, rec.tenant_id, kind=body.kind, title=body.title,
                          parent_id=body.parent_id, description=body.description or "",
-                         actor=_ACTOR, sid_fingerprint=rec.sid_fingerprint)
+                         actor=_ACTOR, sid_fingerprint=rec.sid_fingerprint, assignee=body.assignee or None)
             return _keep_local_fields(rec.tenant_id, made, body, rec)
     # a manual child of a project's KB card is refused by the store's one parent rule (409), on create, update and restore alike
     return _call(service.create, rec.tenant_id, body, actor=_ACTOR, sid_fingerprint=rec.sid_fingerprint)
@@ -438,6 +440,96 @@ def post_kb_transition(item_id: str, body: KbTransitionBody,
 
     return _call(kb_projection.transition, rec.tenant_id, item_id, body.to, reason=body.reason,
                  dod=body.dod, actor=_ACTOR, sid_fingerprint=rec.sid_fingerprint)
+
+
+class KbAssignBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    assignee: str | None = Field(default=None, max_length=48,
+                                 description="member id (M-NNNN) or GitHub login; empty clears; omitted keeps")
+    collaborators: list[str] | None = Field(default=None, max_length=20)
+
+
+@router.post("/items/{item_id}/kb-assign")
+def post_kb_assign(item_id: str, body: KbAssignBody,
+                   rec: Annotated[session_auth.SessionRecord, Depends(require_csrf)]) -> dict:
+    """ADR-2337: set the assignee / collaborators of a KB card through ``kb assign`` (the KB is the writer)."""
+    from .. import kb_team  # noqa: PLC0415
+
+    return _call(kb_team.assign, rec.tenant_id, item_id, body.assignee, collaborators=body.collaborators,
+                 actor=_ACTOR, sid_fingerprint=rec.sid_fingerprint)
+
+
+@router.get("/items/{item_id}/kb-history")
+def get_kb_history(item_id: str, rec: Annotated[session_auth.SessionRecord, Depends(require_session)]) -> dict:
+    """Who changed what and when on a KB card (its audited KB records; logins resolved at read time)."""
+    from .. import kb_team  # noqa: PLC0415
+
+    return _call(kb_team.history, rec.tenant_id, item_id)
+
+
+def _team_scope(rec: session_auth.SessionRecord, scope: str | None):
+    return _board_project(rec.tenant_id, scope)
+
+
+@router.get("/kb/week")
+def get_kb_week(rec: Annotated[session_auth.SessionRecord, Depends(require_session)],
+                week: str | None = Query(default=None, max_length=8, description="ISO week YYYY-Www (default: this week, UTC)"),
+                scope: str | None = Query(default=None, max_length=40)) -> dict:
+    """Who worked on which task in an ISO week - derived from the knowledge base's audit log."""
+    from .. import kb_team  # noqa: PLC0415
+
+    return _call(kb_team.week, rec.tenant_id, week, _team_scope(rec, scope))
+
+
+class MemberAddBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    login: str = Field(min_length=1, max_length=40)
+    name: str = Field(default="", max_length=80)
+    kind: str = Field(default="human", max_length=8)
+
+
+class MemberVerifyBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    token: str = Field(min_length=1, max_length=512)
+
+
+@router.get("/team/members")
+def get_team_members(rec: Annotated[session_auth.SessionRecord, Depends(require_session)],
+                     scope: str | None = Query(default=None, max_length=40)) -> dict:
+    from .. import kb_team  # noqa: PLC0415
+
+    return _call(kb_team.members, rec.tenant_id, _team_scope(rec, scope))
+
+
+@router.post("/team/members", status_code=201)
+def post_team_member(body: MemberAddBody, rec: Annotated[session_auth.SessionRecord, Depends(require_csrf)],
+                     scope: str | None = Query(default=None, max_length=40)) -> dict:
+    from .. import kb_team  # noqa: PLC0415
+
+    return _call(kb_team.member_add, rec.tenant_id, _team_scope(rec, scope), body.login, name=body.name,
+                 kind=body.kind, actor=_ACTOR, sid_fingerprint=rec.sid_fingerprint)
+
+
+@router.post("/team/members/{member_id}/verify")
+def post_team_member_verify(member_id: str, body: MemberVerifyBody,
+                            rec: Annotated[session_auth.SessionRecord, Depends(require_csrf)],
+                            scope: str | None = Query(default=None, max_length=40)) -> dict:
+    """Prove with a GitHub token (used once, never stored) that the operator IS this member."""
+    from .. import kb_team  # noqa: PLC0415
+
+    return _call(kb_team.verify_member, rec.tenant_id, _team_scope(rec, scope), member_id, body.token,
+                 actor=_ACTOR, sid_fingerprint=rec.sid_fingerprint)
+
+
+@router.post("/team/members/{member_id}/{change}")
+def post_team_member_change(member_id: str, change: str,
+                            rec: Annotated[session_auth.SessionRecord, Depends(require_csrf)],
+                            scope: str | None = Query(default=None, max_length=40)) -> dict:
+    """unverify | deactivate | activate | erase (erase: GDPR Art. 17 - the login leaves the register)."""
+    from .. import kb_team  # noqa: PLC0415
+
+    return _call(kb_team.member_change, rec.tenant_id, _team_scope(rec, scope), member_id, change,
+                 actor=_ACTOR, sid_fingerprint=rec.sid_fingerprint)
 
 
 @router.get("/kb/status")

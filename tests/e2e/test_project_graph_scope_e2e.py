@@ -262,7 +262,16 @@ class ProjectGraphScopeE2E(unittest.TestCase):
             self.assertEqual(epic.status_code, 201, epic.text)
             self.assertTrue(epic.json()["external_ref"].endswith("@alpha"))
             self.assertEqual(own.post(f"{_TT}/items", params={"scope": "project:ghost"}, json={"kind": "initiative", "title": "x"}, headers=h).status_code, 404)
-            # what the dialog asked for besides title and parent is kept on the card (REVIEW-0084 N35)
+            # what the dialog asked for besides title and parent is kept on the card (REVIEW-0084 N35). The assignee of a KB
+            # card is a member of THAT knowledge base (ADR-2337): a stranger is refused, a member of alpha's KB is kept
+            stranger = own.post(f"{_TT}/items", params={"scope": "project:alpha"}, json={"kind": "task", "title": "stranger",
+                                "parent_id": epic.json()["id"], "assignee": "bob"}, headers=h)
+            self.assertEqual(stranger.status_code, 409, stranger.text)
+            self.assertIn("not a team member", stranger.json()["detail"]["message"])
+            m = own.post(f"{_TT}/team/members", params={"scope": "project:alpha"}, json={"login": "bob"}, headers=h)
+            self.assertEqual(m.status_code, 201, m.text)
+            self.assertNotIn("bob", (self.bound / "kb" / "_meta" / "members.yaml").read_text(encoding="utf-8")
+                             if (self.bound / "kb" / "_meta" / "members.yaml").exists() else "")   # alpha's register, not the tenant's
             t = own.post(f"{_TT}/items", params={"scope": "project:alpha"}, json={"kind": "task", "title": "with fields",
                          "parent_id": epic.json()["id"], "priority": "high", "deadline": "2026-12-01", "assignee": "bob"}, headers=h)
             self.assertEqual(t.status_code, 201, t.text)

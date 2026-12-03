@@ -1,0 +1,206 @@
+"""E2E: team members and attributed work on a knowledge-base board (ADR-2337), through the real console routes.
+
+A fixture knowledge base (real git, the real ``kb.py``; ``CORVIN_KB_SCRIPTS`` points at a worktree to prove an
+engine change before it is merged) is bound to a sandboxed console. Every step is an HTTP request against
+``/v1/console/task-tracking/...`` and runs the real ``kb`` subprocess:
+
+* members are added through the console (``kb member add``), the register holds the login, items hold ids;
+* ``kb-assign`` sets a card's assignee in the KB, the card follows by projection, a board PATCH is 409 kb_owned;
+* a new KB item can be created with an assignee (``kb new --assignee``);
+* ``kb-history`` and ``kb/week`` answer from the KB's audit log;
+* GitHub verification asks a LOOPBACK stub (never the real GitHub): a wrong token, a foreign account and a
+  non-loopback override are refused; a match verifies the member and the console's later writes carry it;
+* erase (Art. 17) turns the card into "former member";
+* the core chain carries ``task_item.kb_assign`` / ``team.member_changed`` with ids only: no login, no token.
+"""
+from __future__ import annotations
+
+import http.server
+import json
+import os
+import shutil
+import sys
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from test_kb_projection_e2e import _KB_SRC, _kb, _sandbox, _sh  # noqa: E402
+from test_admin_route import _audit_events  # noqa: E402
+
+_URL = "/v1/console/task-tracking"
+GOOD_TOKEN = "ghp_test_token_for_octocat_0123456789"
+
+
+class _GitHubStub(http.server.BaseHTTPRequestHandler):
+    """GET /user: 200 {"login": "OctoCat"} for GOOD_TOKEN, 401 otherwise."""
+    seen: list[str] = []
+
+    def do_GET(self):  # noqa: N802
+        _GitHubStub.seen.append(self.path)
+        if self.path == "/user" and self.headers.get("Authorization") == f"Bearer {GOOD_TOKEN}":
+            body = json.dumps({"login": "OctoCat", "id": 1}).encode()
+            self.send_response(200)
+        else:
+            body = b'{"message":"Bad credentials"}'
+            self.send_response(401)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *a):  # noqa: D102
+        pass
+
+
+@unittest.skipUnless((_KB_SRC / "kb.py").is_file(), "needs the Corvin-Knowledge checkout next to CorvinOS")
+class KbTeamMembersE2E(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        kb = self.kb = self.tmp / "kb-repo"
+        (kb / "scripts").mkdir(parents=True)
+        for f in ("kb.py", "kb_model.py", "kb_lib.py"):
+            shutil.copy(_KB_SRC / f, kb / "scripts" / f)
+        (kb / "kb" / "_meta").mkdir(parents=True)
+        (kb / "kb" / "_meta" / "sources.yaml").write_text(
+            "sources:\n  - name: kb\n    root: kb\n    writable: true\n    dirs:\n"
+            "      initiatives: initiative\n      epics: epic\n      tasks: task\n", encoding="utf-8")
+        (kb / ".gitignore").write_text("kb/.lock\nkb/graph/\n", encoding="utf-8")
+        _sh("git", "init", "-q", "-b", "main", cwd=kb)
+        _sh("git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "init", cwd=kb)
+        self.ini = _kb(kb, "new", "initiative", "--title", "Team work")
+        self.epic = _kb(kb, "new", "epic", "--title", "Shared board", "--initiative", self.ini["id"])
+        self.task = _kb(kb, "new", "task", "--title", "Build it", "--epic", self.epic["id"], "--dod", "it runs")
+        os.environ["CORVIN_KB_REPO"] = str(kb)
+        self.stub = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _GitHubStub)
+        threading.Thread(target=self.stub.serve_forever, daemon=True).start()
+        os.environ["CORVIN_GITHUB_API_BASE"] = f"http://127.0.0.1:{self.stub.server_address[1]}"
+        _GitHubStub.seen = []
+
+    def tearDown(self):
+        self.stub.shutdown()
+        os.environ.pop("CORVIN_KB_REPO", None)
+        os.environ.pop("CORVIN_GITHUB_API_BASE", None)
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _card(self, client, uid):
+        r = client.get(f"{_URL}/items")
+        self.assertEqual(r.status_code, 200, r.text)
+        return next(i for i in r.json()["items"] if i.get("external_ref") == f"kb:{uid}")
+
+    def test_members_assign_history_week_verify_erase(self):
+        with _sandbox(self.tmp) as (client, csrf, home, _):
+            h = {"X-CSRF-Token": csrf}
+            self.assertEqual(client.post(f"{_URL}/kb/sync", headers=h).json()["state"], "ok")
+
+            # members through the console; the register holds logins, the response only ids
+            r = client.post(f"{_URL}/team/members", json={"login": "octocat", "name": "Octo"}, headers=h)
+            self.assertEqual(r.status_code, 201, r.text)
+            self.assertEqual(r.json(), {"member_id": "M-0001"})
+            self.assertEqual(client.post(f"{_URL}/team/members", json={"login": "mona"}, headers=h).json()["member_id"], "M-0002")
+            r = client.post(f"{_URL}/team/members", json={"login": "bad login"}, headers=h)
+            self.assertEqual(r.status_code, 409, r.text)
+            r = client.post(f"{_URL}/team/members", json={"login": "octocat"}, headers=h)
+            self.assertEqual(r.status_code, 409, r.text)                       # already a member
+            ms = client.get(f"{_URL}/team/members").json()
+            self.assertEqual([(m["member_id"], m["github_login"]) for m in ms["members"]],
+                             [("M-0001", "octocat"), ("M-0002", "mona")])
+            self.assertIsNone(ms["me"])
+
+            # assign through the KB; the card follows; the board cannot write it
+            card = self._card(client, self.task["uid"])
+            r = client.post(f"{_URL}/items/{card['id']}/kb-assign", json={"assignee": "octocat",
+                                                                           "collaborators": ["mona"]}, headers=h)
+            self.assertEqual(r.status_code, 200, r.text)
+            self.assertEqual((r.json()["assignee"], r.json()["assignee_id"], r.json()["collaborator_ids"]),
+                             ("octocat", "M-0001", ["M-0002"]))
+            text = next((self.kb / "kb" / "tasks").glob(f"{self.task['id']}-*.md")).read_text(encoding="utf-8")
+            self.assertIn("assignee: M-0001", text)
+            self.assertNotIn("octocat", text.lower())
+            card = self._card(client, self.task["uid"])
+            self.assertEqual(card["assignee"], "octocat")
+            r = client.patch(f"{_URL}/items/{card['id']}", json={"version": card["version"], "assignee": "someone"},
+                             headers=h)
+            self.assertEqual(r.status_code, 409, r.text)
+            self.assertTrue(r.json()["detail"]["kb_owned"])
+            r = client.post(f"{_URL}/items/{card['id']}/kb-assign", json={"assignee": "stranger"}, headers=h)
+            self.assertEqual(r.status_code, 409, r.text)
+            self.assertIn("not a team member", r.json()["detail"]["message"])
+
+            # a new KB task with an assignee, in one `kb new`
+            epic_card = self._card(client, self.epic["uid"])
+            r = client.post(f"{_URL}/items", json={"kind": "task", "title": "Second", "parent_id": epic_card["id"],
+                                                   "assignee": "mona"}, headers=h)
+            self.assertEqual(r.status_code, 201, r.text)
+            self.assertEqual(r.json()["assignee"], "mona")
+
+            # history and week, from the KB's audit log
+            r = client.post(f"{_URL}/items/{card['id']}/kb-transition", json={"to": "in_progress"}, headers=h)
+            self.assertEqual(r.status_code, 200, r.text)
+            hist = client.get(f"{_URL}/items/{card['id']}/kb-history").json()["history"]
+            self.assertEqual([(x["op"], x.get("field"), x.get("to_login", x.get("to"))) for x in hist],
+                             [("new", None, None), ("assign", "assignee", "octocat"),
+                              ("assign", "collaborators", ["mona"]), ("transition", "status", "in_progress")])
+            wk = client.get(f"{_URL}/kb/week").json()
+            people = {p["login"]: [x["id"] for x in p["in_progress"]] for p in wk["people"]}
+            self.assertEqual(people, {"octocat": [self.task["id"]]})
+            self.assertEqual(client.get(f"{_URL}/kb/week", params={"week": "2026-49"}).status_code, 409)
+
+            # GitHub verification against the loopback stub
+            r = client.post(f"{_URL}/team/members/M-0001/verify", json={"token": "wrong"}, headers=h)
+            self.assertEqual(r.status_code, 409, r.text)
+            self.assertIn("rejected the token", r.json()["detail"]["message"])
+            r = client.post(f"{_URL}/team/members/M-0002/verify", json={"token": GOOD_TOKEN}, headers=h)
+            self.assertEqual(r.status_code, 409, r.text)
+            self.assertIn("different GitHub account", r.json()["detail"]["message"])
+            r = client.post(f"{_URL}/team/members/M-0001/verify", json={"token": GOOD_TOKEN}, headers=h)
+            self.assertEqual(r.status_code, 200, r.text)
+            self.assertEqual(r.json(), {"member_id": "M-0001", "verified": True, "me": "M-0001"})
+            ms = client.get(f"{_URL}/team/members").json()
+            self.assertEqual(ms["me"], "M-0001")
+            self.assertTrue(ms["members"][0]["verified"])
+            self.assertEqual(oct(os.stat(home / "tenants" / "_default" / "global" / "team_identity.json").st_mode)[-3:], "600")
+            # the console's next write is attributed to the proven member
+            r = client.post(f"{_URL}/items/{card['id']}/kb-transition", json={"to": "blocked", "reason": "waiting"},
+                            headers=h)
+            self.assertEqual(r.status_code, 200, r.text)
+            last = json.loads((self.kb / "kb" / "audit.jsonl").read_text(encoding="utf-8").splitlines()[-1])
+            self.assertEqual((last["op"], last.get("member")), ("transition", "M-0001"))
+
+            # erase: the login leaves the register, the card reads "former member"
+            r = client.post(f"{_URL}/team/members/M-0001/erase", headers=h)
+            self.assertEqual(r.status_code, 200, r.text)
+            self.assertEqual(self._card(client, self.task["uid"])["assignee"], "former member")
+            self.assertIsNone(client.get(f"{_URL}/team/members").json()["me"])
+            reg = (self.kb / "kb" / "_meta" / "members.yaml").read_text(encoding="utf-8")
+            self.assertNotIn("octocat", reg.lower())
+            self.assertEqual(client.post(f"{_URL}/team/members/M-0001/nonsense", headers=h).status_code, 409)
+
+            # the core chain: both events, ids and enums only; no login, name or token anywhere it writes
+            events = _audit_events(home)
+            kinds = [e.get("event_type") or e.get("event") for e in events]
+            self.assertIn("task_item.kb_assign", kinds)
+            self.assertIn("team.member_changed", kinds)
+            chain = (home / "tenants" / "_default" / "global" / "forge" / "audit.jsonl").read_text(encoding="utf-8")
+            for secret in ("octocat", "mona", "Octo", GOOD_TOKEN):
+                self.assertNotIn(secret.lower(), chain.lower(), secret)
+            for p in list(home.rglob("*")) + list(self.kb.rglob("*")):
+                if p.is_file() and ".git" not in p.parts:
+                    self.assertNotIn(GOOD_TOKEN, p.read_text(encoding="utf-8", errors="replace"), p)
+            self.assertTrue(all(path == "/user" for path in _GitHubStub.seen))
+
+    def test_a_non_loopback_api_override_is_refused(self):
+        with _sandbox(self.tmp) as (client, csrf, _home, _):
+            h = {"X-CSRF-Token": csrf}
+            client.post(f"{_URL}/kb/sync", headers=h)
+            client.post(f"{_URL}/team/members", json={"login": "octocat"}, headers=h)
+            os.environ["CORVIN_GITHUB_API_BASE"] = "http://example.invalid"
+            r = client.post(f"{_URL}/team/members/M-0001/verify", json={"token": GOOD_TOKEN}, headers=h)
+            self.assertEqual(r.status_code, 409, r.text)
+            self.assertIn("loopback", r.json()["detail"]["message"])
+            self.assertEqual(_GitHubStub.seen, [])
+
+
+if __name__ == "__main__":
+    unittest.main()

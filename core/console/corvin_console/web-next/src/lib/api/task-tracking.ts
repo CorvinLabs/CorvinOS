@@ -270,3 +270,93 @@ export function unlinkTaskRun(id: string, runType: string, runRef: string, csrf:
 export function importInitiatives(csrf: string): Promise<{ inserted: number; skipped: number; planned: number }> {
   return api(`${BASE}/import`, { method: "POST", csrf });
 }
+
+// ── Team members and attributed work on knowledge-base boards ────────────────
+// The knowledge base is the one writer: members live in its register, a KB card
+// stores the member id, the board shows the GitHub login (or "former member").
+
+export interface TeamMember {
+  member_id: string;
+  github_login: string;
+  display_name: string;
+  kind: "human" | "agent";
+  verified: boolean;
+  active: boolean;
+  erased: boolean;
+  added: string;
+}
+
+export interface TeamMembers {
+  members: TeamMember[];
+  error: string | null;
+  /** The member this console's operator proved to be (GitHub verification), or null. */
+  me: string | null;
+}
+
+export interface KbHistoryEntry {
+  ts: string;
+  op: string;
+  actor?: string;
+  member?: string;
+  member_login?: string;
+  via?: string;
+  field?: string;
+  from?: unknown;
+  to?: unknown;
+  from_login?: string | string[] | null;
+  to_login?: string | string[] | null;
+  reason_len?: number;
+}
+
+export interface KbWeekPerson {
+  member_id: string | null;
+  login: string;
+  in_progress: { id: string; title: string }[];
+  done: { id: string; title: string }[];
+}
+
+export interface KbWeek {
+  week: string;
+  start: string;
+  end: string;
+  people: KbWeekPerson[];
+}
+
+const scopeQs = (scope?: string, extra: Record<string, string> = {}) => {
+  const q = new URLSearchParams(extra);
+  if (scope) q.set("scope", scope);
+  const s = q.toString();
+  return s ? `?${s}` : "";
+};
+
+/** Set (member id or login), clear ("") or keep (undefined) a KB card's assignee; optionally replace its collaborators. */
+export function kbAssign(id: string, body: { assignee?: string; collaborators?: string[] }, csrf: string): Promise<Item> {
+  return api<Item>(`${BASE}/items/${encodeURIComponent(id)}/kb-assign`, { method: "POST", body, csrf });
+}
+
+export function getKbHistory(id: string, signal?: AbortSignal): Promise<{ history: KbHistoryEntry[] }> {
+  return api<{ history: KbHistoryEntry[] }>(`${BASE}/items/${encodeURIComponent(id)}/kb-history`, { signal, timeoutMs: POLL_TIMEOUT_MS });
+}
+
+export function getKbWeek(week: string | undefined, scope?: string, signal?: AbortSignal): Promise<KbWeek> {
+  return api<KbWeek>(`${BASE}/kb/week${scopeQs(scope, week ? { week } : {})}`, { signal, timeoutMs: POLL_TIMEOUT_MS });
+}
+
+export function getTeamMembers(scope?: string, signal?: AbortSignal): Promise<TeamMembers> {
+  return api<TeamMembers>(`${BASE}/team/members${scopeQs(scope)}`, { signal, timeoutMs: POLL_TIMEOUT_MS });
+}
+
+export function addTeamMember(body: { login: string; name?: string; kind?: "human" | "agent" }, csrf: string,
+  scope?: string): Promise<{ member_id: string }> {
+  return api<{ member_id: string }>(`${BASE}/team/members${scopeQs(scope)}`, { method: "POST", body, csrf });
+}
+
+/** Proves with a GitHub token (sent once, never stored) that the operator IS this member. */
+export function verifyTeamMember(memberId: string, token: string, csrf: string, scope?: string): Promise<{ member_id: string; verified: boolean; me: string }> {
+  return api(`${BASE}/team/members/${encodeURIComponent(memberId)}/verify${scopeQs(scope)}`, { method: "POST", body: { token }, csrf });
+}
+
+export function changeTeamMember(memberId: string, change: "unverify" | "deactivate" | "activate" | "erase", csrf: string,
+  scope?: string): Promise<{ member_id: string; changed: boolean }> {
+  return api(`${BASE}/team/members/${encodeURIComponent(memberId)}/${change}${scopeQs(scope)}`, { method: "POST", csrf });
+}

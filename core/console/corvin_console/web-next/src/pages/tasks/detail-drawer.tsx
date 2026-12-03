@@ -13,10 +13,11 @@ import {
   restoreTaskItem, unlinkTaskRun, type HistoryEntry, type Item, type ItemDetail, type ItemPatchBody,
 } from "@/lib/api/task-tracking";
 import { cn } from "@/lib/utils";
-import { PRIORITY_ORDER, PRIORITY_META, STATUS_META, STATUS_ORDER, displayProgress, kindMeta } from "./encodings";
+import { PRIORITY_ORDER, PRIORITY_META, STATUS_META, STATUS_ORDER, displayProgress, isKbItem, kindMeta } from "./encodings";
 import { evidenceText, formatAgo, formatUtc } from "./format";
 import { LIVE_QUERY } from "./live";
 import { ApprovalTag, Deadline, EvidenceBadge, KindTag, ProgressBar, StatusBadge, StatusIcon } from "./parts";
+import { KbAssigneeField, KbHistorySection } from "./team-parts";
 
 const inputCls = "h-8 w-full rounded-md border bg-background px-2 text-sm disabled:opacity-60";
 
@@ -184,6 +185,10 @@ export function DetailDrawer({ id, csrf, items, onClose, onSelect, onAddChild, o
   const deleted = Boolean(it.deleted_at);
   const leaf = it.child_ids.length === 0;
   const candidates = items.filter((x) => x.id !== it.id && !d.depends_on.some((dd) => dd.id === x.id) && !x.deleted_at);
+  const kb = isKbItem(it);
+  // a project's KB card carries prj-<id>; its members live in that project's knowledge base
+  const prj = it.labels.find((l) => l.startsWith("prj-"));
+  const kbScope = prj ? `project:${prj.slice(4)}` : undefined;
 
   return (
     <aside data-testid="detail-drawer" aria-label="Item details"
@@ -234,9 +239,14 @@ export function DetailDrawer({ id, csrf, items, onClose, onSelect, onAddChild, o
             </select>
           </Field>
           <Field label="Assignee">
-            <EditField aria-label="Assignee" className={inputCls} value={it.assignee ?? ""} placeholder="e.g. claude"
-              disabled={deleted} maxLength={48}
-              commit={(v) => { if (!sameText(v, it.assignee)) patch.mutate({ assignee: v.trim() || null }); }} />
+            {kb ? (
+              <KbAssigneeField item={it} csrf={csrf} scope={kbScope} disabled={deleted}
+                onSaved={(fresh) => { applyItem(fresh); refresh(); }} />
+            ) : (
+              <EditField aria-label="Assignee" className={inputCls} value={it.assignee ?? ""} placeholder="e.g. claude"
+                disabled={deleted} maxLength={48}
+                commit={(v) => { if (!sameText(v, it.assignee)) patch.mutate({ assignee: v.trim() || null }); }} />
+            )}
           </Field>
           <DateField label="Deadline" value={it.deadline} disabled={deleted} onSave={(v) => patch.mutate({ deadline: v })} />
           <DateField label="Start" value={it.start_at} disabled={deleted} onSave={(v) => patch.mutate({ start_at: v })} />
@@ -358,6 +368,8 @@ export function DetailDrawer({ id, csrf, items, onClose, onSelect, onAddChild, o
               </ul>
             )}
         </Section>
+
+        {kb && <KbHistorySection itemId={it.id} />}
 
         <Section title="History" count={d.history.length}>
           <ol className="space-y-1.5 border-l pl-3">
