@@ -117,5 +117,12 @@ test.describe.serial("standard plugins on a fresh install", () => {
     expect(u.status(), await u.text()).toBe(200);
     const e = await vp(page);
     expect({ offered: e.offered, installed: e.installed }).toEqual({ offered: true, installed: false });
+    // Cleanup, not part of the claim: the later specs of this run share the backend (projects-fresh makes a video project and
+    // needs CorvinTV). An operator who reinstalls gets it back - installed through the normal marketplace route.
+    const back = await page.request.fetch(`${mp}/install`, { method: "POST", headers: h,
+      data: { version: e.version ?? e.installed_version ?? "1.8.0", wait: true, enable_after_install: true } });
+    expect(back.status(), await back.text()).toBe(200);
+    await expect.poll(async () => { const x = await vp(page); return `${x.installed}/${x.enabled}`; },
+      { timeout: 60_000, intervals: [1_000] }).toBe("true/true");
   });
 });
