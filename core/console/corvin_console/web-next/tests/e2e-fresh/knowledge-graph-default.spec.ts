@@ -17,6 +17,17 @@ import { expect, test, type Page } from "@playwright/test";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+
+// Numeric semver compare: a text compare ranks "1.12.1" below "1.8.0" and fails a correct install.
+function atLeast(version: string, floor: string): boolean {
+  const a = version.split(".").map((n) => parseInt(n, 10) || 0);
+  const b = floor.split(".").map((n) => parseInt(n, 10) || 0);
+  for (let i = 0; i < Math.max(a.length, b.length); i++) {
+    const d = (a[i] ?? 0) - (b[i] ?? 0);
+    if (d !== 0) return d > 0;
+  }
+  return true;
+}
 import { fileURLToPath } from "node:url";
 
 const ROOT = process.env.CORVIN_FRESH_ROOT ?? "/tmp/corvin-fresh-install";
@@ -53,7 +64,7 @@ test.describe.serial("Knowledge Graph on a fresh install", () => {
       .toContain('"installed":true');
     const e = await kg(page);
     expect(e, JSON.stringify(e)).toMatchObject({ registry_id: "corvin_knowledge", offered: true, installed: true });
-    expect(e.installed_version >= "1.2.0", e.installed_version).toBe(true);
+    expect(atLeast(e.installed_version, "1.2.0"), e.installed_version).toBe(true);
     await expect.poll(async () => (await kg(page)).enabled, { timeout: 30_000, intervals: [1_000] }).toBe(true);
     const registry = fs.readFileSync(path.join(TENANT, "plugins", "registry.yaml"), "utf8");
     expect(registry).toMatch(/^  corvin_knowledge:\s*$/m);

@@ -16,6 +16,17 @@ import { expect, test, type Page } from "@playwright/test";
 import fs from "node:fs";
 import path from "node:path";
 
+// Numeric semver compare: a text compare ranks "1.12.1" below "1.8.0" and fails a correct install.
+function atLeast(version: string, floor: string): boolean {
+  const a = version.split(".").map((n) => parseInt(n, 10) || 0);
+  const b = floor.split(".").map((n) => parseInt(n, 10) || 0);
+  for (let i = 0; i < Math.max(a.length, b.length); i++) {
+    const d = (a[i] ?? 0) - (b[i] ?? 0);
+    if (d !== 0) return d > 0;
+  }
+  return true;
+}
+
 const ROOT = process.env.CORVIN_FRESH_ROOT ?? "/tmp/corvin-fresh-install";
 const HOME = path.join(ROOT, "home");
 const TENANT_PLUGINS = path.join(HOME, "tenants", "_default", "plugins");
@@ -53,7 +64,7 @@ test.describe.serial("standard plugins on a fresh install", () => {
       installed: true,
       min_version: "1.8.0",
     });
-    expect(e.installed_version >= "1.8.0", e.installed_version).toBe(true);
+    expect(atLeast(e.installed_version, "1.8.0"), e.installed_version).toBe(true);
     // first-party: boot enables it (nothing is asked of the operator)
     await expect.poll(async () => (await vp(page)).enabled, { timeout: 30_000, intervals: [1_000] }).toBe(true);
   });
