@@ -77,8 +77,21 @@ def _load_identity(tenant_id: str) -> dict[str, str]:
         data = json.loads(p.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
-    return {k: v for k, v in data.items() if isinstance(k, str) and isinstance(v, str) and MEMBER_ID_RE.match(v)} \
-        if isinstance(data, dict) else {}
+    if not isinstance(data, dict):
+        return {}
+    return {k: v for k, v in data.items() if isinstance(k, str) and isinstance(v, dict)
+            and MEMBER_ID_RE.match(str(v.get("member") or "")) and isinstance(v.get("login_sha256"), str)}
+
+
+def _login_sha(login: str) -> str:
+    return hashlib.sha256((login or "").strip().lower().encode("utf-8")).hexdigest()
+
+
+def _still_proven(entry: dict, m: Optional[dict]) -> bool:
+    """The member exists, is active, verified, not erased, AND still carries the login that was proven (a different
+    repository at the same path, or a re-used register, can hold another person under the same id)."""
+    return bool(m and not m.get("erased") and m.get("active") and m.get("verified")
+                and _login_sha(str(m.get("github_login") or "")) == entry.get("login_sha256"))
 
 
 def _save_identity(tenant_id: str, ident: dict[str, str]) -> None:
@@ -103,15 +116,15 @@ def _update_identity(tenant_id: str, fn) -> None:
         _save_identity(tenant_id, ident)
 
 
-def _stored_member(tenant_id: str, scope: Optional[str]) -> Optional[str]:
+def _stored_entry(tenant_id: str, scope: Optional[str]) -> Optional[dict]:
     return _load_identity(tenant_id).get(_scope_key(tenant_id, scope))
 
 
 def _drop_identity(tenant_id: str, scope: Optional[str], ref: Optional[str] = None) -> None:
     key = _scope_key(tenant_id, scope)
 
-    def drop(ident: dict[str, str]) -> None:
-        if ident.get(key) is not None and (ref is None or ident[key] == ref):
+    def drop(ident: dict) -> None:
+        if ident.get(key) is not None and (ref is None or ident[key].get("member") == ref):
             ident.pop(key)
     _update_identity(tenant_id, drop)
 
@@ -120,15 +133,18 @@ def operator_member(tenant_id: str, scope: Optional[str]) -> Optional[str]:
     """The member id this console's operator proved for the board *scope*, or None. Re-checked against the board's
     register on every call: a member that was unverified, deactivated or erased since - here, by CLI or by another
     install sharing the knowledge base - attributes nothing any more, and the stale entry is dropped."""
-    mid = _stored_member(tenant_id, scope)
-    if not mid:
+    entry = _stored_entry(tenant_id, scope)
+    if not entry:
         return None
+    mid = entry["member"]
     try:
-        listed = {m.get("member_id"): m for m in (_read(tenant_id, scope, "member", "list").get("members") or [])}
+        res = _read(tenant_id, scope, "member", "list")
     except Exception:  # noqa: BLE001 - an unreadable register attributes nothing (never a guess)
         return None
-    m = listed.get(mid)
-    if m is None or m.get("erased") or not m.get("active") or not m.get("verified"):
+    if res.get("error"):
+        return None          # an invalid register (e.g. a merge conflict) attributes nothing, but the binding survives it
+    m = {x.get("member_id"): x for x in (res.get("members") or [])}.get(mid)
+    if not _still_proven(entry, m):
         _drop_identity(tenant_id, scope, mid)
         return None
     return mid
@@ -203,9 +219,11 @@ def _resync(tenant_id: str, scope: Optional[str]) -> None:
 def members(tenant_id: str, scope: Optional[str] = None) -> dict[str, Any]:
     res = _read(tenant_id, scope, "member", "list")
     ms = res.get("members") or []
-    me = _stored_member(tenant_id, scope)
-    hit = next((m for m in ms if m.get("member_id") == me), None)
-    if me and (hit is None or hit.get("erased") or not hit.get("active") or not hit.get("verified")):
+    entry = _stored_entry(tenant_id, scope)
+    me = entry["member"] if entry else None
+    if me and res.get("error"):
+        me = None                                  # invalid register: nothing is attributed, the binding is kept
+    elif me and not _still_proven(entry, next((m for m in ms if m.get("member_id") == me), None)):
         _drop_identity(tenant_id, scope, me)       # same rule as operator_member, without a second engine call
         me = None
     return {"members": ms, "error": res.get("error"), "me": me}
@@ -240,6 +258,8 @@ def member_change(tenant_id: str, scope: Optional[str], ref: str, change: str, *
     if change in ("erase", "unverify", "deactivate"):
         _drop_identity(tenant_id, scope, ref)          # no longer a proven, active member: attributes nothing
     _resync(tenant_id, scope)                         # board cards show "former member" at once
+    if change == "erase":
+        kp.scrub_member(tenant_id, scope, ref)        # ...also when that re-sync was held or blocked
     return {"member_id": ref, "changed": bool(res.get("changed"))}
 
 
@@ -329,7 +349,7 @@ def verify_member(tenant_id: str, scope: Optional[str], ref: str, token: str, *,
         raise TeamRefused("the token belongs to a different GitHub account than this member")
     _write(tenant_id, scope, "team.member_changed", details, "member", "verify", ref, actor=actor)
     key = _scope_key(tenant_id, scope)
-    _update_identity(tenant_id, lambda ident: ident.__setitem__(key, ref))
+    _update_identity(tenant_id, lambda ident: ident.__setitem__(key, {"member": ref, "login_sha256": _login_sha(login)}))
     return {"member_id": ref, "verified": True, "me": ref}
 
 

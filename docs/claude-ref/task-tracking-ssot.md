@@ -296,7 +296,11 @@ writer; the console adds no store except one tenant file.
   tenant's L35 egress gate) and compares the login; a redirect is never followed (urllib would carry the token
   along). The token is never stored, logged or audited.
   `CORVIN_GITHUB_API_BASE` may name a LOOPBACK test server only. The tenant's GitHub connector cannot do this:
-  it keeps only a token hash and never calls the API.
+  it keeps only a token hash and never calls the API. **`verified` is a register flag, not a proof:** the console sets
+  it after that check, but anyone with write access to the knowledge base can also set it with `kb member verify`
+  (audited as `member_verify` with its actor). The console's own identity is bound to the proven login (a hash of
+  it, re-checked on every write) and to the repository it was proven against; an invalid register attributes nothing
+  but keeps the binding.
 - **History and week:** `kb history REF` (the entity's audit records, oldest first) and `kb week [--week
   YYYY-Www]` (derived, UTC ISO weeks: a task counts for a person while it was in progress AND assigned to them,
   or when it moved to done that week while assigned to them; a task whose start was never audited is not seen).

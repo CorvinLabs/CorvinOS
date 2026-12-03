@@ -751,6 +751,42 @@ def project_status(tenant_id: str) -> dict[str, Any]:
             for k, v in st.items()}
 
 
+def scrub_member(tenant_id: str, scope: Optional[str], member_id: str) -> int:
+    """ADR-2337 erase: the stored last-good export of a board (kept to repair drift while its KB is red or held) must not
+    keep an erased member's login. Rewrites that member's items to "former member" in the stored payload and projects
+    them, so the cards change even when the re-sync after the erase was blocked. Returns the number of items changed."""
+    if not re_member_id(member_id):
+        return 0
+    with _tenant_lock(tenant_id):
+        if scope:
+            allst = _load_project_state(tenant_id)
+            st = allst.get(scope) if isinstance(allst.get(scope), dict) else None
+        else:
+            st = dict(status(tenant_id))
+            st.pop("code", None)
+        payload = (st or {}).get("payload")
+        if not isinstance(payload, dict):
+            return 0
+        n = 0
+        for it in payload.get("items") or []:
+            if it.get("assignee_id") == member_id and it.get("assignee") != "former member":
+                it["assignee"] = "former member"
+                n += 1
+            it.pop("collaborators", None)          # labels only, never projected: no reason to keep logins here
+        if scope:
+            allst[scope] = {**st, "payload": payload}
+            _save_projects(tenant_id, allst)
+        else:
+            _save(tenant_id, {**st, "payload": payload})
+        if n and payload.get("ok"):
+            projection.apply(tenant_id, {**payload, **({"scope": scope} if scope else {})})
+        return n
+
+
+def re_member_id(v: str) -> bool:
+    return bool(__import__("re").fullmatch(r"M-\d{4}", v or ""))
+
+
 def _project_state_path(tenant_id: str) -> Path:
     return store.db_path(tenant_id).parent / "kb_projection_projects.json"
 

@@ -141,6 +141,7 @@ class KbTeamMembersE2E(unittest.TestCase):
                                                    "assignee": "mona"}, headers=h)
             self.assertEqual(r.status_code, 201, r.text)
             self.assertEqual(r.json()["assignee"], "mona")
+            second_id = r.json()["id"]
 
             # history and week, from the KB's audit log
             r = client.post(f"{_URL}/items/{card['id']}/kb-transition", json={"to": "in_progress"}, headers=h)
@@ -219,6 +220,11 @@ class KbTeamMembersE2E(unittest.TestCase):
             # ...and the erase did not write the login into the board history either
             detail = client.get(f"{_URL}/items/{card['id']}").json()
             self.assertNotIn("octocat", json.dumps(detail).lower())
+            # a card BORN with an assignee (create with assignee): erasing that member leaves no login in its history
+            self.assertEqual(client.post(f"{_URL}/team/members/M-0002/erase", headers=h).status_code, 200)
+            detail = client.get(f"{_URL}/items/{second_id}").json()
+            self.assertEqual(detail["item"]["assignee"], "former member")
+            self.assertNotIn("mona", json.dumps(detail).lower())
             # the hash chain still verifies after member changes and the erase (ADR-2337: erase never rewrites it)
             from forge import security_events as se
             ok, problems = se.verify_chain(home / "tenants" / "_default" / "global" / "forge" / "audit.jsonl")
@@ -292,6 +298,34 @@ class KbTeamMembersE2E(unittest.TestCase):
             self.assertIsNone(client.get(f"{_URL}/team/members").json()["me"])
             os.environ["CORVIN_KB_REPO"] = str(self.kb)
             self.assertEqual(client.get(f"{_URL}/team/members").json()["me"], "M-0001")
+
+            reg = self.kb / "kb" / "_meta" / "members.yaml"
+            good = reg.read_text(encoding="utf-8")
+            # an invalid register (a merge conflict) attributes nothing for a while - and the binding survives it
+            reg.write_text("<<<<<<< HEAD\n" + good, encoding="utf-8")
+            self.assertIsNone(client.get(f"{_URL}/team/members").json()["me"])
+            reg.write_text(good, encoding="utf-8")
+            self.assertEqual(client.get(f"{_URL}/team/members").json()["me"], "M-0001")
+            # the same id now naming another login (a re-used register): not the proven person, the binding is dropped
+            reg.write_text(good.replace("github_login: octocat", "github_login: someoneelse"), encoding="utf-8")
+            self.assertIsNone(client.get(f"{_URL}/team/members").json()["me"])
+            reg.write_text(good, encoding="utf-8")
+            self.assertIsNone(client.get(f"{_URL}/team/members").json()["me"])   # dropped stays dropped: verify again
+
+            # erase while the knowledge base is red: the stored last-good export is scrubbed, the card follows anyway
+            r = client.post(f"{_URL}/items/{card['id']}/kb-assign", json={"assignee": "octocat"}, headers=h)
+            self.assertEqual(r.status_code, 200, r.text)
+            bad = next((self.kb / "kb" / "tasks").glob(f"{self.task['id']}-*.md"))
+            text = bad.read_text(encoding="utf-8")
+            from test_kb_projection_e2e import _quiesce_projector
+            _quiesce_projector()
+            bad.write_text(text.replace("status: open", "status: bogus", 1), encoding="utf-8")
+            _sh("git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qam", "red", cwd=self.kb)
+            self.assertEqual(client.post(f"{_URL}/kb/sync", headers=h).json()["state"], "blocked")
+            self.assertEqual(client.post(f"{_URL}/team/members/M-0001/erase", headers=h).status_code, 200)
+            self.assertEqual(self._card(client, self.task["uid"])["assignee"], "former member")
+            state = (home / "tenants" / "_default" / "global" / "task_tracking" / "kb_projection.json").read_text(encoding="utf-8")
+            self.assertNotIn("octocat", state.lower())
 
 if __name__ == "__main__":
     unittest.main()

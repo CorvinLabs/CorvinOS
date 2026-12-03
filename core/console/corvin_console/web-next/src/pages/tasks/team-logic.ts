@@ -5,6 +5,12 @@
  */
 import type { KbHistoryEntry, TeamMember } from "@/lib/api/task-tracking";
 
+/** The board scope a KB card's team lives in: a project card carries `prj-<id>` (ADR-2316), else the tenant's board. */
+export function kbScopeOf(labels: string[]): string | undefined {
+  const prj = labels.find((l) => l.startsWith("prj-") && l.length > 4);
+  return prj ? `project:${prj.slice(4)}` : undefined;
+}
+
 /** Members a card can be given: active and not erased, humans first, then by login. */
 export function assignable(members: TeamMember[]): TeamMember[] {
   return members

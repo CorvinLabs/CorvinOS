@@ -34,27 +34,40 @@ export function KbAssigneeField({ item, csrf, scope, disabled, onSaved }: {
     onSuccess: (fresh) => { setErr(null); onSaved(fresh); qc.invalidateQueries({ queryKey: ["task-tracking"] }); },
     onError: (e) => setErr(errText(e)),
   });
-  const members = assignable(mq.data?.members ?? []);
+  const all = mq.data?.members ?? [];
+  const members = assignable(all);
   const current = members.find((m) => m.github_login === item.assignee || m.member_id === item.assignee);
-  const value = current?.member_id ?? (item.assignee ? "__other" : "");
+  // the value sent is the LOGIN: the server resolves it in the card's own knowledge base, so a picker that listed
+  // another board's register can only be refused there, never assign another person who happens to share an id
+  const value = current?.github_login ?? (item.assignee ? "__other" : "");
+  const registerError = mq.data?.error ?? null;
   return (
     <div className="space-y-1">
       <select aria-label="Assignee" data-testid="kb-assignee" className={inputCls} value={value}
         disabled={disabled || save.isPending || mq.isLoading || mq.isError}
         onChange={(e) => { if (e.target.value !== "__other") save.mutate(e.target.value); }}>
         <option value="">Unassigned</option>
-        {value === "__other" && <option value="__other">{item.assignee}</option>}
+        {value === "__other" && <option value="__other">{otherLabel(all, item.assignee)}</option>}
         {members.map((m) => (
-          <option key={m.member_id} value={m.member_id}>{m.github_login}{m.kind === "agent" ? " (agent)" : ""}{m.verified ? " ✓" : ""}</option>
+          <option key={m.member_id} value={m.github_login}>{m.github_login}{m.kind === "agent" ? " (agent)" : ""}{m.verified ? " ✓" : ""}</option>
         ))}
       </select>
       {mq.isError && <p role="alert" className="text-[11px] text-destructive" data-testid="kb-assignee-error">{errText(mq.error)}</p>}
-      {members.length === 0 && !mq.isLoading && !mq.isError && (
+      {registerError && <p role="alert" className="text-[11px] text-destructive" data-testid="kb-assignee-error">The team register is invalid: {registerError}</p>}
+      {members.length === 0 && !mq.isLoading && !mq.isError && !registerError && (
         <p className="text-[11px] text-muted-foreground">No team members yet - add them in the Team view.</p>
       )}
       {err && <p role="alert" className="text-[11px] text-destructive">{err}</p>}
     </div>
   );
+}
+
+/** The label of a current assignee the picker cannot offer: a former member, an inactive one, or a raw id. */
+function otherLabel(all: TeamMember[], assignee: string | null): string {
+  const m = all.find((x) => x.github_login === assignee || x.member_id === assignee);
+  if (assignee === "former member" || m?.erased) return "former member";
+  if (m && !m.active) return `${m.github_login} (inactive)`;
+  return assignee ?? "";
 }
 
 /** Who changed what on a KB card, read from the knowledge base's own audit log. */
@@ -117,7 +130,8 @@ export function TeamWeekView({ scope, onSelectKbId }: { scope?: string; onSelect
             <ul className="space-y-0.5 text-sm">
               {p.in_progress.map((t) => (
                 <li key={`p-${t.id}`}><button type="button" className="text-left hover:underline" onClick={() => onSelectKbId?.(t.id)}>
-                  <span className="tabular-nums text-muted-foreground">{t.id}</span> {t.title}</button></li>
+                  <span className="tabular-nums text-muted-foreground">{t.id}</span> {t.title}
+                  {p.done.some((x) => x.id === t.id) && <span className="text-muted-foreground"> (finished)</span>}</button></li>
               ))}
               {p.done.filter((t) => !p.in_progress.some((x) => x.id === t.id)).map((t) => (
                 <li key={`d-${t.id}`} className="text-muted-foreground"><span className="tabular-nums">{t.id}</span> {t.title} (finished)</li>
@@ -194,7 +208,8 @@ export function TeamMembersPanel({ scope, csrf }: { scope?: string; csrf: string
                 <td className="py-1.5 pr-2">{m.erased ? <span className="text-muted-foreground">former member</span>
                   : <>{m.github_login}{m.display_name && <span className="text-muted-foreground"> · {m.display_name}</span>}{m.kind === "agent" && <span className="text-muted-foreground"> (agent)</span>}</>}</td>
                 <td className="py-1.5 pr-2 text-xs">
-                  {m.erased ? "erased" : !m.active ? "inactive" : m.verified ? <span className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-400"><BadgeCheck className="h-3.5 w-3.5" />verified</span> : "not verified"}
+                  {m.erased ? "erased" : !m.active ? "inactive" : m.verified ? <span className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-400"
+                    title="Verified with a GitHub token in a console, or marked verified by hand (kb member verify) by someone with write access to this knowledge base"><BadgeCheck className="h-3.5 w-3.5" />verified</span> : "not verified"}
                   {q.data?.me === m.member_id && <span className="ml-1 rounded bg-muted px-1">you</span>}
                 </td>
                 <td className="py-1.5 text-right">
@@ -203,6 +218,11 @@ export function TeamMembersPanel({ scope, csrf }: { scope?: string; csrf: string
                       {m.active && m.kind === "human" && (
                         <Button size="sm" variant="outline" className="h-7 text-xs" onClick={() => { setVerifyFor(m); setToken(""); setErr(null); setVerifyErr(null); }}>
                           <ShieldCheck className="mr-1 h-3 w-3" />{m.verified ? "Re-verify" : "Verify it's me"}</Button>
+                      )}
+                      {m.verified && (
+                        <Button size="sm" variant="ghost" className="h-7 text-xs" disabled={change.isPending}
+                          title="Remove the verification: this console stops attributing its changes to this member"
+                          onClick={() => change.mutate({ id: m.member_id, change: "unverify" })}>Unverify</Button>
                       )}
                       <Button size="sm" variant="ghost" className="h-7 text-xs" disabled={change.isPending}
                         onClick={() => change.mutate({ id: m.member_id, change: m.active ? "deactivate" : "activate" })}>{m.active ? "Deactivate" : "Activate"}</Button>

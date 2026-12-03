@@ -566,6 +566,8 @@ function ProjectTasks({ spaceSwitch }: { spaceSwitch: React.ReactNode }) {
                   <p>Team members belong to one knowledge base. Choose the tenant&apos;s board or a project to see its team and its week.</p>
                   <Button size="sm" variant="outline" onClick={() => setScope("bound")}>Show this workspace&apos;s board</Button>
                 </div>
+              ) : kbQ.isError && scope.kind !== "project" ? (
+                <p role="alert" className="text-sm text-destructive">The knowledge-base status could not be read: {kbQ.error instanceof Error ? kbQ.error.message : "request failed"}</p>
               ) : kbQ.isLoading && scope.kind !== "project" ? (
                 <p className="flex items-center gap-2 text-sm text-muted-foreground"><Loader2 className="h-4 w-4 animate-spin" />Reading the knowledge base…</p>
               ) : !kbQ.data?.enabled && scope.kind !== "project" ? (

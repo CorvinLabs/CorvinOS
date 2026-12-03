@@ -635,7 +635,11 @@ def create(tenant_id: str, body: ItemCreate, *, actor: str, sid_fingerprint: Opt
                 chain_details={"kind": row["kind"], "parent_id": row["parent_id"], "status": row["status"],
                                "priority": row["priority"], "category": row["category"], "source": source,
                                **_actor_details(actor, sid_fingerprint)},
-                delta={"created": {k: row[k] for k in ("kind", "title", "status", "priority", "parent_id")}})
+                delta={"created": {k: row[k] for k in ("kind", "title", "status", "priority", "parent_id")},
+                       # ADR-2337: a KB card born with an assignee got it from the KB - a marker WITHOUT the value, so a
+                       # later change knows it is KB-derived (never recorded as a board "from" value)
+                       **({"assignee": None} if str(row.get("external_ref") or "").startswith(KB_REF_PREFIX)
+                          and row.get("assignee") else {})})
         return _fetch(conn, tenant_id, row["id"])
 
     return _txn(tenant_id, fn)
@@ -712,8 +716,17 @@ def update(tenant_id: str, item_id: str, patch: ItemPatch, *, actor: str,
         _kb_card = str(cur.get("external_ref") or "").startswith(KB_REF_PREFIX)
         _legacy = None
         if _kb_card and "assignee" in user_fields and cur.get("assignee"):
-            _seen = conn.execute("SELECT 1 FROM events WHERE tenant_id=? AND item_id=? AND actor=? AND delta LIKE ?",
-                                 (tenant_id, item_id, KB_ACTOR, '%"assignee"%')).fetchone()
+            _seen = False
+            for (_d,) in conn.execute("SELECT delta FROM events WHERE tenant_id=? AND item_id=? AND actor=?",
+                                      (tenant_id, item_id, KB_ACTOR)):
+                try:
+                    _dd = json.loads(_d or "{}")
+                except ValueError:
+                    continue
+                # the KEY, not a substring: a KB label or title "assignee" is no assignee write (review R2)
+                if isinstance(_dd, dict) and ("assignee" in _dd or "assignee" in (_dd.get("created") or {})):
+                    _seen = True
+                    break
             _legacy = None if _seen else cur.get("assignee")
         _record(conn, tenant_id, item_id=item_id, event_type="task_item.updated", actor=actor,
                 chain_details=details,

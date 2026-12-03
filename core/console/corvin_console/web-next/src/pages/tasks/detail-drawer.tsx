@@ -18,6 +18,7 @@ import { evidenceText, formatAgo, formatUtc } from "./format";
 import { LIVE_QUERY } from "./live";
 import { ApprovalTag, Deadline, EvidenceBadge, KindTag, ProgressBar, StatusBadge, StatusIcon } from "./parts";
 import { KbAssigneeField, KbHistorySection } from "./team-parts";
+import { kbScopeOf } from "./team-logic";
 
 const inputCls = "h-8 w-full rounded-md border bg-background px-2 text-sm disabled:opacity-60";
 
@@ -108,6 +109,8 @@ function deltaText(h: HistoryEntry): string {
     return Object.entries(d).map(([k, v]) => {
       const [a, b] = Array.isArray(v) ? v : [undefined, v];
       const long = typeof b === "string" && b.length > 40;
+      // a knowledge-base card's assignee change is recorded without the values (no login kept here, ADR-2337)
+      if (k === "assignee" && a == null && b == null) return "assignee changed (see the knowledge-base changes)";
       return long || k === "description" ? `${k} changed` : `${k}: ${a ?? "—"} → ${b ?? "—"}`;
     }).join(" · ");
   }
@@ -187,8 +190,7 @@ export function DetailDrawer({ id, csrf, items, onClose, onSelect, onAddChild, o
   const candidates = items.filter((x) => x.id !== it.id && !d.depends_on.some((dd) => dd.id === x.id) && !x.deleted_at);
   const kb = isKbItem(it);
   // a project's KB card carries prj-<id>; its members live in that project's knowledge base
-  const prj = it.labels.find((l) => l.startsWith("prj-"));
-  const kbScope = prj ? `project:${prj.slice(4)}` : undefined;
+  const kbScope = kbScopeOf(it.labels);
 
   return (
     <aside data-testid="detail-drawer" aria-label="Item details"

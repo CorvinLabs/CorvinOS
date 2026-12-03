@@ -110,6 +110,11 @@ test.describe.serial("team members on a fresh install", () => {
     await page.getByRole("button", { name: "Erase octocat" }).click();
     await expect(page.getByTestId("team-member-row").filter({ hasText: "M-0001" })).toContainText("former member", { timeout: 30_000 });
     await expect.poll(async () => (await card(page, task)).assignee, { timeout: 30_000 }).toBe("former member");
+    // the drawer says so too: the picker shows the former member as the current value, not an empty "Unassigned"
+    const c = await card(page, task);
+    await page.goto(`/console/app/initiatives?scope=bound&item=${encodeURIComponent(c.id)}`, { waitUntil: "domcontentloaded" });
+    const picker = page.getByTestId("kb-assignee");
+    await expect(picker.locator("option:checked")).toHaveText("former member", { timeout: 45_000 });
     expect(fs.readFileSync(path.join(KB, "kb", "_meta", "members.yaml"), "utf8")).not.toContain("octocat");
   });
 });

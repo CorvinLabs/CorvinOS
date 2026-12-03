@@ -1,11 +1,19 @@
 /** Team members on knowledge-base boards (ADR-2337): who an entry is attributed to, how a change reads,
  *  which members a card can be given, and how an ISO week moves across a year boundary. */
 import { describe, expect, it } from "vitest";
-import { assignable, historyText, isoWeek, isoWeekStart, shiftWeek, whoDid } from "@/pages/tasks/team-logic";
+import { assignable, historyText, isoWeek, isoWeekStart, kbScopeOf, shiftWeek, whoDid } from "@/pages/tasks/team-logic";
 import type { KbHistoryEntry, TeamMember } from "@/lib/api/task-tracking";
 
 const m = (member_id: string, github_login: string, extra: Partial<TeamMember> = {}): TeamMember => ({
   member_id, github_login, display_name: "", kind: "human", verified: false, active: true, erased: false, added: "", ...extra,
+});
+
+describe("the team a card's picker reads", () => {
+  it("is the card's project knowledge base for a project card, the tenant's board otherwise", () => {
+    expect(kbScopeOf(["kb", "prj-alpha"])).toBe("project:alpha");
+    expect(kbScopeOf(["kb", "ready"])).toBeUndefined();
+    expect(kbScopeOf(["prj-"])).toBeUndefined();
+  });
 });
 
 describe("assignable members", () => {
