@@ -116,7 +116,7 @@ export function TeamWeekView({ scope, onSelectKbId }: { scope?: string; onSelect
           <Button size="icon" variant="ghost" className="h-7 w-7" aria-label="Next week" onClick={() => setWeek((w) => shiftWeek(w, 1))}><ChevronRight className="h-4 w-4" /></Button>
         </div>
       </div>
-      {q.data && <p className="text-xs text-muted-foreground">{formatUtc(q.data.start)} to {formatUtc(q.data.end)} (UTC). A task counts for a person while it was in progress and assigned to them, or when they finished it this week.</p>}
+      {q.data && <p className="text-xs text-muted-foreground">{formatUtc(q.data.start)} to {formatUtc(q.data.end)} (UTC). A task counts for a person while it was in progress and assigned to them, or when it was finished this week while assigned to them.</p>}
       {q.isLoading && <p className="flex items-center gap-2 text-sm text-muted-foreground"><Loader2 className="h-4 w-4 animate-spin" />Reading the knowledge base…</p>}
       {q.isError && <p className="text-sm text-destructive">{errText(q.error)}</p>}
       {q.data && q.data.people.length === 0 && <p className="text-sm text-muted-foreground" data-testid="team-week-empty">Nothing was in progress or finished in {q.data.week}.</p>}

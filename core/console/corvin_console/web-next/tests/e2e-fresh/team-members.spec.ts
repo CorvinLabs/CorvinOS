@@ -98,6 +98,7 @@ test.describe.serial("team members on a fresh install", () => {
     await page.goto(`/console/app/initiatives?scope=bound&item=${encodeURIComponent(c.id)}`, { waitUntil: "domcontentloaded" });
     // a KB card's title is the knowledge base's; its status offers only the moves the KB allows from "open"
     await expect(page.getByLabel("Title")).toBeDisabled({ timeout: 45_000 });
+    await expect(page.getByRole("button", { name: "Delete" })).toBeDisabled();       // deletion is the KB's too
     const status = page.getByLabel("Status", { exact: true });
     await expect(status.locator("option")).toHaveCount(3);          // open, in progress, archived (cancel)
     await status.selectOption("in_progress");

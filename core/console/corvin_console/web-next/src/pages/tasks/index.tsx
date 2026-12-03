@@ -611,7 +611,7 @@ function ProjectTasks({ spaceSwitch }: { spaceSwitch: React.ReactNode }) {
       )}
 
       <CreateDialog open={createOpen} onOpenChange={setCreateOpen} items={items} defaultParent={createParent}
-        project={scope.kind === "project" ? scopeName : null}
+        project={scope.kind === "project" ? scopeName : null} kbBound={Boolean(kbQ.data?.enabled)}
         busy={create.isPending} error={createError} onCreate={(b) => create.mutate(b)} />
 
       <Dialog open={linkRun !== null} onOpenChange={(v) => { if (!v) setLinkRun(null); }}>

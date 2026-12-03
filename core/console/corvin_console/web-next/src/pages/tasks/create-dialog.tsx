@@ -32,9 +32,11 @@ export function parentFits(kind: ItemKind, p: Item): boolean {
   return projectOfCard(p) === null;                 // a manual child of the tenant's own KB card stays allowed
 }
 
-export function CreateDialog({ open, onOpenChange, items, defaultParent, busy, error, onCreate, project = null }: {
+export function CreateDialog({ open, onOpenChange, items, defaultParent, busy, error, onCreate, project = null, kbBound = false }: {
   open: boolean; onOpenChange: (v: boolean) => void; items: Item[]; defaultParent: Item | null;
   busy: boolean; error: string | null; onCreate: (body: ItemCreateBody) => void;
+  /** A knowledge base is bound to this workspace (an initiative / a KB card's epic or task is written there). */
+  kbBound?: boolean;
   /** The project whose board this is (its name), or null for the tenant's own board. */
   project?: string | null;
 }) {
@@ -81,7 +83,8 @@ export function CreateDialog({ open, onOpenChange, items, defaultParent, busy, e
           <DialogTitle>New item</DialogTitle>
           <DialogDescription data-testid="create-target">{project
             ? `Saved to ${project}'s knowledge base and recorded in the audit log.`
-            : "Saved to the task store - an initiative, or an epic or task under a knowledge-base card, to this workspace's knowledge base - and recorded in the audit log."}</DialogDescription>
+            : kbBound ? "Saved to the task store - an initiative, or an epic or task under a knowledge-base card, to this workspace's knowledge base - and recorded in the audit log."
+            : "Saved to the task store and recorded in the audit log."}</DialogDescription>
         </DialogHeader>
         {noChildren ? (
           <div className="space-y-3">

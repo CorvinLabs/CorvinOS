@@ -128,6 +128,29 @@ def board_assignee(it: dict[str, Any]) -> Optional[str]:
     return None
 
 
+def clear_unprojected_assignees(tenant_id: str, *, bound_projected: bool, carried: Optional[set[str]] = None,
+                                actor: str = service.KB_ACTOR) -> int:
+    """ADR-2337: a KB card's assignee is a GitHub login resolved from its knowledge base's register. Once that knowledge
+    base is no longer projected (the tenant's KB unbound; a project moved to the Trash or its kb feature off), nothing
+    would ever rewrite it - an erase made there later would leave the login on the card. Such cards lose the value;
+    when the board is projected again, the projection sets it again. *carried*: project ids still projected (None:
+    leave project cards alone). Returns the number of cards cleared."""
+    if not store.exists(tenant_id):
+        return 0
+    with store.connect(tenant_id) as conn:
+        rows = conn.execute("SELECT * FROM items WHERE tenant_id=? AND external_ref LIKE 'kb:%' AND assignee IS NOT NULL"
+                            " AND deleted_at IS NULL", (tenant_id,)).fetchall()
+    n = 0
+    for r in rows:
+        row = service._row(r)
+        scope = project_of_card(row)
+        stale = (scope is None and not bound_projected) or (scope is not None and carried is not None and scope not in carried)
+        if stale:
+            service.update(tenant_id, row["id"], ItemPatch(version=row["version"], assignee=None), actor=actor)
+            n += 1
+    return n
+
+
 def kb_items(tenant_id: str, namespace: str = "kb", scope: Optional[str] = None) -> dict[str, dict[str, Any]]:
     """Every item of *namespace* in *scope*, deleted ones included, keyed by the PAYLOAD ref ``kb:<uid>`` (the scope suffix of
     the stored ``external_ref`` removed; the row keeps its real ``external_ref``)."""

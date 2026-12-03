@@ -517,6 +517,8 @@ def _sync(tenant_id: str, *, force: bool = False) -> dict[str, Any]:
             _save(tenant_id, st)
             return st
     if repo is None:
+        with __import__("contextlib").suppress(Exception):       # ADR-2337: no stale logins on an unprojected board
+            projection.clear_unprojected_assignees(tenant_id, bound_projected=False)
         st = {"state": "off", "reason": "no Corvin-Knowledge checkout, or a sandboxed CORVIN_HOME (set CORVIN_KB_REPO)"}
         if kg_plugin_state(tenant_id) == "installed":
             st = {"state": "off", "hint": "enable_plugin",
@@ -902,6 +904,8 @@ def sync_projects(tenant_id: str, *, busy: bool = False) -> dict[str, Any]:
     if busy:
         return {"skipped": "host saturated"}
     kbs = project_kbs(tenant_id)
+    with __import__("contextlib").suppress(Exception):           # ADR-2337: cards of projects no longer carried
+        projection.clear_unprojected_assignees(tenant_id, bound_projected=True, carried={pid for pid, _ in kbs})
     prev_all = _load_project_state(tenant_id)
     if not kbs:
         if prev_all:

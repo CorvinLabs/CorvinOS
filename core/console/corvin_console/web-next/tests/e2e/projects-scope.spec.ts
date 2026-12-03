@@ -309,6 +309,7 @@ test("New item on the tenant's own board keeps every kind and no scope", async (
   await stub(page);
   await page.goto("/console/app/initiatives?scope=bound");
   await page.getByRole("button", { name: "New item" }).click();
-  await expect(page.getByTestId("create-target")).toHaveText("Saved to the task store and recorded in the audit log.");
+  // a bound knowledge base (the stub's kb/status): an initiative or a KB card's epic/task is written there (ADR-2337 R5)
+  await expect(page.getByTestId("create-target")).toHaveText("Saved to the task store - an initiative, or an epic or task under a knowledge-base card, to this workspace's knowledge base - and recorded in the audit log.");
   expect((await page.getByRole("dialog").getByLabel("Kind").locator("option").allInnerTexts()).length).toBeGreaterThan(3);
 });

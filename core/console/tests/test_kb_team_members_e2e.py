@@ -354,5 +354,24 @@ class KbTeamMembersE2E(unittest.TestCase):
             state = (home / "tenants" / "_default" / "global" / "task_tracking" / "kb_projection.json").read_text(encoding="utf-8")
             self.assertNotIn("octocat", state.lower())
 
+    def test_an_unbound_board_keeps_no_login_and_gets_it_back_when_bound_again(self):
+        """Once the knowledge base is no longer projected, nothing would rewrite a card's login - an erase made there
+        later would leave it on the board. Such cards lose the value; a re-bound board projects it again (review R5)."""
+        with _sandbox(self.tmp) as (client, csrf, _home, _):
+            h = {"X-CSRF-Token": csrf}
+            client.post(f"{_URL}/kb/sync", headers=h)
+            client.post(f"{_URL}/team/members", json={"login": "octocat"}, headers=h)
+            card = self._card(client, self.task["uid"])
+            self.assertEqual(client.post(f"{_URL}/items/{card['id']}/kb-assign", json={"assignee": "octocat"},
+                                         headers=h).status_code, 200)
+            os.environ["CORVIN_KB_REPO"] = str(self.tmp / "not-a-kb")
+            self.assertEqual(client.post(f"{_URL}/kb/sync", headers=h).json()["state"], "off")
+            detail = client.get(f"{_URL}/items/{card['id']}").json()
+            self.assertIsNone(detail["item"]["assignee"])
+            self.assertNotIn("octocat", json.dumps(detail).lower())
+            os.environ["CORVIN_KB_REPO"] = str(self.kb)
+            self.assertEqual(client.post(f"{_URL}/kb/sync", headers=h).json()["state"], "ok")
+            self.assertEqual(self._card(client, self.task["uid"])["assignee"], "octocat")
+
 if __name__ == "__main__":
     unittest.main()

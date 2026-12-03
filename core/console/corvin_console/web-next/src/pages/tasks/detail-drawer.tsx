@@ -192,11 +192,13 @@ export function DetailDrawer({ id, csrf, items, onClose, onSelect, onAddChild, o
   const candidates = items.filter((x) => x.id !== it.id && !d.depends_on.some((dd) => dd.id === x.id) && !x.deleted_at);
   const kb = isKbItem(it);
   // a knowledge-base card: title, status, decision and deletion are the knowledge base's; status moves through it
-  const kbLock = !kb ? undefined : it.kind === "task"
-    ? "Written by the knowledge base - edit the item there; move its status here or on the board."
-    : "Written by the knowledge base - edit the item there; its status follows its tasks.";
   // the same moves the board allows (the KB task state machine): never offer one the knowledge base refuses
   const statusOptions = kb ? STATUS_ORDER.filter((s) => s === it.status || canMove(it, s)) : STATUS_ORDER;
+  const finalTask = kb && it.kind === "task" && statusOptions.length <= 1;
+  const kbLock = !kb ? undefined : it.kind !== "task"
+    ? "Written by the knowledge base - edit the item there; its status follows its tasks."
+    : finalTask ? "Written by the knowledge base - this task is done or cancelled there, which is final."
+    : "Written by the knowledge base - edit the item there; move its status here or on the board.";
   const setStatus = (status: Item["status"]) => {
     if (!kb) { patch.mutate({ status }); return; }
     if (it.kind !== "task") { setNotice("An initiative's or epic's status follows its tasks - move the tasks."); return; }
@@ -255,7 +257,7 @@ export function DetailDrawer({ id, csrf, items, onClose, onSelect, onAddChild, o
           <Field label="Status">
             <select aria-label="Status" className={inputCls} value={it.status}
               disabled={deleted || (kb && (it.kind !== "task" || statusOptions.length <= 1))}
-              title={kb && it.kind !== "task" ? "Follows its tasks" : undefined}
+              title={kb && it.kind !== "task" ? "Follows its tasks" : finalTask ? "Done or cancelled in the knowledge base - final" : undefined}
               onChange={(e) => setStatus(e.target.value as Item["status"])}>
               {statusOptions.map((s) => <option key={s} value={s}>{STATUS_META[s].label}</option>)}
             </select>

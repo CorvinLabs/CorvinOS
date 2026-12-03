@@ -238,8 +238,8 @@ original's uids (REVIEW-0066 M3; `projection.store_ref`/`kb_uid`, docs/claude-re
 - **Decisions:** `/items/{id}/decision` on a `kb:` item is refused (409 `kb_owned`) — a go
   decision sets status, which is the KB state machine's field; record a gate with `kb task`.
 - **Writers of the store after 2026-10-03** (and nothing else): `sync:kb` (the projector), operator
-  edits of local, non-`kb:` items and of the local fields of `kb:` items (priority, assignee,
-  deadline), and `sync:git` (archives legacy ADR cards, links commits). Retired: `loop_a`'s board
+  edits of local, non-`kb:` items and of the local fields of `kb:` items (priority, deadline; a `kb:` card's
+  assignee is the KB's since ADR-2337), and `sync:git` (archives legacy ADR cards, links commits). Retired: `loop_a`'s board
   reporting + timer, the `initiatives.json` import, `corvin-initiatives-verify.timer`,
   `task_completion_registry.py` + its timer + `task_completion_verifier.py`. The 37 live
   `initiatives.json#…` items were archived with "moved into the knowledge base: <id>".
