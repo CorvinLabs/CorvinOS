@@ -81,7 +81,7 @@ export function CreateDialog({ open, onOpenChange, items, defaultParent, busy, e
           <DialogTitle>New item</DialogTitle>
           <DialogDescription data-testid="create-target">{project
             ? `Saved to ${project}'s knowledge base and recorded in the audit log.`
-            : "Saved to the task store and recorded in the audit log."}</DialogDescription>
+            : "Saved to the task store - an initiative, or a child of a knowledge-base card, to this workspace's knowledge base - and recorded in the audit log."}</DialogDescription>
         </DialogHeader>
         {noChildren ? (
           <div className="space-y-3">
@@ -123,8 +123,9 @@ export function CreateDialog({ open, onOpenChange, items, defaultParent, busy, e
             <label className="space-y-1 text-xs text-muted-foreground">Deadline
               <input aria-label="New item deadline" type="date" className={inputCls} value={deadline} onChange={(e) => setDeadline(e.target.value)} />
             </label>
-            <label className="space-y-1 text-xs text-muted-foreground">Assignee
-              <input aria-label="New item assignee" className={inputCls} value={assignee} maxLength={48} placeholder="optional"
+            <label className="space-y-1 text-xs text-muted-foreground">Assignee{project ? " (team member's GitHub login)" : ""}
+              <input aria-label="New item assignee" className={inputCls} value={assignee} maxLength={48}
+                placeholder="optional" title="For a knowledge-base item: the GitHub login of a team member of that knowledge base (Team view)"
                 onChange={(e) => setAssignee(e.target.value)} />
             </label>
           </div>

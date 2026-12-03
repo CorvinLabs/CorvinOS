@@ -409,7 +409,25 @@ def _state_path(tenant_id: str) -> Path:
     return store.db_path(tenant_id).parent / "kb_projection.json"
 
 
+#: ADR-2337: member ids erased in this process, per tenant. Every save of a stored export rewrites their items to
+#: "former member", so no code path that saves an older payload object (a pass that read the state before an erase,
+#: a drift repair) can put an erased login back. After a restart the files on disk are already scrubbed.
+_erased: dict[str, set[str]] = {}
+
+
+def _sanitize(tenant_id: str, payload: Any) -> None:
+    gone = _erased.get(tenant_id)
+    if not gone or not isinstance(payload, dict):
+        return
+    for it in payload.get("items") or []:
+        if isinstance(it, dict) and it.get("assignee_id") in gone:
+            it["assignee"] = "former member"
+        if isinstance(it, dict):
+            it.pop("collaborators", None)
+
+
 def _save(tenant_id: str, st: dict[str, Any]) -> None:
+    _sanitize(tenant_id, st.get("payload"))
     if tenant_id in _periodic_out:
         st = {**st, "periodic": _periodic_out[tenant_id]}
     _state[tenant_id] = st
@@ -486,7 +504,16 @@ def _sync(tenant_id: str, *, force: bool = False) -> dict[str, Any]:
         _save(tenant_id, st)
         return st
     with _tenant_lock(tenant_id):
-        prev = _state.get(tenant_id) or {}
+        prev = _state.get(tenant_id)
+        if prev is None:
+            # a new process: keep the last GOOD export from disk (no fingerprint, so this pass still runs in full).
+            # Starting empty let the first tick on a red KB overwrite it, and drift repair / erase scrubbing had
+            # nothing to work on until the KB turned green again (review R3).
+            prev = {}
+            with __import__("contextlib").suppress(OSError, ValueError, AttributeError):
+                disk = json.loads(_state_path(tenant_id).read_text(encoding="utf-8"))
+                if isinstance(disk.get("payload"), dict):
+                    prev = {"payload": disk["payload"], "drift_total": disk.get("drift_total", 0)}
         bad = _index_corrupt.get(tenant_id)
         if bad is not None and not force and bad[0] > time.monotonic():
             return prev                         # reported once; re-checked after the back-off
@@ -757,6 +784,7 @@ def scrub_member(tenant_id: str, scope: Optional[str], member_id: str) -> int:
     them, so the cards change even when the re-sync after the erase was blocked. Returns the number of items changed."""
     if not re_member_id(member_id):
         return 0
+    _erased.setdefault(tenant_id, set()).add(member_id)
     with _tenant_lock(tenant_id):
         if scope:
             allst = _load_project_state(tenant_id)
@@ -792,6 +820,9 @@ def _project_state_path(tenant_id: str) -> Path:
 
 
 def _save_projects(tenant_id: str, st: dict[str, Any]) -> None:
+    for v in st.values():
+        if isinstance(v, dict):
+            _sanitize(tenant_id, v.get("payload"))
     _project_state[tenant_id] = st
     try:
         p = _project_state_path(tenant_id)

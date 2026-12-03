@@ -43,6 +43,10 @@ describe("history entries", () => {
       .toBe("collaborators: none → mona");
     expect(historyText(e({ op: "new" }))).toBe("created");
     expect(historyText(e({ op: "member_verify" }))).toBe("member verify");
+    // a record from a pulled knowledge base may be malformed: render something, never throw
+    expect(historyText({ ts: "x" } as unknown as KbHistoryEntry)).toBe("unknown change");
+    expect(whoDid({ ts: "x", op: "new", actor: { a: 1 } } as unknown as KbHistoryEntry)).toBe("unknown");
+    expect(historyText(e({ op: "assign", field: "assignee", from: { x: 1 }, to: ["M-1", { y: 2 }] }))).toBe("assignee: ? → M-1, ?");
   });
 });
 

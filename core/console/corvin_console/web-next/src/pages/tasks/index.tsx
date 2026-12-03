@@ -42,7 +42,7 @@ import { CreateDialog } from "./create-dialog";
 import { DetailDrawer } from "./detail-drawer";
 import {
   EMPTY_FILTERS, KIND_META, KIND_ORDER, PRIORITY_META, PRIORITY_ORDER, STATUS_META, WORK_KINDS, buildTree,
-  filtersActive, filtersFromQuery, filtersToQuery, humanQueueBanner, isKbItem, kindMeta, matches, type Filters,
+  filtersActive, filtersFromQuery, filtersToQuery, humanQueueBanner, isKbItem, kbRefusal, kindMeta, matches, type Filters,
 } from "./encodings";
 import { clockSkewMs, formatUtc } from "./format";
 import { LIVE_QUERY, freshness } from "./live";
@@ -123,12 +123,6 @@ function Chip({ on, onClick, children, testId }: { on: boolean; onClick: () => v
 }
 
 /** The KB's own refusal text for a 409 on a knowledge-base item, else null. */
-function kbRefusal(e: ApiError): string | null {
-  const d = (e.detail as { detail?: { message?: string; kb_refused?: boolean; kb_owned?: boolean } } | null)?.detail;
-  if (d && typeof d === "object" && (d.kb_refused || d.kb_owned) && d.message) return `Knowledge base: ${d.message}`;
-  return null;
-}
-
 function toggle<T>(arr: T[], v: T): T[] {
   return arr.includes(v) ? arr.filter((x) => x !== v) : [...arr, v];
 }

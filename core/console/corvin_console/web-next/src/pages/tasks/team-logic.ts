@@ -20,15 +20,16 @@ export function assignable(members: TeamMember[]): TeamMember[] {
 
 /** The person an entry is attributed to: the member it was recorded for, else the raw actor. */
 export function whoDid(h: KbHistoryEntry): string {
-  if (h.member_login) return h.member_login;
-  if (h.member) return h.member;
-  return h.actor ?? "unknown";
+  const s = (v: unknown) => (typeof v === "string" && v ? v : null);   // a pulled KB may carry anything here
+  return s(h.member_login) ?? s(h.member) ?? s(h.actor) ?? "unknown";
 }
 
-const list = (v: unknown): string => (Array.isArray(v) ? (v.length ? v.join(", ") : "none") : v == null || v === "" ? "none" : String(v));
+const one = (v: unknown): string => (typeof v === "string" || typeof v === "number" ? String(v) : "?");
+const list = (v: unknown): string => (Array.isArray(v) ? (v.length ? v.map(one).join(", ") : "none") : v == null || v === "" ? "none" : one(v));
 
 /** One line per KB history entry, e.g. "status: open → in_progress" or "assignee: none → octocat". */
 export function historyText(h: KbHistoryEntry): string {
+  if (typeof h.op !== "string" || !h.op) return "unknown change";
   switch (h.op) {
     case "new": return "created";
     case "transition": return `status: ${list(h.from)} → ${list(h.to)}`;

@@ -9,11 +9,11 @@ import { ChevronRight, Loader2, Plus, RotateCcw, Trash2, X } from "lucide-react"
 import { Button } from "@/components/ui/button";
 import { ApiError } from "@/lib/api/client";
 import {
-  addTaskDependency, decideTaskItem, deleteTaskItem, getTaskItem, patchTaskItem, removeTaskDependency,
+  addTaskDependency, decideTaskItem, deleteTaskItem, getTaskItem, kbTransition, patchTaskItem, removeTaskDependency,
   restoreTaskItem, unlinkTaskRun, type HistoryEntry, type Item, type ItemDetail, type ItemPatchBody,
 } from "@/lib/api/task-tracking";
 import { cn } from "@/lib/utils";
-import { PRIORITY_ORDER, PRIORITY_META, STATUS_META, STATUS_ORDER, displayProgress, isKbItem, kindMeta } from "./encodings";
+import { PRIORITY_ORDER, PRIORITY_META, STATUS_META, STATUS_ORDER, displayProgress, isKbItem, kbRefusal, kindMeta } from "./encodings";
 import { evidenceText, formatAgo, formatUtc } from "./format";
 import { LIVE_QUERY } from "./live";
 import { ApprovalTag, Deadline, EvidenceBadge, KindTag, ProgressBar, StatusBadge, StatusIcon } from "./parts";
@@ -142,7 +142,9 @@ export function DetailDrawer({ id, csrf, items, onClose, onSelect, onAddChild, o
     onLinkedChange?.();
   };
   const onErr = (e: unknown) => {
-    if (e instanceof ApiError && e.status === 409) setNotice("This item changed elsewhere — reloaded the current version.");
+    const kbMsg = e instanceof ApiError && e.status === 409 ? kbRefusal(e) : null;
+    if (kbMsg) setNotice(kbMsg);                       // the knowledge base's own reason, never "changed elsewhere"
+    else if (e instanceof ApiError && e.status === 409) setNotice("This item changed elsewhere — reloaded the current version.");
     else if (e instanceof ApiError && e.status === 503) setNotice("The audit chain is unavailable — nothing was saved.");
     else setNotice(e instanceof Error ? e.message : "Request failed");
     refresh();
@@ -189,6 +191,23 @@ export function DetailDrawer({ id, csrf, items, onClose, onSelect, onAddChild, o
   const leaf = it.child_ids.length === 0;
   const candidates = items.filter((x) => x.id !== it.id && !d.depends_on.some((dd) => dd.id === x.id) && !x.deleted_at);
   const kb = isKbItem(it);
+  // a knowledge-base card: title, status, decision and deletion are the knowledge base's; status moves through it
+  const kbLock = kb ? "Written by the knowledge base - edit the item there; move its status here or on the board." : undefined;
+  const setStatus = (status: Item["status"]) => {
+    if (!kb) { patch.mutate({ status }); return; }
+    if (it.kind !== "task") { setNotice("An initiative's or epic's status follows its tasks - move the tasks."); return; }
+    let reason: string | undefined;
+    let dod: string | undefined;
+    if (status === "blocked" || status === "archived") {
+      reason = window.prompt(status === "blocked" ? "Why is it blocked?" : "Why is it cancelled?")?.trim();
+      if (!reason) return;
+    }
+    if (status === "complete") {
+      dod = window.prompt("Definition of done - how was it verified? (stored in the knowledge base)")?.trim();
+      if (!dod) return;
+    }
+    act.mutate(() => kbTransition(it.id, status, csrf, { reason, dod }));
+  };
   // a project's KB card carries prj-<id>; its members live in that project's knowledge base
   const kbScope = kbScopeOf(it.labels);
 
@@ -208,7 +227,7 @@ export function DetailDrawer({ id, csrf, items, onClose, onSelect, onAddChild, o
           </nav>
           <Button size="icon" variant="ghost" className="h-7 w-7 shrink-0" onClick={onClose} aria-label="Close details"><X className="h-4 w-4" /></Button>
         </div>
-        <EditField aria-label="Title" value={it.title} disabled={deleted} maxLength={200}
+        <EditField aria-label="Title" value={it.title} disabled={deleted || kb} title={kbLock} maxLength={200}
           className="w-full rounded-md border border-transparent bg-transparent px-1 text-lg font-semibold hover:border-border focus:border-border"
           commit={(v) => { if (v.trim() && !sameText(v, it.title)) patch.mutate({ title: v.trim() }); }} />
         <div className="flex flex-wrap items-center gap-2">
@@ -229,8 +248,9 @@ export function DetailDrawer({ id, csrf, items, onClose, onSelect, onAddChild, o
       <div className="flex-1 space-y-5 overflow-y-auto p-4">
         <div className="grid grid-cols-2 gap-3">
           <Field label="Status">
-            <select aria-label="Status" className={inputCls} value={it.status} disabled={deleted}
-              onChange={(e) => patch.mutate({ status: e.target.value as Item["status"] })}>
+            <select aria-label="Status" className={inputCls} value={it.status} disabled={deleted || (kb && it.kind !== "task")}
+              title={kb && it.kind !== "task" ? "Follows its tasks" : undefined}
+              onChange={(e) => setStatus(e.target.value as Item["status"])}>
               {STATUS_ORDER.map((s) => <option key={s} value={s}>{STATUS_META[s].label}</option>)}
             </select>
           </Field>
@@ -281,7 +301,7 @@ export function DetailDrawer({ id, csrf, items, onClose, onSelect, onAddChild, o
             commit={(v) => { if (!sameText(v, it.description)) patch.mutate({ description: v.trim() || null }); }} />
         </Field>
 
-        {it.approval_state !== "none" && (
+        {it.approval_state !== "none" && !kb && (
           <Section title="Decision">
             <div className="flex flex-wrap items-center gap-2 rounded-md border p-2">
               <ApprovalTag state={it.approval_state} />
@@ -393,7 +413,7 @@ export function DetailDrawer({ id, csrf, items, onClose, onSelect, onAddChild, o
         <span>Updated {formatUtc(it.updated_at)} · v{it.version}</span>
         {deleted
           ? <Button size="sm" variant="outline" disabled={busy} onClick={() => act.mutate(() => restoreTaskItem(it.id, csrf))}><RotateCcw className="mr-1 h-3.5 w-3.5" />Restore</Button>
-          : <Button size="sm" variant="outline" className="text-destructive" disabled={busy}
+          : <Button size="sm" variant="outline" className="text-destructive" disabled={busy || kb} title={kbLock}
               onClick={() => {
                 const n = it.rollup?.descendants ?? 0;
                 if (window.confirm(n ? `Delete "${it.title}" and its ${n} children? It can be restored.` : `Delete "${it.title}"? It can be restored.`)) {

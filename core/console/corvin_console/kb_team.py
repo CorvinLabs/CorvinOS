@@ -80,7 +80,7 @@ def _load_identity(tenant_id: str) -> dict[str, str]:
     if not isinstance(data, dict):
         return {}
     return {k: v for k, v in data.items() if isinstance(k, str) and isinstance(v, dict)
-            and MEMBER_ID_RE.match(str(v.get("member") or "")) and isinstance(v.get("login_sha256"), str)}
+            and MEMBER_ID_RE.fullmatch(str(v.get("member") or "")) and isinstance(v.get("login_sha256"), str)}
 
 
 def _login_sha(login: str) -> str:
@@ -232,7 +232,7 @@ def members(tenant_id: str, scope: Optional[str] = None) -> dict[str, Any]:
 def member_add(tenant_id: str, scope: Optional[str], login: str, *, name: str = "", kind: str = "human",
                actor: str = "operator", sid_fingerprint: Optional[str] = None) -> dict[str, Any]:
     login = (login or "").strip().lstrip("@")
-    if not GITHUB_LOGIN_RE.match(login):
+    if not GITHUB_LOGIN_RE.fullmatch(login):
         raise TeamRefused("not a GitHub login (letters, digits and single inner hyphens, at most 39)")
     if kind not in MEMBER_KINDS:
         raise TeamRefused(f"kind must be one of {MEMBER_KINDS}")
@@ -250,16 +250,28 @@ def member_change(tenant_id: str, scope: Optional[str], ref: str, change: str, *
     if change not in MEMBER_CHANGES or change == "verify":
         raise TeamRefused("verify needs a GitHub token (POST .../verify)" if change == "verify"
                           else f"unknown change {change!r}")
-    if not MEMBER_ID_RE.match(ref or ""):
+    if not MEMBER_ID_RE.fullmatch(ref or ""):
         raise TeamRefused("a member is named by its id (M-NNNN)")
-    res = _write(tenant_id, scope, "team.member_changed",
-                 {"change": change, "member_id": ref, **({"sid_fingerprint": sid_fingerprint} if sid_fingerprint else {})},
-                 "member", change, ref, actor=actor)
+    try:
+        res = _write(tenant_id, scope, "team.member_changed",
+                     {"change": change, "member_id": ref, **({"sid_fingerprint": sid_fingerprint} if sid_fingerprint else {})},
+                     "member", change, ref, actor=actor)
+    except TeamRefused as exc:
+        if change != "erase" or "is erased" not in str(exc):
+            raise
+        res = {"changed": False}      # a retry after a half-finished erase: the register is done, finish the board
     if change in ("erase", "unverify", "deactivate"):
         _drop_identity(tenant_id, scope, ref)          # no longer a proven, active member: attributes nothing
-    _resync(tenant_id, scope)                         # board cards show "former member" at once
+    resync_error = None
+    try:
+        _resync(tenant_id, scope)                     # board cards show "former member" at once
+    except Exception as exc:  # noqa: BLE001 - reported below; the register change itself is committed
+        resync_error = exc
     if change == "erase":
-        kp.scrub_member(tenant_id, scope, ref)        # ...also when that re-sync was held or blocked
+        kp.scrub_member(tenant_id, scope, ref)        # ...also when that re-sync was held, blocked or failed
+    if resync_error is not None:
+        raise TeamRefused(f"{ref}: {change} was written to the knowledge base, but the board could not be refreshed "
+                          f"yet ({type(resync_error).__name__}) - it follows on the next projector pass") from None
     return {"member_id": ref, "changed": bool(res.get("changed"))}
 
 
@@ -324,7 +336,7 @@ def github_login_of(tenant_id: str, token: str) -> str:
     except (urllib.error.URLError, TimeoutError, OSError, ValueError):
         raise TeamRefused("GitHub could not be reached") from None
     login = str(data.get("login") or "") if isinstance(data, dict) else ""
-    if not GITHUB_LOGIN_RE.match(login):
+    if not GITHUB_LOGIN_RE.fullmatch(login):
         raise TeamRefused("GitHub did not name a login for this token")
     return login
 
@@ -334,7 +346,7 @@ def verify_member(tenant_id: str, scope: Optional[str], ref: str, token: str, *,
     """Prove that the operator holding *token* IS member *ref*: GitHub names the token's login, it must
     equal the member's login. Then the member is verified in the KB and becomes this console's identity
     for the board (its writes carry KB_MEMBER)."""
-    if not MEMBER_ID_RE.match(ref or ""):
+    if not MEMBER_ID_RE.fullmatch(ref or ""):
         raise TeamRefused("a member is named by its id (M-NNNN)")
     listed = {m.get("member_id"): m for m in members(tenant_id, scope)["members"]}
     m = listed.get(ref)
@@ -374,7 +386,7 @@ def assign(tenant_id: str, item_id: str, who: Optional[str], *, collaborators: O
     args = ["assign", uid]
     if who is not None:
         w = who.strip().lstrip("@") or "-"
-        if w != "-" and not (MEMBER_ID_RE.match(w) or GITHUB_LOGIN_RE.match(w)):
+        if w != "-" and not (MEMBER_ID_RE.fullmatch(w) or GITHUB_LOGIN_RE.fullmatch(w)):
             raise TeamRefused("an assignee is a member id (M-NNNN) or a GitHub login")
         args.append(w)
     if collaborators is not None:
@@ -382,7 +394,7 @@ def assign(tenant_id: str, item_id: str, who: Optional[str], *, collaborators: O
             raise TeamRefused("at most 20 collaborators")
         for c in collaborators:
             c = str(c).strip().lstrip("@")
-            if not (MEMBER_ID_RE.match(c) or GITHUB_LOGIN_RE.match(c)):
+            if not (MEMBER_ID_RE.fullmatch(c) or GITHUB_LOGIN_RE.fullmatch(c)):
                 raise TeamRefused("a collaborator is a member id (M-NNNN) or a GitHub login")
             args.append(f"--collaborator={c}")
         if not collaborators:
@@ -404,6 +416,6 @@ def history(tenant_id: str, item_id: str) -> dict[str, Any]:
 
 
 def week(tenant_id: str, week_s: Optional[str] = None, scope: Optional[str] = None) -> dict[str, Any]:
-    if week_s and not _WEEK_RE.match(week_s):
+    if week_s and not _WEEK_RE.fullmatch(week_s):
         raise TeamRefused("week is YYYY-Www, e.g. 2026-W49")
     return _read(tenant_id, scope, "week", *([f"--week={week_s}"] if week_s else []))

@@ -134,7 +134,8 @@ export function TeamWeekView({ scope, onSelectKbId }: { scope?: string; onSelect
                   {p.done.some((x) => x.id === t.id) && <span className="text-muted-foreground"> (finished)</span>}</button></li>
               ))}
               {p.done.filter((t) => !p.in_progress.some((x) => x.id === t.id)).map((t) => (
-                <li key={`d-${t.id}`} className="text-muted-foreground"><span className="tabular-nums">{t.id}</span> {t.title} (finished)</li>
+                <li key={`d-${t.id}`}><button type="button" className="text-left text-muted-foreground hover:underline" onClick={() => onSelectKbId?.(t.id)}>
+                  <span className="tabular-nums">{t.id}</span> {t.title} (finished)</button></li>
               ))}
             </ul>
           </div>

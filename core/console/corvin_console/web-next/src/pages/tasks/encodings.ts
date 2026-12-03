@@ -414,3 +414,10 @@ export function humanQueueBanner(hq: KbHumanQueue | null | undefined, nowMs: num
     })),
   };
 }
+
+/** The knowledge base's own refusal text of a 409 (kb_refused / kb_owned), or null for any other 409. */
+export function kbRefusal(e: { detail: unknown }): string | null {
+  const d = (e.detail as { detail?: { message?: string; kb_refused?: boolean; kb_owned?: boolean } } | null)?.detail;
+  if (d && typeof d === "object" && (d.kb_refused || d.kb_owned) && d.message) return `Knowledge base: ${d.message}`;
+  return null;
+}

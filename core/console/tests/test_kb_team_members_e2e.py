@@ -204,6 +204,8 @@ class KbTeamMembersE2E(unittest.TestCase):
             reg = (self.kb / "kb" / "_meta" / "members.yaml").read_text(encoding="utf-8")
             self.assertNotIn("octocat", reg.lower())
             self.assertEqual(client.post(f"{_URL}/team/members/M-0001/nonsense", headers=h).status_code, 409)
+            # an id with a trailing newline (%0A) is not an id: refused before the engine, never half-applied
+            self.assertEqual(client.post(f"{_URL}/team/members/M-0002%0A/deactivate", headers=h).status_code, 409)
 
             # the core chain: both events, ids and enums only; no login, name or token anywhere it writes
             events = _audit_events(home)
@@ -321,6 +323,9 @@ class KbTeamMembersE2E(unittest.TestCase):
             _quiesce_projector()
             bad.write_text(text.replace("status: open", "status: bogus", 1), encoding="utf-8")
             _sh("git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qam", "red", cwd=self.kb)
+            self.assertEqual(client.post(f"{_URL}/kb/sync", headers=h).json()["state"], "blocked")
+            # ...and the console restarts while the KB is red (a new process: empty in-memory state, review R3)
+            sys.modules["corvin_console.kb_projection"]._state.clear()
             self.assertEqual(client.post(f"{_URL}/kb/sync", headers=h).json()["state"], "blocked")
             self.assertEqual(client.post(f"{_URL}/team/members/M-0001/erase", headers=h).status_code, 200)
             self.assertEqual(self._card(client, self.task["uid"])["assignee"], "former member")
