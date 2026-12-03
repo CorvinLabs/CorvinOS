@@ -191,6 +191,8 @@ export function DetailDrawer({ id, csrf, items, onClose, onSelect, onAddChild, o
   const leaf = it.child_ids.length === 0;
   const candidates = items.filter((x) => x.id !== it.id && !d.depends_on.some((dd) => dd.id === x.id) && !x.deleted_at);
   const kb = isKbItem(it);
+  // removed from the knowledge base (archived by the projection): nothing there to assign or to read a history from
+  const kbGone = kb && it.status === "archived" && (it.status_reason ?? "").startsWith("removed from the knowledge base");
   // a knowledge-base card: title, status, decision and deletion are the knowledge base's; status moves through it
   // the same moves the board allows (the KB task state machine): never offer one the knowledge base refuses
   const statusOptions = kb ? STATUS_ORDER.filter((s) => s === it.status || canMove(it, s)) : STATUS_ORDER;
@@ -269,7 +271,9 @@ export function DetailDrawer({ id, csrf, items, onClose, onSelect, onAddChild, o
             </select>
           </Field>
           <Field label="Assignee">
-            {kb ? (
+            {kb && kbGone ? (
+              <p className="text-xs text-muted-foreground" data-testid="kb-gone-note">Removed from the knowledge base - nothing to assign.</p>
+            ) : kb ? (
               <KbAssigneeField item={it} csrf={csrf} scope={kbScope} disabled={deleted}
                 onSaved={(fresh) => { applyItem(fresh); refresh(); }} />
             ) : (
@@ -404,7 +408,7 @@ export function DetailDrawer({ id, csrf, items, onClose, onSelect, onAddChild, o
             )}
         </Section>
 
-        {kb && <KbHistorySection itemId={it.id} />}
+        {kb && !kbGone && <KbHistorySection itemId={it.id} />}
 
         <Section title="History" count={d.history.length}>
           <ol className="space-y-1.5 border-l pl-3">

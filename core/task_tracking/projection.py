@@ -250,7 +250,17 @@ def apply(tenant_id: str, payload: dict[str, Any], *, actor: str = service.KB_AC
         counts["updated"] += 1
     live = {it["ref"] for it in payload["items"]}
     for ref, cur in have.items():
-        if ref in live or cur["deleted_at"] or cur["status"] == "archived":
+        if ref in live or cur["deleted_at"]:
+            continue
+        if cur["status"] == "archived":
+            # already archived (e.g. cancelled in the KB) and now gone from it: its KB-derived login leaves too - no
+            # later erase could reach it (review R7). Status and reason stay as they are.
+            if cur.get("assignee"):
+                with store.connect(tenant_id) as conn:
+                    kb_val = service.kb_wrote_assignee(conn, tenant_id, cur["id"])
+                if kb_val:
+                    service.update(tenant_id, cur["id"], ItemPatch(version=cur["version"], assignee=None), actor=actor)
+                    counts["updated"] += 1
             continue
         # removed from the KB: archived, never deleted — the history stays readable. A KB-derived assignee (a login
         # resolved from the register) leaves with it: no later erase could reach an archived card (ADR-2337, review R6)
