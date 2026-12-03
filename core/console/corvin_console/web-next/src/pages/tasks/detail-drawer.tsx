@@ -13,7 +13,7 @@ import {
   restoreTaskItem, unlinkTaskRun, type HistoryEntry, type Item, type ItemDetail, type ItemPatchBody,
 } from "@/lib/api/task-tracking";
 import { cn } from "@/lib/utils";
-import { PRIORITY_ORDER, PRIORITY_META, STATUS_META, STATUS_ORDER, displayProgress, isKbItem, kbRefusal, kindMeta } from "./encodings";
+import { PRIORITY_ORDER, PRIORITY_META, STATUS_META, STATUS_ORDER, canMove, displayProgress, isKbItem, kbRefusal, kindMeta } from "./encodings";
 import { evidenceText, formatAgo, formatUtc } from "./format";
 import { LIVE_QUERY } from "./live";
 import { ApprovalTag, Deadline, EvidenceBadge, KindTag, ProgressBar, StatusBadge, StatusIcon } from "./parts";
@@ -192,14 +192,19 @@ export function DetailDrawer({ id, csrf, items, onClose, onSelect, onAddChild, o
   const candidates = items.filter((x) => x.id !== it.id && !d.depends_on.some((dd) => dd.id === x.id) && !x.deleted_at);
   const kb = isKbItem(it);
   // a knowledge-base card: title, status, decision and deletion are the knowledge base's; status moves through it
-  const kbLock = kb ? "Written by the knowledge base - edit the item there; move its status here or on the board." : undefined;
+  const kbLock = !kb ? undefined : it.kind === "task"
+    ? "Written by the knowledge base - edit the item there; move its status here or on the board."
+    : "Written by the knowledge base - edit the item there; its status follows its tasks.";
+  // the same moves the board allows (the KB task state machine): never offer one the knowledge base refuses
+  const statusOptions = kb ? STATUS_ORDER.filter((s) => s === it.status || canMove(it, s)) : STATUS_ORDER;
   const setStatus = (status: Item["status"]) => {
     if (!kb) { patch.mutate({ status }); return; }
     if (it.kind !== "task") { setNotice("An initiative's or epic's status follows its tasks - move the tasks."); return; }
     let reason: string | undefined;
     let dod: string | undefined;
     if (status === "blocked" || status === "archived") {
-      reason = window.prompt(status === "blocked" ? "Why is it blocked?" : "Why is it cancelled?")?.trim();
+      reason = window.prompt((status === "blocked" ? "Why is it blocked?" : "Why is it cancelled?")
+        + " (stored in the task file in the knowledge base — no personal data)")?.trim();
       if (!reason) return;
     }
     if (status === "complete") {
@@ -248,10 +253,11 @@ export function DetailDrawer({ id, csrf, items, onClose, onSelect, onAddChild, o
       <div className="flex-1 space-y-5 overflow-y-auto p-4">
         <div className="grid grid-cols-2 gap-3">
           <Field label="Status">
-            <select aria-label="Status" className={inputCls} value={it.status} disabled={deleted || (kb && it.kind !== "task")}
+            <select aria-label="Status" className={inputCls} value={it.status}
+              disabled={deleted || (kb && (it.kind !== "task" || statusOptions.length <= 1))}
               title={kb && it.kind !== "task" ? "Follows its tasks" : undefined}
               onChange={(e) => setStatus(e.target.value as Item["status"])}>
-              {STATUS_ORDER.map((s) => <option key={s} value={s}>{STATUS_META[s].label}</option>)}
+              {statusOptions.map((s) => <option key={s} value={s}>{STATUS_META[s].label}</option>)}
             </select>
           </Field>
           <Field label="Priority">
@@ -301,6 +307,11 @@ export function DetailDrawer({ id, csrf, items, onClose, onSelect, onAddChild, o
             commit={(v) => { if (!sameText(v, it.description)) patch.mutate({ description: v.trim() || null }); }} />
         </Field>
 
+        {it.approval_state !== "none" && kb && (
+          <p className="text-xs text-muted-foreground" data-testid="kb-decision-note">
+            A knowledge-base item&apos;s go/no-go is decided through its status in the knowledge base, not here.
+          </p>
+        )}
         {it.approval_state !== "none" && !kb && (
           <Section title="Decision">
             <div className="flex flex-wrap items-center gap-2 rounded-md border p-2">

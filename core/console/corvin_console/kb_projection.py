@@ -412,11 +412,11 @@ def _state_path(tenant_id: str) -> Path:
 #: ADR-2337: member ids erased in this process, per tenant. Every save of a stored export rewrites their items to
 #: "former member", so no code path that saves an older payload object (a pass that read the state before an erase,
 #: a drift repair) can put an erased login back. After a restart the files on disk are already scrubbed.
-_erased: dict[str, set[str]] = {}
+_erased: dict[tuple[str, str], set[str]] = {}   # keyed by (tenant, board scope): M-0001 of one board is not of another
 
 
-def _sanitize(tenant_id: str, payload: Any) -> None:
-    gone = _erased.get(tenant_id)
+def _sanitize(tenant_id: str, scope: Optional[str], payload: Any) -> None:
+    gone = _erased.get((tenant_id, scope or ""))
     if not gone or not isinstance(payload, dict):
         return
     for it in payload.get("items") or []:
@@ -426,8 +426,29 @@ def _sanitize(tenant_id: str, payload: Any) -> None:
             it.pop("collaborators", None)
 
 
+def _kept(tenant_id: str, scope: Optional[str], repo: Path, engine: Optional[Path], payload: Any) -> Any:
+    """A board that keeps its last-good export (red, held, export error) still learns erasures from the register -
+    also one made by the CLI or another install, which never passes through this console's erase route."""
+    if isinstance(payload, dict):
+        with __import__("contextlib").suppress(Exception):
+            rc, res = _run(repo, "member", "list", engine=engine, guard_git=engine is not None)
+            if rc == 0 and isinstance(res.get("members"), list):
+                gone = {m.get("member_id") for m in res["members"] if isinstance(m, dict) and m.get("erased")}
+                if gone:
+                    _erased.setdefault((tenant_id, scope or ""), set()).update(gone)
+        _sanitize(tenant_id, scope, payload)
+        gone_here = _erased.get((tenant_id, scope or "")) or set()
+        if payload.get("ok") and any(it.get("assignee_id") in gone_here for it in payload.get("items") or []):
+            # the cards follow now, not only at the next unforced tick's drift repair (a forced sync never gets there)
+            with __import__("contextlib").suppress(Exception):
+                d = projection.diff(tenant_id, payload)
+                if d:
+                    projection.apply(tenant_id, payload, drift_healed=len(d))
+    return payload
+
+
 def _save(tenant_id: str, st: dict[str, Any]) -> None:
-    _sanitize(tenant_id, st.get("payload"))
+    _sanitize(tenant_id, None, st.get("payload"))
     if tenant_id in _periodic_out:
         st = {**st, "periodic": _periodic_out[tenant_id]}
     _state[tenant_id] = st
@@ -542,7 +563,7 @@ def _sync(tenant_id: str, *, force: bool = False) -> dict[str, Any]:
         rc, payload = _run(repo, "export")
         if rc != 0 or "items" not in payload:
             st = {"state": "error", "error": payload.get("error") or payload.get("raw") or f"export rc={rc}",
-                  "fingerprint": None, "checked_at": now, "payload": prev.get("payload")}
+                  "fingerprint": None, "checked_at": now, "payload": _kept(tenant_id, None, repo, None, prev.get("payload"))}
             _save(tenant_id, st)
             return st
         fp = fingerprint(repo) if healed.get("commit") else fp
@@ -555,7 +576,7 @@ def _sync(tenant_id: str, *, force: bool = False) -> dict[str, Any]:
         if not payload.get("ok"):
             # red wins over held: an inconsistent KB is reported first (one record per state)
             res = projection.apply(tenant_id, payload)
-            st = {**res, **base, "payload": prev.get("payload")}
+            st = {**res, **base, "payload": _kept(tenant_id, None, repo, None, prev.get("payload"))}
             _save(tenant_id, st)
             return st
         pending = _uncommitted_work(repo)
@@ -564,7 +585,7 @@ def _sync(tenant_id: str, *, force: bool = False) -> dict[str, Any]:
             # the board past the state machine. Hold the last good projection (drift is still
             # repaired against it) and pause board moves until the edit is committed.
             st = {**{k: v for k, v in prev.items() if k not in ("error",)}, **base, "state": "held",
-                  "pending_uncommitted": pending[:20], "payload": prev.get("payload")}
+                  "pending_uncommitted": pending[:20], "payload": _kept(tenant_id, None, repo, None, prev.get("payload"))}
             _save(tenant_id, st)
             return st
         res = projection.apply(tenant_id, payload)
@@ -784,7 +805,7 @@ def scrub_member(tenant_id: str, scope: Optional[str], member_id: str) -> int:
     them, so the cards change even when the re-sync after the erase was blocked. Returns the number of items changed."""
     if not re_member_id(member_id):
         return 0
-    _erased.setdefault(tenant_id, set()).add(member_id)
+    _erased.setdefault((tenant_id, scope or ""), set()).add(member_id)
     with _tenant_lock(tenant_id):
         if scope:
             allst = _load_project_state(tenant_id)
@@ -806,7 +827,9 @@ def scrub_member(tenant_id: str, scope: Optional[str], member_id: str) -> int:
             _save_projects(tenant_id, allst)
         else:
             _save(tenant_id, {**st, "payload": payload})
-        if n and payload.get("ok"):
+        # project whenever the board holds this member's items - the kept export may already have been sanitized by
+        # the re-sync that ran just before (n == 0) while the cards still carry the login
+        if payload.get("ok") and any(it.get("assignee_id") == member_id for it in payload.get("items") or []):
             projection.apply(tenant_id, {**payload, **({"scope": scope} if scope else {})})
         return n
 
@@ -820,9 +843,9 @@ def _project_state_path(tenant_id: str) -> Path:
 
 
 def _save_projects(tenant_id: str, st: dict[str, Any]) -> None:
-    for v in st.values():
+    for k, v in st.items():
         if isinstance(v, dict):
-            _sanitize(tenant_id, v.get("payload"))
+            _sanitize(tenant_id, k, v.get("payload"))
     _project_state[tenant_id] = st
     try:
         p = _project_state_path(tenant_id)
@@ -848,17 +871,18 @@ def _sync_one_project(tenant_id: str, scope: str, repo: Path, engine: Path,
     rc, payload = _run(repo, "export", engine=engine)
     if rc != 0 or "items" not in payload:
         return {"state": "error", "error": str(payload.get("error") or payload.get("raw") or f"export rc={rc}")[:300],
-                "fingerprint": None, "checked_at": now, "payload": prev.get("payload")}
+                "fingerprint": None, "checked_at": now, "payload": _kept(tenant_id, scope, repo, engine, prev.get("payload"))}
     payload["scope"] = scope
     if not payload.get("ok"):
         if prev.get("state") == "blocked" and prev.get("fingerprint") == fp:
             return {**prev, "checked_at": now}
         res = projection.apply(tenant_id, payload)  # one projection_blocked record, nothing else
-        return {**res, "fingerprint": fp, "checked_at": now, "payload": prev.get("payload")}
+        return {**res, "fingerprint": fp, "checked_at": now, "payload": _kept(tenant_id, scope, repo, engine, prev.get("payload"))}
     pending = _uncommitted_work(repo, guard=True)
     if pending:
         return {**{k: v for k, v in prev.items() if k != "error"}, "state": "held", "fingerprint": fp,
-                "pending_uncommitted": pending[:20], "checked_at": now, "payload": prev.get("payload")}
+                "pending_uncommitted": pending[:20], "checked_at": now,
+                "payload": _kept(tenant_id, scope, repo, engine, prev.get("payload"))}
     res = projection.apply(tenant_id, payload)
     out = {**res, "fingerprint": fp, "checked_at": now, "payload": payload, "items": len(payload["items"]),
            "drift_total": prev.get("drift_total", 0)}

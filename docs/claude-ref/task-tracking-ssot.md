@@ -221,12 +221,14 @@ original's uids (REVIEW-0066 M3; `projection.store_ref`/`kb_uid`, docs/claude-re
 - **Status mapping:** KB `open/in_progress/blocked/done/cancelled` → store
   `open/in_progress/blocked/complete/archived`; containers carry the KB's derived rollup.
 - **Ownership:** `service.update`/`delete` refuse writes to `status`, `parent_id`, `kind`,
-  `title`, `status_reason`, `category`, `labels` of a `kb:` item by any actor but `sync:kb`
-  (`KbOwned` → **409** `kb_owned`). Priority, assignee, deadline stay local.
-- **Board:** dragging a KB task calls `/kb-transition`; columns the KB state machine does
-  not allow for that card are dimmed and refuse the drop (`encodings.ts::canMove`); KB
+  `title`, `status_reason`, `category`, `labels` and (ADR-2337) `assignee` of a `kb:` item by any actor but
+  `sync:kb` (`KbOwned` → **409** `kb_owned`). Priority and deadline stay local.
+- **Board and drawer:** dragging a KB task, or changing its Status in the detail drawer, calls
+  `/kb-transition`; both offer only the moves the KB state machine allows for that card
+  (`encodings.ts::canMove`) - dimmed columns on the board, a shortened Status list in the drawer; KB
   containers never move. Blocking/cancelling asks for a reason, completing for a
-  definition of done.
+  definition of done. In the drawer a KB card's title and Delete are locked with the reason, its
+  Decision section is replaced by a note, and every 409 shows the knowledge base's own reason.
 - **Audit:** per-item writes are `task_item.created/updated` (actor kind `sync`); plus
   `task_item.projection_applied`, `task_item.projection_blocked`, `task_item.kb_transition`
   (outcome `requested`, then `refused` if the KB said no — audit-first).
@@ -380,8 +382,8 @@ path to a hit), **Board** (status columns, work items only, drag to move),
 diamonds, now-line, hover tooltip; below two dated items it says so instead of
 drawing), **Table** (sortable), **Graph** (the live DAG, below), **Activity** (runs). View, filters and the
 selected item are in the URL. The detail drawer edits fields with the
-optimistic `version` and shows decision, evidence, children, dependencies,
-linked runs and history.
+optimistic `version` and shows decision (local items), evidence, children, dependencies,
+linked runs and history; a KB card adds the assignee picker and "Changes in the knowledge base".
 
 **Graph view** (`pages/tasks/graph-view.tsx`, layout in `graph-layout.ts`,
 React Flow, lazy-loaded) — **one graph per initiative / loop**: how it was

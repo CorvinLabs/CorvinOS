@@ -3,6 +3,21 @@
 import { describe, expect, it } from "vitest";
 import { assignable, historyText, isoWeek, isoWeekStart, kbScopeOf, shiftWeek, whoDid } from "@/pages/tasks/team-logic";
 import type { KbHistoryEntry, TeamMember } from "@/lib/api/task-tracking";
+import { canMove, kbRefusal } from "@/pages/tasks/encodings";
+
+describe("knowledge-base refusals and moves in the drawer", () => {
+  it("shows the KB's own reason for kb_owned / kb_refused, nothing for another 409", () => {
+    expect(kbRefusal({ detail: { detail: { message: "written by the KB only", kb_owned: true } } })).toBe("Knowledge base: written by the KB only");
+    expect(kbRefusal({ detail: { detail: { message: "x", kb_refused: true } } })).toBe("Knowledge base: x");
+    expect(kbRefusal({ detail: { detail: "item changed since it was read" } })).toBeNull();
+  });
+  it("offers a KB task only the state machine's moves, a KB container none", () => {
+    const t = { external_ref: "kb:u1", kind: "task", status: "open" } as const;
+    expect(["in_progress", "blocked", "complete", "archived"].filter((s) => canMove(t, s as never))).toEqual(["in_progress", "archived"]);
+    expect(canMove({ external_ref: "kb:u2", kind: "epic", status: "open" }, "in_progress")).toBe(false);
+    expect(canMove({ external_ref: "kb:u3", kind: "task", status: "complete" }, "open")).toBe(false);
+  });
+});
 
 const m = (member_id: string, github_login: string, extra: Partial<TeamMember> = {}): TeamMember => ({
   member_id, github_login, display_name: "", kind: "human", verified: false, active: true, erased: false, added: "", ...extra,

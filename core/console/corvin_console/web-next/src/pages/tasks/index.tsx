@@ -122,7 +122,6 @@ function Chip({ on, onClick, children, testId }: { on: boolean; onClick: () => v
   );
 }
 
-/** The KB's own refusal text for a 409 on a knowledge-base item, else null. */
 function toggle<T>(arr: T[], v: T): T[] {
   return arr.includes(v) ? arr.filter((x) => x !== v) : [...arr, v];
 }

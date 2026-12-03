@@ -332,5 +332,27 @@ class KbTeamMembersE2E(unittest.TestCase):
             state = (home / "tenants" / "_default" / "global" / "task_tracking" / "kb_projection.json").read_text(encoding="utf-8")
             self.assertNotIn("octocat", state.lower())
 
+    def test_an_erase_made_outside_the_console_reaches_a_red_board(self):
+        """Erased with the CLI (or by another install sharing the KB) while this board is red: the kept last-good
+        export learns it from the register, and the card stops showing the login (review R4)."""
+        from test_kb_projection_e2e import _quiesce_projector
+        with _sandbox(self.tmp) as (client, csrf, home, _):
+            h = {"X-CSRF-Token": csrf}
+            client.post(f"{_URL}/kb/sync", headers=h)
+            client.post(f"{_URL}/team/members", json={"login": "octocat"}, headers=h)
+            card = self._card(client, self.task["uid"])
+            self.assertEqual(client.post(f"{_URL}/items/{card['id']}/kb-assign", json={"assignee": "octocat"},
+                                         headers=h).status_code, 200)
+            _quiesce_projector()
+            bad = next((self.kb / "kb" / "tasks").glob(f"{self.task['id']}-*.md"))
+            bad.write_text(bad.read_text(encoding="utf-8").replace("status: open", "status: bogus", 1), encoding="utf-8")
+            _sh("git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qam", "red", cwd=self.kb)
+            _kb(self.kb, "member", "erase", "M-0001")              # the CLI, not the console route
+            self.assertEqual(client.post(f"{_URL}/kb/sync", headers=h).json()["state"], "blocked")
+            client.post(f"{_URL}/kb/sync", headers=h)                 # the next tick repairs the card from the kept export
+            self.assertEqual(self._card(client, self.task["uid"])["assignee"], "former member")
+            state = (home / "tenants" / "_default" / "global" / "task_tracking" / "kb_projection.json").read_text(encoding="utf-8")
+            self.assertNotIn("octocat", state.lower())
+
 if __name__ == "__main__":
     unittest.main()

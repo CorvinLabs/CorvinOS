@@ -1019,13 +1019,13 @@ def _pin_root() -> Path:
         return Path("/nonexistent-pin-root")
 
 
-#: kb engine of Corvin-Knowledge 7d61b4a7 (ADR-2337 team members + review fixes R1-R3), re-pinned 2026-12-03. It also carries the plugin's
+#: kb engine of Corvin-Knowledge fe82b4cf (ADR-2337 team members + review fixes R1-R4), re-pinned 2026-12-03. It also carries the plugin's
 #: windows-binary-io patch, so Corvin-Knowledge scripts/, the Knowledge Graph plugin's src/kb_engine/ (1.4.0) and every
 #: tenant KB run the SAME bytes again (until this pin the plugin shipped a different kb.py/kb_model.py than the one pinned,
 #: so an agent session could not run its own tenant KB's kb.py). History: 2026-11-05 re-pin after the 2026-11-03 pin named
 #: a windows-binary-io build that was never committed anywhere.
 _KB_ENGINE_PIN: dict[str, str] = {
-    "kb.py": "0d25877c853ba2bcd88128ca253111218ca321fe19ba2d5aa67f002d0b2ab183",
+    "kb.py": "1a50e752dbbd6b02280588b3fc9010deaadc4374ecc6b0e1ec6e5813b842ea8d",
     "kb_lib.py": "1e0add58952fb0e2e7af754498084796e37ef4ca5a2d510346ecf1ff154f0bea",
     "kb_model.py": "0782656cbcac85f4cb97e3ff4331712c20aee4452fd56e051de1a4bd2aa5fcb3",
 }

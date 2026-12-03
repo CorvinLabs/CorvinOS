@@ -81,7 +81,7 @@ export function CreateDialog({ open, onOpenChange, items, defaultParent, busy, e
           <DialogTitle>New item</DialogTitle>
           <DialogDescription data-testid="create-target">{project
             ? `Saved to ${project}'s knowledge base and recorded in the audit log.`
-            : "Saved to the task store - an initiative, or a child of a knowledge-base card, to this workspace's knowledge base - and recorded in the audit log."}</DialogDescription>
+            : "Saved to the task store - an initiative, or an epic or task under a knowledge-base card, to this workspace's knowledge base - and recorded in the audit log."}</DialogDescription>
         </DialogHeader>
         {noChildren ? (
           <div className="space-y-3">

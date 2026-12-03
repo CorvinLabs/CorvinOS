@@ -92,11 +92,18 @@ test.describe.serial("team members on a fresh install", () => {
     await expect(page.getByTestId("kb-history")).toContainText("assignee: none → octocat", { timeout: 30_000 });
   });
 
-  test("the week view lists the task under its assignee once it is in progress", async ({ page }) => {
-    const csrf = await login(page);
+  test("the drawer moves the card through the knowledge base, and the week view lists it under its assignee", async ({ page }) => {
+    await login(page);
     const c = await card(page, task);
-    const r = await page.request.post(`${TT}/items/${c.id}/kb-transition`, { headers: { "X-CSRF-Token": csrf }, data: { to: "in_progress" } });
-    expect(r.status(), await r.text()).toBe(200);
+    await page.goto(`/console/app/initiatives?scope=bound&item=${encodeURIComponent(c.id)}`, { waitUntil: "domcontentloaded" });
+    // a KB card's title is the knowledge base's; its status offers only the moves the KB allows from "open"
+    await expect(page.getByLabel("Title")).toBeDisabled({ timeout: 45_000 });
+    const status = page.getByLabel("Status", { exact: true });
+    await expect(status.locator("option")).toHaveCount(3);          // open, in progress, archived (cancel)
+    await status.selectOption("in_progress");
+    await expect.poll(async () => (await card(page, task)).status, { timeout: 30_000 }).toBe("in_progress");
+    const file = fs.readdirSync(path.join(KB, "kb", "tasks")).find((f) => f.startsWith(`${task}-`))!;
+    expect(fs.readFileSync(path.join(KB, "kb", "tasks", file), "utf8")).toContain("status: in_progress");
     await page.goto("/console/app/initiatives?view=team&scope=bound", { waitUntil: "domcontentloaded" });
     const person = page.getByTestId("team-week-person").filter({ hasText: "octocat" });
     await expect(person).toBeVisible({ timeout: 45_000 });

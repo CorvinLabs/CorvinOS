@@ -290,6 +290,19 @@ class ProjectGraphScopeE2E(unittest.TestCase):
             self.assertEqual([x.get("to_login") for x in hist if x["op"] == "assign"], ["bob", None, "bob"])
             wk = own.get(f"{_TT}/kb/week", params={"scope": "project:alpha"})
             self.assertEqual(wk.status_code, 200, wk.text)
+            # M-0001 of alpha (bob) is not M-0001 of the tenant's own board: erasing bob never touches the other board
+            carol = own.post(f"{_TT}/team/members", json={"login": "carol"}, headers=h)
+            self.assertEqual(carol.json()["member_id"], "M-0001", carol.text)
+            bound_task = next(i for i in own.get(f"{_TT}/items", params={"scope": "bound"}).json()["items"]
+                              if i["kind"] == "task" and str(i.get("external_ref") or "").startswith("kb:"))
+            self.assertEqual(own.post(f"{_TT}/items/{bound_task['id']}/kb-assign", json={"assignee": "carol"},
+                                      headers=h).json()["assignee"], "carol")
+            self.assertEqual(own.post(f"{_TT}/team/members/M-0001/erase", params={"scope": "project:alpha"},
+                                      headers=h).status_code, 200)
+            own.post(f"{_TT}/kb/sync", headers=h)
+            own.post(f"{_TT}/kb/sync", headers=h)
+            after = next(i for i in own.get(f"{_TT}/items", params={"scope": "bound"}).json()["items"] if i["id"] == bound_task["id"])
+            self.assertEqual(after["assignee"], "carol")
             # from the All view (no scope) a manual child of a project's KB card is refused like on the project's board (REVIEW-0085 N37)
             for kind, parent in (("subtask", t.json()["id"]), ("story", r.json()["id"])):
                 x = own.post(f"{_TT}/items", json={"kind": kind, "title": "dangling", "parent_id": parent}, headers=h)
