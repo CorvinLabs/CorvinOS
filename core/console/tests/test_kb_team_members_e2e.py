@@ -189,6 +189,10 @@ class KbTeamMembersE2E(unittest.TestCase):
                 if p.is_file() and ".git" not in p.parts:
                     self.assertNotIn(GOOD_TOKEN, p.read_text(encoding="utf-8", errors="replace"), p)
             self.assertTrue(all(path == "/user" for path in _GitHubStub.seen))
+            # the hash chain still verifies after member changes and the erase (ADR-2337: erase never rewrites it)
+            from forge import security_events as se
+            ok, problems = se.verify_chain(home / "tenants" / "_default" / "global" / "forge" / "audit.jsonl")
+            self.assertTrue(ok, problems)
 
     def test_a_non_loopback_api_override_is_refused(self):
         with _sandbox(self.tmp) as (client, csrf, _home, _):
