@@ -113,14 +113,15 @@ def _desired(it: dict[str, Any], ref_to_id: dict[str, str], scope: Optional[str]
             labels.append(x)
     return dict(kind=it["kind"], parent_id=ref_to_id.get(it["parent_ref"]) if it.get("parent_ref") else None,
                 title=it["title"][:200], status=status, status_reason=reason, category="kb",
-                labels=labels, assignee=board_assignee(it))
+                labels=labels, **({"assignee": board_assignee(it)} if "assignee" in it else {}))
 
 
 def board_assignee(it: dict[str, Any]) -> Optional[str]:
     """ADR-2337: the KB is the one writer of a KB card's assignee. The export carries the member id and
     what a reader sees for it (GitHub login, "former member", or the raw id); the board keeps the readable
     form when it is a valid board handle, else the member id (a login may start with a digit, a handle not).
-    An export from an engine without members has no ``assignee`` key: the card's assignee is cleared."""
+    An export from an engine without members has no ``assignee`` key: then the card's assignee is not projected at all
+    (left as it is) - clearing it would wipe a value no engine of that KB can set again."""
     for v in (it.get("assignee"), it.get("assignee_id")):
         if isinstance(v, str) and _HANDLE_RE.match(v.strip()):
             return v.strip()
@@ -166,7 +167,7 @@ def diff(tenant_id: str, payload: dict[str, Any]) -> list[dict[str, Any]]:
             continue
         want = _desired(it, ref_to_id, scope)
         for k in PROJECTED:
-            if cur.get(k) != want[k]:
+            if k in want and cur.get(k) != want[k]:
                 out.append(dict(ref=it["ref"], id=it["id"], problem="field", field=k,
                                 expected=want[k], actual=cur.get(k)))
     for ref, cur in have.items():
@@ -204,7 +205,7 @@ def apply(tenant_id: str, payload: dict[str, Any], *, actor: str = service.KB_AC
             row = service.create(tenant_id, body, actor=actor, source="kb",
                                  extra={"external_ref": store_ref(it["ref"], scope), "category": "kb", "labels": want["labels"],
                                         "status_reason": want["status_reason"],
-                                        **({"assignee": want["assignee"]} if want["assignee"] else {})})
+                                        **({"assignee": want["assignee"]} if want.get("assignee") else {})})
             ref_to_id[it["ref"]] = row["id"]
             counts["created"] += 1
             continue
@@ -213,7 +214,7 @@ def apply(tenant_id: str, payload: dict[str, Any], *, actor: str = service.KB_AC
             if cur["deleted_at"]:
                 raise service.TaskTrackingError(f"could not restore {it['ref']}")
             counts["restored"] += 1
-        changed = {k: want[k] for k in PROJECTED if cur.get(k) != want[k]}
+        changed = {k: want[k] for k in PROJECTED if k in want and cur.get(k) != want[k]}
         if not changed:
             counts["unchanged"] += 1
             continue

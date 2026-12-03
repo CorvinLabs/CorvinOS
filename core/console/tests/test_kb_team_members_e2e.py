@@ -31,6 +31,7 @@ from test_admin_route import _audit_events  # noqa: E402
 
 _URL = "/v1/console/task-tracking"
 GOOD_TOKEN = "ghp_test_token_for_octocat_0123456789"
+REDIRECT_TOKEN = "ghp_test_token_that_gets_redirected_000"
 
 
 class _GitHubStub(http.server.BaseHTTPRequestHandler):
@@ -39,6 +40,12 @@ class _GitHubStub(http.server.BaseHTTPRequestHandler):
 
     def do_GET(self):  # noqa: N802
         _GitHubStub.seen.append(self.path)
+        if self.path == "/user" and self.headers.get("Authorization") == f"Bearer {REDIRECT_TOKEN}":
+            self.send_response(302)
+            self.send_header("Location", f"http://127.0.0.1:{self.server.server_address[1]}/elsewhere")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         if self.path == "/user" and self.headers.get("Authorization") == f"Bearer {GOOD_TOKEN}":
             body = json.dumps({"login": "OctoCat", "id": 1}).encode()
             self.send_response(200)
@@ -168,6 +175,26 @@ class KbTeamMembersE2E(unittest.TestCase):
             last = json.loads((self.kb / "kb" / "audit.jsonl").read_text(encoding="utf-8").splitlines()[-1])
             self.assertEqual((last["op"], last.get("member")), ("transition", "M-0001"))
 
+            # a redirect is never followed: the token would travel with it (urllib keeps Authorization)
+            r = client.post(f"{_URL}/team/members/M-0002/verify", json={"token": REDIRECT_TOKEN}, headers=h)
+            self.assertEqual(r.status_code, 409, r.text)
+            self.assertIn("redirect", r.json()["detail"]["message"])
+            self.assertNotIn("/elsewhere", _GitHubStub.seen)
+
+            # the board's own item history records THAT the assignee changed, never the login (ADR-2337 D2)
+            detail = client.get(f"{_URL}/items/{card['id']}").json()
+            self.assertNotIn("octocat", json.dumps(detail["history"]).lower())
+
+            # unverify: the console stops attributing its writes to that member at once
+            r = client.post(f"{_URL}/team/members/M-0001/unverify", headers=h)
+            self.assertEqual(r.status_code, 200, r.text)
+            self.assertIsNone(client.get(f"{_URL}/team/members").json()["me"])
+            r = client.post(f"{_URL}/items/{card['id']}/kb-transition", json={"to": "in_progress"}, headers=h)
+            self.assertEqual(r.status_code, 200, r.text)
+            last = json.loads((self.kb / "kb" / "audit.jsonl").read_text(encoding="utf-8").splitlines()[-1])
+            self.assertEqual(last["op"], "transition")
+            self.assertNotIn("member", last)
+
             # erase: the login leaves the register, the card reads "former member"
             r = client.post(f"{_URL}/team/members/M-0001/erase", headers=h)
             self.assertEqual(r.status_code, 200, r.text)
@@ -189,6 +216,9 @@ class KbTeamMembersE2E(unittest.TestCase):
                 if p.is_file() and ".git" not in p.parts:
                     self.assertNotIn(GOOD_TOKEN, p.read_text(encoding="utf-8", errors="replace"), p)
             self.assertTrue(all(path == "/user" for path in _GitHubStub.seen))
+            # ...and the erase did not write the login into the board history either
+            detail = client.get(f"{_URL}/items/{card['id']}").json()
+            self.assertNotIn("octocat", json.dumps(detail).lower())
             # the hash chain still verifies after member changes and the erase (ADR-2337: erase never rewrites it)
             from forge import security_events as se
             ok, problems = se.verify_chain(home / "tenants" / "_default" / "global" / "forge" / "audit.jsonl")
@@ -205,6 +235,63 @@ class KbTeamMembersE2E(unittest.TestCase):
             self.assertIn("loopback", r.json()["detail"]["message"])
             self.assertEqual(_GitHubStub.seen, [])
 
+
+    def test_an_engine_without_members_answers_with_a_sentence_and_keeps_board_values(self):
+        """A knowledge base still on an engine before ADR-2337 (e.g. Knowledge Graph plugin 1.3.0): the team routes and
+        a create with an assignee name the update instead of printing argparse output, and the projection leaves a
+        card's assignee alone instead of clearing it."""
+        import subprocess
+        old = subprocess.run(["git", "-C", str(_KB_SRC.parent), "show", "9b7f4a6d^:scripts/kb.py"],
+                             capture_output=True, text=True)
+        if old.returncode != 0:
+            self.skipTest("the pre-ADR-2337 engine is not in this Corvin-Knowledge checkout's history")
+        (self.kb / "scripts" / "kb.py").write_text(old.stdout, encoding="utf-8")
+        with _sandbox(self.tmp) as (client, csrf, _home, _):
+            h = {"X-CSRF-Token": csrf}
+            self.assertEqual(client.post(f"{_URL}/kb/sync", headers=h).json()["state"], "ok")
+            r = client.get(f"{_URL}/team/members")
+            self.assertEqual(r.status_code, 409, r.text)
+            self.assertIn("update the Knowledge Graph plugin", r.json()["detail"]["message"])
+            epic_card = self._card(client, self.epic["uid"])
+            r = client.post(f"{_URL}/items", json={"kind": "task", "title": "x", "parent_id": epic_card["id"],
+                                                   "assignee": "octocat"}, headers=h)
+            self.assertEqual(r.status_code, 409, r.text)
+            self.assertIn("update the Knowledge Graph plugin", r.json()["detail"]["message"])
+            self.assertNotIn("usage:", r.text)
+            # a value written on the card before (here: straight into the store) survives the next projection
+            from core.task_tracking import store as _store
+            card = self._card(client, self.task["uid"])
+            with _store.connect("_default") as conn:
+                conn.execute("UPDATE items SET assignee='bob' WHERE id=?", (card["id"],))
+            client.post(f"{_URL}/kb/sync", headers=h)
+            self.assertEqual(self._card(client, self.task["uid"])["assignee"], "bob")
+
+    def test_upgrade_keeps_a_board_set_assignee_recoverable_and_identity_is_bound_to_the_repository(self):
+        """ADR-2337 upgrade path: a card's assignee set on the board BEFORE the KB owned the field is replaced by the
+        projection, but its old value stays readable in the card's history; and a proven identity belongs to the
+        knowledge base it was proven against - re-pointing the board at another repository starts unproven."""
+        from core.task_tracking import store as _store
+        with _sandbox(self.tmp) as (client, csrf, home, _):
+            h = {"X-CSRF-Token": csrf}
+            self.assertEqual(client.post(f"{_URL}/kb/sync", headers=h).json()["state"], "ok")
+            card = self._card(client, self.task["uid"])
+            with _store.connect("_default") as conn:   # what the create dialog / PATCH could write before ADR-2337
+                conn.execute("UPDATE items SET assignee='alice' WHERE id=?", (card["id"],))
+            client.post(f"{_URL}/kb/sync", headers=h)
+            self.assertIsNone(self._card(client, self.task["uid"])["assignee"])
+            deltas = [x.get("delta") for x in client.get(f"{_URL}/items/{card['id']}").json()["history"]]
+            self.assertIn({"assignee": ["alice", None]}, deltas)
+
+            client.post(f"{_URL}/team/members", json={"login": "octocat"}, headers=h)
+            r = client.post(f"{_URL}/team/members/M-0001/verify", json={"token": GOOD_TOKEN}, headers=h)
+            self.assertEqual(r.status_code, 200, r.text)
+            self.assertEqual(client.get(f"{_URL}/team/members").json()["me"], "M-0001")
+            other = self.tmp / "other-kb"
+            shutil.copytree(self.kb, other)                  # same ids, a different repository
+            os.environ["CORVIN_KB_REPO"] = str(other)
+            self.assertIsNone(client.get(f"{_URL}/team/members").json()["me"])
+            os.environ["CORVIN_KB_REPO"] = str(self.kb)
+            self.assertEqual(client.get(f"{_URL}/team/members").json()["me"], "M-0001")
 
 if __name__ == "__main__":
     unittest.main()

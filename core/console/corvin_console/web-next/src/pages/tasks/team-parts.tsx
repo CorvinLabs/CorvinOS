@@ -40,7 +40,7 @@ export function KbAssigneeField({ item, csrf, scope, disabled, onSaved }: {
   return (
     <div className="space-y-1">
       <select aria-label="Assignee" data-testid="kb-assignee" className={inputCls} value={value}
-        disabled={disabled || save.isPending || mq.isLoading}
+        disabled={disabled || save.isPending || mq.isLoading || mq.isError}
         onChange={(e) => { if (e.target.value !== "__other") save.mutate(e.target.value); }}>
         <option value="">Unassigned</option>
         {value === "__other" && <option value="__other">{item.assignee}</option>}
@@ -48,7 +48,8 @@ export function KbAssigneeField({ item, csrf, scope, disabled, onSaved }: {
           <option key={m.member_id} value={m.member_id}>{m.github_login}{m.kind === "agent" ? " (agent)" : ""}{m.verified ? " ✓" : ""}</option>
         ))}
       </select>
-      {members.length === 0 && !mq.isLoading && (
+      {mq.isError && <p role="alert" className="text-[11px] text-destructive" data-testid="kb-assignee-error">{errText(mq.error)}</p>}
+      {members.length === 0 && !mq.isLoading && !mq.isError && (
         <p className="text-[11px] text-muted-foreground">No team members yet - add them in the Team view.</p>
       )}
       {err && <p role="alert" className="text-[11px] text-destructive">{err}</p>}
@@ -139,6 +140,7 @@ export function TeamMembersPanel({ scope, csrf }: { scope?: string; csrf: string
   const [err, setErr] = useState<string | null>(null);
   const [verifyFor, setVerifyFor] = useState<TeamMember | null>(null);
   const [token, setToken] = useState("");
+  const [verifyErr, setVerifyErr] = useState<string | null>(null);
   const done = () => { setErr(null); qc.invalidateQueries({ queryKey: ["task-tracking"] }); };
   const add = useMutation({
     mutationFn: () => addTeamMember({ login: login.trim(), name: name.trim(), kind }, csrf, scope),
@@ -151,8 +153,8 @@ export function TeamMembersPanel({ scope, csrf }: { scope?: string; csrf: string
   });
   const verify = useMutation({
     mutationFn: (v: { id: string; token: string }) => verifyTeamMember(v.id, v.token, csrf, scope),
-    onSuccess: () => { setVerifyFor(null); setToken(""); done(); },
-    onError: (e) => { setToken(""); setErr(errText(e)); },
+    onSuccess: () => { setVerifyFor(null); setToken(""); setVerifyErr(null); done(); },
+    onError: (e) => { setToken(""); setVerifyErr(errText(e)); },   // shown INSIDE the dialog, not behind its overlay
   });
   const ms = q.data?.members ?? [];
   return (
@@ -179,6 +181,7 @@ export function TeamMembersPanel({ scope, csrf }: { scope?: string; csrf: string
       </form>
       {err && <p role="alert" className="text-xs text-destructive" data-testid="team-error">{err}</p>}
       {q.isLoading && <p className="flex items-center gap-2 text-sm text-muted-foreground"><Loader2 className="h-4 w-4 animate-spin" />Loading…</p>}
+      {q.isError && <p role="alert" className="text-sm text-destructive" data-testid="team-members-error">{errText(q.error)}</p>}
       {ms.length > 0 && (
         <table className="w-full text-sm">
           <thead><tr className="border-b text-left text-xs text-muted-foreground">
@@ -198,13 +201,13 @@ export function TeamMembersPanel({ scope, csrf }: { scope?: string; csrf: string
                   {!m.erased && (
                     <div className="inline-flex gap-1">
                       {m.active && m.kind === "human" && (
-                        <Button size="sm" variant="outline" className="h-7 text-xs" onClick={() => { setVerifyFor(m); setToken(""); setErr(null); }}>
+                        <Button size="sm" variant="outline" className="h-7 text-xs" onClick={() => { setVerifyFor(m); setToken(""); setErr(null); setVerifyErr(null); }}>
                           <ShieldCheck className="mr-1 h-3 w-3" />{m.verified ? "Re-verify" : "Verify it's me"}</Button>
                       )}
                       <Button size="sm" variant="ghost" className="h-7 text-xs" disabled={change.isPending}
                         onClick={() => change.mutate({ id: m.member_id, change: m.active ? "deactivate" : "activate" })}>{m.active ? "Deactivate" : "Activate"}</Button>
                       <Button size="sm" variant="ghost" className="h-7 text-xs text-destructive" disabled={change.isPending} aria-label={`Erase ${m.github_login}`}
-                        onClick={() => { if (window.confirm(`Erase ${m.github_login}? The login and name leave the register; work items keep the id and read "former member". This cannot be undone.`)) change.mutate({ id: m.member_id, change: "erase" }); }}>
+                        onClick={() => { if (window.confirm(`Erase ${m.github_login}? The login and name leave the current register; work items keep the id and read "former member". The register's own git history still holds the login until that file's history is rewritten. This cannot be undone.`)) change.mutate({ id: m.member_id, change: "erase" }); }}>
                         <Trash2 className="h-3 w-3" /></Button>
                     </div>
                   )}
@@ -225,6 +228,7 @@ export function TeamMembersPanel({ scope, csrf }: { scope?: string; csrf: string
           </DialogHeader>
           <form onSubmit={(e) => { e.preventDefault(); if (verifyFor && token) verify.mutate({ id: verifyFor.member_id, token }); }} className="space-y-3">
             <input type="password" autoComplete="off" aria-label="GitHub token" className={inputCls} value={token} onChange={(e) => setToken(e.target.value)} />
+            {verifyErr && <p role="alert" className="text-xs text-destructive" data-testid="team-verify-error">{verifyErr}</p>}
             <div className="flex justify-end gap-2">
               <Button type="button" variant="outline" onClick={() => { setVerifyFor(null); setToken(""); }}>Cancel</Button>
               <Button type="submit" disabled={!token || verify.isPending}>{verify.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : "Verify"}</Button>

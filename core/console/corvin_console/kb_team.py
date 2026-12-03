@@ -16,10 +16,13 @@ only a token hash and never calls the API.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
 import re
+import tempfile
+import threading
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -45,8 +48,19 @@ class TeamRefused(kp.KbTransitionRefused):
     """A team change the knowledge base or a guard refused (-> HTTP 409 with the reason)."""
 
 
-def _scope_key(scope: Optional[str]) -> str:
-    return f"project:{scope}" if scope else "bound"
+_IDENTITY_LOCK = threading.Lock()
+
+
+def _scope_key(tenant_id: str, scope: Optional[str]) -> str:
+    """The identity is bound to the knowledge base it was proven against, not to a label: re-pointing the tenant's
+    board (CORVIN_KB_REPO) or a project at another repository - whose M-0001 is someone else - starts unproven."""
+    try:
+        repo, _engine = kp._write_target(tenant_id, scope)
+        where = str(Path(repo).resolve())
+    except Exception:  # noqa: BLE001 - no resolvable KB: no identity applies
+        where = "-"
+    tag = hashlib.sha256(where.encode("utf-8")).hexdigest()[:16]
+    return f"{'project:' + scope if scope else 'bound'}@{tag}"
 
 
 # --- the operator's own member id (attribution, ADR-2337 D5) ---------------------------------
@@ -70,17 +84,54 @@ def _load_identity(tenant_id: str) -> dict[str, str]:
 def _save_identity(tenant_id: str, ident: dict[str, str]) -> None:
     p = _identity_path(tenant_id)
     p.parent.mkdir(parents=True, exist_ok=True)
-    tmp = p.with_name(p.name + ".tmp")
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0), 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as fh:
-        json.dump(ident, fh, indent=1, sort_keys=True)
-    os.chmod(tmp, 0o600)
-    os.replace(tmp, p)
+    fd, tmp = tempfile.mkstemp(prefix=".team_identity-", dir=str(p.parent))   # 0600, unique: no shared temp name
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(ident, fh, indent=1, sort_keys=True)
+        os.replace(tmp, p)
+    except BaseException:
+        with __import__("contextlib").suppress(OSError):
+            os.unlink(tmp)
+        raise
+
+
+def _update_identity(tenant_id: str, fn) -> None:
+    """Read-modify-write of the identity file under one lock (two verifications for two boards keep both)."""
+    with _IDENTITY_LOCK:
+        ident = _load_identity(tenant_id)
+        fn(ident)
+        _save_identity(tenant_id, ident)
+
+
+def _stored_member(tenant_id: str, scope: Optional[str]) -> Optional[str]:
+    return _load_identity(tenant_id).get(_scope_key(tenant_id, scope))
+
+
+def _drop_identity(tenant_id: str, scope: Optional[str], ref: Optional[str] = None) -> None:
+    key = _scope_key(tenant_id, scope)
+
+    def drop(ident: dict[str, str]) -> None:
+        if ident.get(key) is not None and (ref is None or ident[key] == ref):
+            ident.pop(key)
+    _update_identity(tenant_id, drop)
 
 
 def operator_member(tenant_id: str, scope: Optional[str]) -> Optional[str]:
-    """The member id this console's operator proved for the board *scope*, or None."""
-    return _load_identity(tenant_id).get(_scope_key(scope))
+    """The member id this console's operator proved for the board *scope*, or None. Re-checked against the board's
+    register on every call: a member that was unverified, deactivated or erased since - here, by CLI or by another
+    install sharing the knowledge base - attributes nothing any more, and the stale entry is dropped."""
+    mid = _stored_member(tenant_id, scope)
+    if not mid:
+        return None
+    try:
+        listed = {m.get("member_id"): m for m in (_read(tenant_id, scope, "member", "list").get("members") or [])}
+    except Exception:  # noqa: BLE001 - an unreadable register attributes nothing (never a guess)
+        return None
+    m = listed.get(mid)
+    if m is None or m.get("erased") or not m.get("active") or not m.get("verified"):
+        _drop_identity(tenant_id, scope, mid)
+        return None
+    return mid
 
 
 # --- engine calls ------------------------------------------------------------------------------
@@ -151,8 +202,13 @@ def _resync(tenant_id: str, scope: Optional[str]) -> None:
 
 def members(tenant_id: str, scope: Optional[str] = None) -> dict[str, Any]:
     res = _read(tenant_id, scope, "member", "list")
-    me = operator_member(tenant_id, scope)
-    return {"members": res.get("members") or [], "error": res.get("error"), "me": me}
+    ms = res.get("members") or []
+    me = _stored_member(tenant_id, scope)
+    hit = next((m for m in ms if m.get("member_id") == me), None)
+    if me and (hit is None or hit.get("erased") or not hit.get("active") or not hit.get("verified")):
+        _drop_identity(tenant_id, scope, me)       # same rule as operator_member, without a second engine call
+        me = None
+    return {"members": ms, "error": res.get("error"), "me": me}
 
 
 def member_add(tenant_id: str, scope: Optional[str], login: str, *, name: str = "", kind: str = "human",
@@ -181,11 +237,8 @@ def member_change(tenant_id: str, scope: Optional[str], ref: str, change: str, *
     res = _write(tenant_id, scope, "team.member_changed",
                  {"change": change, "member_id": ref, **({"sid_fingerprint": sid_fingerprint} if sid_fingerprint else {})},
                  "member", change, ref, actor=actor)
-    if change == "erase":
-        ident = _load_identity(tenant_id)
-        if ident.get(_scope_key(scope)) == ref:      # an erased member is nobody's identity any more
-            ident.pop(_scope_key(scope))
-            _save_identity(tenant_id, ident)
+    if change in ("erase", "unverify", "deactivate"):
+        _drop_identity(tenant_id, scope, ref)          # no longer a proven, active member: attributes nothing
     _resync(tenant_id, scope)                         # board cards show "former member" at once
     return {"member_id": ref, "changed": bool(res.get("changed"))}
 
@@ -219,6 +272,16 @@ def _l35_admits(tenant_id: str, host: str) -> bool:
         return False
 
 
+class _RefuseRedirect(urllib.request.HTTPRedirectHandler):
+    """urllib keeps the Authorization header across a redirect, also to another host: never follow one."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: D102, PLR0913
+        raise urllib.error.HTTPError(req.full_url, code, "redirect refused", headers, fp)
+
+
+_NO_REDIRECT = urllib.request.build_opener(_RefuseRedirect)
+
+
 def github_login_of(tenant_id: str, token: str) -> str:
     """The login the token belongs to (``GET /user``). The token is used for this one request only."""
     token = (token or "").strip()
@@ -232,10 +295,11 @@ def github_login_of(tenant_id: str, token: str) -> str:
         "Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json",
         "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "corvin-console"})
     try:
-        with urllib.request.urlopen(req, timeout=10) as r:   # noqa: S310 - https or a loopback stub, see above
+        with _NO_REDIRECT.open(req, timeout=10) as r:   # https or a loopback stub, see above
             data = json.loads(r.read(65536).decode("utf-8", "replace"))
     except urllib.error.HTTPError as exc:
         raise TeamRefused("GitHub rejected the token" if exc.code in (401, 403)
+                          else "GitHub answered with a redirect, which is not followed" if 300 <= exc.code < 400
                           else f"GitHub answered HTTP {exc.code}") from None
     except (urllib.error.URLError, TimeoutError, OSError, ValueError):
         raise TeamRefused("GitHub could not be reached") from None
@@ -264,9 +328,8 @@ def verify_member(tenant_id: str, scope: Optional[str], ref: str, token: str, *,
                                                           **({"scope": scope} if scope else {})})
         raise TeamRefused("the token belongs to a different GitHub account than this member")
     _write(tenant_id, scope, "team.member_changed", details, "member", "verify", ref, actor=actor)
-    ident = _load_identity(tenant_id)
-    ident[_scope_key(scope)] = ref
-    _save_identity(tenant_id, ident)
+    key = _scope_key(tenant_id, scope)
+    _update_identity(tenant_id, lambda ident: ident.__setitem__(key, ref))
     return {"member_id": ref, "verified": True, "me": ref}
 
 

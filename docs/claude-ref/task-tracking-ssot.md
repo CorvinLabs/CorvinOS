@@ -283,13 +283,18 @@ writer; the console adds no store except one tenant file.
 - **Board:** `assignee` is a KB-owned field of a `kb:` card (`KB_OWNED_FIELDS`, PATCH -> 409 `kb_owned`); the
   projection writes the login (or the member id when the login is no valid board handle, e.g. it starts with a
   digit). It used to be a free board field on KB cards - a KB card's assignee must now be a member of THAT
-  knowledge base (`POST /items` with an unknown assignee -> 409).
+  knowledge base (`POST /items` with an unknown assignee -> 409). **Upgrade:** once a knowledge base runs the new
+  engine, the projection REPLACES a board-set assignee on its cards with the KB's (cleared where the KB item has
+  none) - re-assign in the drawer. A knowledge base still on an older engine exports no `assignee`; then the card's
+  value is left untouched. The board's own item history records that the assignee changed, never the login.
 - **Attribution:** `KB_MEMBER=M-NNNN` in the environment of a `kb` write adds `member` to every audit record of
   that write (a malformed value is dropped). The console sets it from `global/team_identity.json` (mode 0600, one
-  member id per board scope), which is written only by a successful GitHub verification. Attribution, not
-  authentication: anyone who runs `kb` sets it.
+  member id per board scope), which is written only by a successful GitHub verification and re-checked against the
+  register on every write (unverified, inactive or erased - also by CLI or another install - attributes nothing).
+  Chat workers run `kb` without it (open: T-0589). Attribution, not authentication: anyone who runs `kb` sets it.
 - **GitHub verification:** the operator pastes a GitHub token once; the console asks `GET /user` (behind the
-  tenant's L35 egress gate) and compares the login. The token is never stored, logged or audited.
+  tenant's L35 egress gate) and compares the login; a redirect is never followed (urllib would carry the token
+  along). The token is never stored, logged or audited.
   `CORVIN_GITHUB_API_BASE` may name a LOOPBACK test server only. The tenant's GitHub connector cannot do this:
   it keeps only a token hash and never calls the API.
 - **History and week:** `kb history REF` (the entity's audit records, oldest first) and `kb week [--week

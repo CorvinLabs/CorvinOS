@@ -1320,7 +1320,9 @@ def create_item(tenant_id: str, *, kind: str, title: str, parent_id: Optional[st
             raise
     if rc != 0 or not res.get("uid"):
         service._chain(tenant_id, "task_item.kb_create", {**details, "outcome": "refused"})
-        raise KbTransitionRefused(str(res.get("error") or res)[:500])
+        from . import kb_team  # noqa: PLC0415
+
+        raise kb_team._refusal(res)       # an engine without --assignee answers with a sentence, never argparse output
     service._chain(tenant_id, "task_item.kb_create", {**details, "outcome": "applied",
                                                       "kb_id": str(res.get("id") or "")})
     if scope:

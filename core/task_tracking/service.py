@@ -703,9 +703,22 @@ def update(tenant_id: str, item_id: str, patch: ItemPatch, *, actor: str,
             details["parent_id"] = changed["parent_id"]
         if "approval_state" in changed:
             details.update(old_approval=cur["approval_state"], new_approval=changed["approval_state"])
+        # ADR-2337: a KB card's assignee is a GitHub login resolved from the KB's register. The board's event history must
+        # not keep it (an erased member would stay readable there): the change is recorded, the values live only in the KB
+        # history (`kb history`, member ids).
+        # A value the board set BEFORE the knowledge base owned the field (no earlier KB write of the assignee on
+        # this card) is not KB-derived: it is kept as the "from" value, so the projection's first overwrite stays
+        # recoverable from the card's history.
+        _kb_card = str(cur.get("external_ref") or "").startswith(KB_REF_PREFIX)
+        _legacy = None
+        if _kb_card and "assignee" in user_fields and cur.get("assignee"):
+            _seen = conn.execute("SELECT 1 FROM events WHERE tenant_id=? AND item_id=? AND actor=? AND delta LIKE ?",
+                                 (tenant_id, item_id, KB_ACTOR, '%"assignee"%')).fetchone()
+            _legacy = None if _seen else cur.get("assignee")
         _record(conn, tenant_id, item_id=item_id, event_type="task_item.updated", actor=actor,
                 chain_details=details,
-                delta={k: [cur.get(k), changed[k]] for k in user_fields})
+                delta={k: ([_legacy, None] if k == "assignee" and _kb_card else [cur.get(k), changed[k]])
+                       for k in user_fields})
         return _fetch(conn, tenant_id, item_id)
 
     return _txn(tenant_id, fn)

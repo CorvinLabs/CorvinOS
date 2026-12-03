@@ -63,6 +63,20 @@ test.describe.serial("team members on a fresh install", () => {
     expect(fs.readFileSync(path.join(KB, "kb", "_meta", "members.yaml"), "utf8")).toContain("github_login: octocat");
   });
 
+  test("a refused GitHub verification is shown inside the dialog, the member stays unverified", async ({ page }) => {
+    await login(page);
+    await page.goto("/console/app/initiatives?view=team&scope=bound", { waitUntil: "domcontentloaded" });
+    await page.getByRole("button", { name: "Verify it's me" }).first().click();
+    const dialog = page.getByRole("dialog");
+    await dialog.getByLabel("GitHub token").fill("not-a-real-token");
+    await dialog.getByRole("button", { name: "Verify" }).click();
+    // GitHub (or this tenant's egress policy) refuses: the reason must be readable where the operator looks
+    await expect(dialog.getByTestId("team-verify-error")).toBeVisible({ timeout: 30_000 });
+    await expect(dialog.getByLabel("GitHub token")).toHaveValue("");
+    await dialog.getByRole("button", { name: "Cancel" }).click();
+    await expect(page.getByTestId("team-member-row").filter({ hasText: "M-0001" })).toContainText("not verified");
+  });
+
   test("the drawer assigns the card through the knowledge base and shows who changed what", async ({ page }) => {
     await login(page);
     const c = await card(page, task);
