@@ -65,3 +65,19 @@ describe("on any board, the parent decides (REVIEW-0085 N36, N37)", () => {
     expect(screen.getByTestId("create-no-children").textContent).toContain("t's knowledge base");
   });
 });
+
+describe("the create dialog names where an item is saved (ADR-2337 review R5/R6)", () => {
+  it("the tenant board without a knowledge base: the task store only", () => {
+    open({ project: null, kbBound: false });
+    expect(screen.getByTestId("create-target").textContent).toBe("Saved to the task store and recorded in the audit log.");
+  });
+  it("the tenant board with a knowledge base: names it for initiatives and KB epics/tasks", () => {
+    open({ project: null, kbBound: true });
+    expect(screen.getByTestId("create-target").textContent).toContain("to this workspace's knowledge base");
+  });
+  it("a project's board: that project's knowledge base, and the assignee is a team member's login", () => {
+    open();
+    expect(screen.getByTestId("create-target").textContent).toContain("Alpha's knowledge base");
+    expect(screen.getByText(/team member's GitHub login/)).toBeTruthy();
+  });
+});
