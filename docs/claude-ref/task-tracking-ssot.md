@@ -288,7 +288,16 @@ writer; the console adds no store except one tenant file.
   knowledge base (`POST /items` with an unknown assignee -> 409). **Upgrade:** once a knowledge base runs the new
   engine, the projection REPLACES a board-set assignee on its cards with the KB's (cleared where the KB item has
   none) - re-assign in the drawer. A knowledge base still on an older engine exports no `assignee`; then the card's
-  value is left untouched. The board's own item history records that the assignee changed, never the login.
+  value is left untouched by the projection. The board's own item history records that the assignee changed, never
+  the login.
+- **Boards no longer projected:** a KB-derived assignee (one the knowledge base wrote) is cleared from a card when its
+  board stops being projected - the tenant's KB reported "off" for two passes in a row, or a project was unregistered,
+  moved to the Trash or had its kb feature switched off (a read error or a missing folder never counts) - and from a
+  card archived because its item left the KB. No later erase could reach such cards. A re-projected board sets the
+  value again; a board value from before the KB owned the field is never cleared by this rule.
+- **Erasure on the board:** the projector remembers erasures per board (an erase on one board never touches M-0001 of
+  another), learns them from the register also while a board is red, held or erroring (an erase made by the CLI or
+  another install included), and a green export clears that memory again (a re-used project id starts clean).
 - **Attribution:** `KB_MEMBER=M-NNNN` in the environment of a `kb` write adds `member` to every audit record of
   that write (a malformed value is dropped). The console sets it from `global/team_identity.json` (mode 0600, one
   member id per board scope), which is written only by a successful GitHub verification and re-checked against the

@@ -99,6 +99,20 @@ KB_ACTOR = "sync:kb"
 KB_OWNED_FIELDS = frozenset({"status", "parent_id", "kind", "title", "status_reason", "category", "labels", "assignee"})
 
 
+def kb_wrote_assignee(conn: sqlite3.Connection, tenant_id: str, item_id: str) -> bool:
+    """ADR-2337: did the knowledge base (actor sync:kb) ever write this card's assignee? A value it never wrote is a
+    board value from before the KB owned the field. Reads the delta KEYS, never a substring (review R2)."""
+    for (d,) in conn.execute("SELECT delta FROM events WHERE tenant_id=? AND item_id=? AND actor=?",
+                             (tenant_id, item_id, KB_ACTOR)):
+        try:
+            dd = json.loads(d or "{}")
+        except ValueError:
+            continue
+        if isinstance(dd, dict) and ("assignee" in dd or "assignee" in (dd.get("created") or {})):
+            return True
+    return False
+
+
 def _kb_owned(cur: dict[str, Any], actor: str) -> bool:
     return str(cur.get("external_ref") or "").startswith(KB_REF_PREFIX) and actor != KB_ACTOR
 
@@ -716,18 +730,7 @@ def update(tenant_id: str, item_id: str, patch: ItemPatch, *, actor: str,
         _kb_card = str(cur.get("external_ref") or "").startswith(KB_REF_PREFIX)
         _legacy = None
         if _kb_card and "assignee" in user_fields and cur.get("assignee"):
-            _seen = False
-            for (_d,) in conn.execute("SELECT delta FROM events WHERE tenant_id=? AND item_id=? AND actor=?",
-                                      (tenant_id, item_id, KB_ACTOR)):
-                try:
-                    _dd = json.loads(_d or "{}")
-                except ValueError:
-                    continue
-                # the KEY, not a substring: a KB label or title "assignee" is no assignee write (review R2)
-                if isinstance(_dd, dict) and ("assignee" in _dd or "assignee" in (_dd.get("created") or {})):
-                    _seen = True
-                    break
-            _legacy = None if _seen else cur.get("assignee")
+            _legacy = None if kb_wrote_assignee(conn, tenant_id, item_id) else cur.get("assignee")
         _record(conn, tenant_id, item_id=item_id, event_type="task_item.updated", actor=actor,
                 chain_details=details,
                 delta={k: ([_legacy, None] if k == "assignee" and _kb_card else [cur.get(k), changed[k]])

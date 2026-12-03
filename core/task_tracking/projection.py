@@ -30,7 +30,7 @@ updated in place - it is not re-created.
 from __future__ import annotations
 
 import re
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 from . import service, store
 from .models import _HANDLE_RE, ItemCreate, ItemPatch
@@ -128,23 +128,28 @@ def board_assignee(it: dict[str, Any]) -> Optional[str]:
     return None
 
 
-def clear_unprojected_assignees(tenant_id: str, *, bound_projected: bool, carried: Optional[set[str]] = None,
+def clear_unprojected_assignees(tenant_id: str, *, bound_projected: bool,
+                                project_dropped: Optional[Callable[[str], bool]] = None,
                                 actor: str = service.KB_ACTOR) -> int:
     """ADR-2337: a KB card's assignee is a GitHub login resolved from its knowledge base's register. Once that knowledge
     base is no longer projected (the tenant's KB unbound; a project moved to the Trash or its kb feature off), nothing
     would ever rewrite it - an erase made there later would leave the login on the card. Such cards lose the value;
-    when the board is projected again, the projection sets it again. *carried*: project ids still projected (None:
-    leave project cards alone). Returns the number of cards cleared."""
+    when the board is projected again, the projection sets it again. *project_dropped(scope)*: True only for a project
+    that was deliberately taken off the board (None: leave project cards alone) - a transient read error never counts.
+    Only a value the knowledge base wrote is cleared; a board value from before the KB owned the field stays.
+    Returns the number of cards cleared."""
     if not store.exists(tenant_id):
         return 0
     with store.connect(tenant_id) as conn:
         rows = conn.execute("SELECT * FROM items WHERE tenant_id=? AND external_ref LIKE 'kb:%' AND assignee IS NOT NULL"
                             " AND deleted_at IS NULL", (tenant_id,)).fetchall()
+        rows = [service._row(r) for r in rows]
+        rows = [r for r in rows if service.kb_wrote_assignee(conn, tenant_id, r["id"])]
     n = 0
-    for r in rows:
-        row = service._row(r)
+    for row in rows:
         scope = project_of_card(row)
-        stale = (scope is None and not bound_projected) or (scope is not None and carried is not None and scope not in carried)
+        stale = (scope is None and not bound_projected) or \
+            (scope is not None and project_dropped is not None and project_dropped(scope))
         if stale:
             service.update(tenant_id, row["id"], ItemPatch(version=row["version"], assignee=None), actor=actor)
             n += 1
@@ -247,9 +252,15 @@ def apply(tenant_id: str, payload: dict[str, Any], *, actor: str = service.KB_AC
     for ref, cur in have.items():
         if ref in live or cur["deleted_at"] or cur["status"] == "archived":
             continue
-        # removed from the KB: archived, never deleted — the history stays readable
+        # removed from the KB: archived, never deleted — the history stays readable. A KB-derived assignee (a login
+        # resolved from the register) leaves with it: no later erase could reach an archived card (ADR-2337, review R6)
+        drop = {}
+        if cur.get("assignee"):
+            with store.connect(tenant_id) as conn:
+                if service.kb_wrote_assignee(conn, tenant_id, cur["id"]):
+                    drop = {"assignee": None}
         service.update(tenant_id, cur["id"], ItemPatch(version=cur["version"], status="archived",
-                       status_reason=f"removed from the knowledge base @ {sha}"), actor=actor)
+                       status_reason=f"removed from the knowledge base @ {sha}", **drop), actor=actor)
         counts["archived"] += 1
     written = counts["created"] + counts["updated"] + counts["archived"] + counts["restored"]
     if written:

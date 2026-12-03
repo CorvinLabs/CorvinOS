@@ -426,6 +426,17 @@ def _sanitize(tenant_id: str, scope: Optional[str], payload: Any) -> None:
             it.pop("collaborators", None)
 
 
+def _reconcile(tenant_id: str, scope: Optional[str], payload: Any) -> None:
+    """A green export is authoritative: an id it shows as a live member (not "former member") is not erased on this
+    board - e.g. a project id re-used by a new project whose M-0001 is someone else (review R5)."""
+    gone = _erased.get((tenant_id, scope or ""))
+    if not gone or not isinstance(payload, dict) or not payload.get("ok"):
+        return
+    for it in payload.get("items") or []:
+        if isinstance(it, dict) and it.get("assignee_id") in gone and it.get("assignee") not in (None, "former member"):
+            gone.discard(it["assignee_id"])
+
+
 def _kept(tenant_id: str, scope: Optional[str], repo: Path, engine: Optional[Path], payload: Any) -> Any:
     """A board that keeps its last-good export (red, held, export error) still learns erasures from the register -
     also one made by the CLI or another install, which never passes through this console's erase route."""
@@ -517,8 +528,11 @@ def _sync(tenant_id: str, *, force: bool = False) -> dict[str, Any]:
             _save(tenant_id, st)
             return st
     if repo is None:
-        with __import__("contextlib").suppress(Exception):       # ADR-2337: no stale logins on an unprojected board
-            projection.clear_unprojected_assignees(tenant_id, bound_projected=False)
+        # ADR-2337: no stale logins on an unprojected board - but only once "off" held for two passes in a row, so a
+        # moment of a missing kb.py (a pull rewriting it) or a registry read error never clears and re-sets cards
+        if (_state.get(tenant_id) or {}).get("state") == "off":
+            with __import__("contextlib").suppress(Exception):
+                projection.clear_unprojected_assignees(tenant_id, bound_projected=False)
         st = {"state": "off", "reason": "no Corvin-Knowledge checkout, or a sandboxed CORVIN_HOME (set CORVIN_KB_REPO)"}
         if kg_plugin_state(tenant_id) == "installed":
             st = {"state": "off", "hint": "enable_plugin",
@@ -590,6 +604,7 @@ def _sync(tenant_id: str, *, force: bool = False) -> dict[str, Any]:
                   "pending_uncommitted": pending[:20], "payload": _kept(tenant_id, None, repo, None, prev.get("payload"))}
             _save(tenant_id, st)
             return st
+        _reconcile(tenant_id, None, payload)
         res = projection.apply(tenant_id, payload)
         _run(repo, "index")   # kb/graph (Knowledge Graph panel) follows every KB change
         st = {**res, **base, "payload": payload, "items": len(payload["items"])}
@@ -748,6 +763,32 @@ def _tenant_roots(tenant_id: str) -> tuple[Path, Path] | None:
     return own, own.parent
 
 
+_DELIBERATE = ("an import that is not applied yet, or in the Trash", "the knowledge base is switched off")
+
+
+def _deliberately_unprojected(tenant_id: str) -> tuple[set[str], set[str]] | None:
+    """``(registered ids, ids deliberately not projected)`` - or None when the registry or the tenant home cannot be read
+    (a transient failure must never count as "taken off the board"). Deliberate: in the Trash / not applied yet, or the
+    project's knowledge base switched off; an id absent from a READABLE registry was unregistered."""
+    roots = _tenant_roots(tenant_id)
+    if roots is None:
+        return None
+    p = project_registry_path(tenant_id)
+    if p.exists():
+        try:
+            json.loads(p.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError):
+            return None
+    entries = _registry_entries(tenant_id)
+    registered = {str(e.get("id")) for e in entries if e.get("id")}
+    dropped: set[str] = set()
+    for e in entries:
+        docs, why = _project_kb_verdict(tenant_id, e, *roots)
+        if docs is None and why in _DELIBERATE:
+            dropped.add(str(e.get("id")))
+    return registered, dropped
+
+
 def project_kbs(tenant_id: str, *, only: str | None = None) -> list[tuple[str, Path]]:
     """``[(project_id, docs_path)]`` of this tenant's registered projects whose knowledge base is projected - the rule is
     :func:`_project_kb_verdict`. Anything else is skipped (logged at debug), never guessed. ``only``: check just that registry
@@ -885,6 +926,7 @@ def _sync_one_project(tenant_id: str, scope: str, repo: Path, engine: Path,
         return {**{k: v for k, v in prev.items() if k != "error"}, "state": "held", "fingerprint": fp,
                 "pending_uncommitted": pending[:20], "checked_at": now,
                 "payload": _kept(tenant_id, scope, repo, engine, prev.get("payload"))}
+    _reconcile(tenant_id, scope, payload)
     res = projection.apply(tenant_id, payload)
     out = {**res, "fingerprint": fp, "checked_at": now, "payload": payload, "items": len(payload["items"]),
            "drift_total": prev.get("drift_total", 0)}
@@ -904,8 +946,18 @@ def sync_projects(tenant_id: str, *, busy: bool = False) -> dict[str, Any]:
     if busy:
         return {"skipped": "host saturated"}
     kbs = project_kbs(tenant_id)
-    with __import__("contextlib").suppress(Exception):           # ADR-2337: cards of projects no longer carried
-        projection.clear_unprojected_assignees(tenant_id, bound_projected=True, carried={pid for pid, _ in kbs})
+    with __import__("contextlib").suppress(Exception):           # ADR-2337: cards of projects deliberately taken off
+        carried = {pid for pid, _ in kbs}
+        _info: dict[str, Any] = {}
+
+        def dropped(scope: str) -> bool:
+            if scope in carried:
+                return False
+            if "v" not in _info:
+                _info["v"] = _deliberately_unprojected(tenant_id)
+            v = _info["v"]
+            return v is not None and (scope not in v[0] or scope in v[1])
+        projection.clear_unprojected_assignees(tenant_id, bound_projected=True, project_dropped=dropped)
     prev_all = _load_project_state(tenant_id)
     if not kbs:
         if prev_all:

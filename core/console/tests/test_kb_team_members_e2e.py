@@ -91,6 +91,9 @@ class KbTeamMembersE2E(unittest.TestCase):
         os.environ.pop("CORVIN_GITHUB_API_BASE", None)
         shutil.rmtree(self.tmp, ignore_errors=True)
 
+    def _card_by_id(self, client, item_id):
+        return client.get(f"{_URL}/items/{item_id}").json()["item"]
+
     def _card(self, client, uid):
         r = client.get(f"{_URL}/items")
         self.assertEqual(r.status_code, 200, r.text)
@@ -366,12 +369,44 @@ class KbTeamMembersE2E(unittest.TestCase):
                                          headers=h).status_code, 200)
             os.environ["CORVIN_KB_REPO"] = str(self.tmp / "not-a-kb")
             self.assertEqual(client.post(f"{_URL}/kb/sync", headers=h).json()["state"], "off")
+            # one "off" pass is not enough (a moment of a missing kb.py must not churn the cards)...
+            self.assertEqual(self._card_by_id(client, card["id"])["assignee"], "octocat")
+            # ...the second one in a row clears the KB-derived value
+            self.assertEqual(client.post(f"{_URL}/kb/sync", headers=h).json()["state"], "off")
             detail = client.get(f"{_URL}/items/{card['id']}").json()
             self.assertIsNone(detail["item"]["assignee"])
             self.assertNotIn("octocat", json.dumps(detail).lower())
             os.environ["CORVIN_KB_REPO"] = str(self.kb)
             self.assertEqual(client.post(f"{_URL}/kb/sync", headers=h).json()["state"], "ok")
             self.assertEqual(self._card(client, self.task["uid"])["assignee"], "octocat")
+
+    def test_an_archived_card_and_a_board_value_from_before(self):
+        """A card removed from the KB is archived WITHOUT its KB-derived login (no later erase could reach it); a value
+        the board set before the KB owned the field is never cleared by the unprojected-board rule (review R6)."""
+        from test_kb_projection_e2e import _quiesce_projector
+        from core.task_tracking import store as _store
+        with _sandbox(self.tmp) as (client, csrf, _home, _):
+            h = {"X-CSRF-Token": csrf}
+            client.post(f"{_URL}/kb/sync", headers=h)
+            client.post(f"{_URL}/team/members", json={"login": "octocat"}, headers=h)
+            card = self._card(client, self.task["uid"])
+            client.post(f"{_URL}/items/{card['id']}/kb-assign", json={"assignee": "octocat"}, headers=h)
+            _quiesce_projector()
+            f = next((self.kb / "kb" / "tasks").glob(f"{self.task['id']}-*.md"))
+            _sh("git", "-c", "user.name=t", "-c", "user.email=t@t", "rm", "-q", str(f), cwd=self.kb)
+            _sh("git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "removed", cwd=self.kb)
+            client.post(f"{_URL}/kb/sync", headers=h)
+            gone = self._card_by_id(client, card["id"])
+            self.assertEqual((gone["status"], gone["assignee"]), ("archived", None))
+            # a board value from before ADR-2337 on another KB card survives two "off" passes
+            epic = self._card(client, self.epic["uid"])
+            with _store.connect("_default") as conn:
+                conn.execute("UPDATE items SET assignee='alice' WHERE id=?", (epic["id"],))
+            os.environ["CORVIN_KB_REPO"] = str(self.tmp / "not-a-kb")
+            client.post(f"{_URL}/kb/sync", headers=h)
+            client.post(f"{_URL}/kb/sync", headers=h)
+            self.assertEqual(self._card_by_id(client, epic["id"])["assignee"], "alice")
+            os.environ["CORVIN_KB_REPO"] = str(self.kb)
 
 if __name__ == "__main__":
     unittest.main()
