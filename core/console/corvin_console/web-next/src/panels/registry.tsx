@@ -31,6 +31,7 @@ import {
 import type { ComponentType } from "react";
 import type { PanelDescriptor } from "@/adapters/capabilities";
 import { GenericPluginInspector } from "@/components/GenericPluginInspector";
+import { ManifestPluginPanel } from "@/components/ManifestPluginPanel";
 import { SkillInspector } from "@/components/SkillInspector";
 
 // ─ Manifest rendering support (ADR-0561) ────────────────────────────────────
@@ -345,6 +346,12 @@ export function manifestPanelRoutes(panels: readonly PanelDescriptor[]) {
       // Resolve component name from manifest to actual React component
       const componentName = p.element.component;
       const C = COMPONENTS_BY_NAME[componentName];
+      if (!C && p.kind === "plugin") {
+        // An installed plugin whose page this bundle does not ship (the backend names `<Id>Page` for every plugin that
+        // declares a console_panel): the sidebar shows its entry, so the route must lead somewhere usable - the plugin's
+        // real state and its Enable/Disable - instead of "Page not found".
+        return <Route key={p.id} path={p.route} element={<ManifestPluginPanel panelId={p.id} title={p.title} version={p.version} />} />;
+      }
       if (!C) {
         if (!MOUNTED_IN_APP.has(componentName) && !warnedUnknown.has(componentName)) {
           warnedUnknown.add(componentName);

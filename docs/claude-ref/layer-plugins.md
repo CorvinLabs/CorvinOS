@@ -1140,6 +1140,16 @@ exists, so a clone next to CorvinOS makes the plugins available on that machine 
   claims - enabling needs the operator's explicit consent;
 - the marketplace index stays the install allowlist for marketplace plugins; a plugin that resolves under a private
   root needs no index entry (`marketplace_resolve.is_private_source`), any other id still does;
+- **Sidebar panels of installed plugins (2026-12-03).** The console asks `GET /v1/console/capabilities/manifest` every
+  15 s while a tab is visible (`MANIFEST_POLL_MS`) and on focus, so a plugin enabled by the boot provisioner of a fresh
+  install, or from another tab, appears without a reload (it used to take a reload or five minutes). The backend names
+  an element `react-component` / `<Id>Page` for EVERY plugin with a `console_panel`; a bundle that has no such page (only
+  CorvinTV and the Knowledge Graph have one) used to answer the sidebar link with "Page not found". `manifestPanelRoutes`
+  now mounts `ManifestPluginPanel` for a `kind: plugin` panel whose component is unknown: the registry's real facts (state,
+  version, origin, where it runs, network, personal data), its settings (read-only), and Enable/Disable only while
+  `plugin_runtime_lifecycle` allows it and no consent is needed - otherwise the sentence says why and the Marketplace link
+  stays. Proof: `tests/unit/manifest-plugin-panel.test.tsx`, `console-manifest-refresh.test.tsx`,
+  `web-next/tests/e2e/plugin-panel-sidebar.spec.ts`.
 - a private plugin's `console_panel` reaches the sidebar exactly like a marketplace plugin's: on enable, in its
   `group`, as the generic plugin inspector unless it declares another element kind. A custom panel UI waits for
   the sandboxed mount of ADR-2189; do not declare `element_kind: iframe` before that.

@@ -157,6 +157,11 @@ async function fetchConsoleManifest(signal?: AbortSignal): Promise<ConsoleManife
   }
 }
 
+/** How often an open console asks the backend which panels exist. A plugin installed and enabled by the BOOT provisioner
+ *  (the standard plugins of a fresh install) or from another tab is not announced to this one, so without a poll its
+ *  sidebar entry only appeared after a reload or five minutes. Visible tabs only (react-query pauses a background tab). */
+export const MANIFEST_POLL_MS = 15_000;
+
 export function useConsoleManifest() {
   return useQuery({
     queryKey: ["console-manifest"],
@@ -164,6 +169,8 @@ export function useConsoleManifest() {
     staleTime: 5 * 60_000, // Cache for 5 min (ADR-0561 Synthesis)
     gcTime: 10 * 60_000,
     retry: false, // Don't retry; let fallback handle it
+    refetchInterval: MANIFEST_POLL_MS,
+    refetchOnWindowFocus: "always",
   });
 }
 

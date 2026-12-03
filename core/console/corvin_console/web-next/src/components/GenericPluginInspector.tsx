@@ -28,6 +28,10 @@ interface GenericPluginInspectorProps {
   onConfigChange?: (delta: Record<string, unknown>) => void
   /** Real audit events. Omit when they were not loaded. */
   auditEvents?: Record<string, unknown>[]
+  /** Real facts about the plugin (origin, where it runs, what it talks to ...). Omit when they were not loaded. */
+  details?: { label: string; value: string }[]
+  /** A sentence under the header, e.g. why the toggle is not offered. */
+  note?: string
 }
 
 const NOT_AVAILABLE = "Not available on this build."
@@ -41,6 +45,8 @@ export function GenericPluginInspector({
   config,
   onConfigChange,
   auditEvents,
+  details,
+  note,
 }: GenericPluginInspectorProps) {
   const [activeTab, setActiveTab] = React.useState<"config" | "audit">("config")
   const canToggle = typeof enabled === "boolean" && typeof onToggleEnabled === "function"
@@ -71,9 +77,26 @@ export function GenericPluginInspector({
 
       {!canToggle && (
         <p className="text-sm text-muted-foreground" role="status">
-          Enabling or disabling this plugin from here is not available on this build.
-          The Marketplace shows its real state.
+          {note ?? "Enabling or disabling this plugin from here is not available on this build. The Marketplace shows its real state."}
         </p>
+      )}
+
+      {details && details.length > 0 && (
+        <Card data-testid="plugin-details">
+          <CardHeader>
+            <CardTitle>About this plugin</CardTitle>
+          </CardHeader>
+          <CardContent>
+            <dl className="grid grid-cols-[10rem_1fr] gap-x-4 gap-y-1 text-sm">
+              {details.map((d) => (
+                <React.Fragment key={d.label}>
+                  <dt className="text-muted-foreground">{d.label}</dt>
+                  <dd>{d.value}</dd>
+                </React.Fragment>
+              ))}
+            </dl>
+          </CardContent>
+        </Card>
       )}
 
       {/* Tabs */}
@@ -124,7 +147,7 @@ export function GenericPluginInspector({
                       value={String(value)}
                       readOnly={!onConfigChange}
                       onChange={(e) => onConfigChange?.({ [key]: e.target.value })}
-                      className="rounded-md border border-border px-2 py-1 text-sm"
+                      className="rounded-md border border-border bg-background px-2 py-1 text-sm text-foreground"
                     />
                   </div>
                 ))}
