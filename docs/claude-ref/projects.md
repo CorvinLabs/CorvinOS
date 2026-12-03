@@ -1351,9 +1351,13 @@ fixed full-width sheet. See "UI" below.
 
 ## Roles, classification and assistant access (T-0368..T-0370, ADR-2319, CONCEPT-0127)
 
-- **Role templates** (plugin `project_templates` 1.1.0): software, data science, marketing, product, sales, legal and compliance, plus video,
-  research and knowledge-only. A template names a closed-list `role`, a default `classification` (L34 vocabulary) and `assistant_access`, and an
-  `outcome` in plain words; the host refuses a value outside the lists. `GET /projects/templates` returns them; `POST /projects/plan` accepts
+- **Role templates** (plugin `project_templates` 1.1.0, plus `plugin-and-panel` in 1.2.0): software, data science, marketing, product, sales, legal
+  and compliance, video, research, knowledge-only, and **Plugins and panels** (role `extension`: a `plugin/` scaffold with manifest, provider, a
+  sandbox-safe panel page and a lifecycle test, from the `plugdev` fragment). A template names a closed-list `role`, a default `classification`
+  (L34 vocabulary) and `assistant_access`, and an `outcome` in plain words; the host refuses a value outside the lists - **per template**: a
+  template whose role, class or access this host does not know (a template plugin newer than the host) is left out of the catalogue and named in
+  `GET /projects/templates` -> `skipped` (the wizard says "needs a newer CorvinOS"), every other template stays usable. Until 2026-12-03 one such
+  template refused the WHOLE catalogue, which emptied the New project wizard on a host older than its plugin. Update CorvinOS before or with the plugin. `GET /projects/templates` returns them; `POST /projects/plan` accepts
   `classification` and `assistant_access` overrides and returns the resolved values.
 - **`project.yaml`** carries optional `role`, `classification` (default `internal`), `assistant_access` (default `read`).
 - **Settings** `PUT /projects/{id}/settings` `{classification?, assistant_access?, confirm?}`: raising the class applies at once; LOWERING it or raising
@@ -1367,13 +1371,13 @@ fixed full-width sheet. See "UI" below.
   the nested `docs/` repository (status, +/- lines, area code/docs/knowledge, ids found in the file name as links) plus recent commits;
   `GET /projects/{id}/changes/file?path=[&commit=]` returns the unified diff, or the text of a new file. Read-only git with
   `GIT_OPTIONAL_LOCKS=0`; a path outside the repository, through a symlink, `.git`, or not in the listing is refused (400); binaries and
-  files over 200 KB are listed, not rendered. Proof: `tests/e2e/test_projects_roles_e2e.py`, `tests/e2e/test_project_templates_catalogue_e2e.py`.
+  files over 200 KB are listed, not rendered. Proof: `tests/e2e/test_projects_roles_e2e.py`, `tests/e2e/test_project_templates_catalogue_e2e.py`, `tests/e2e/test_projects_create_race_e2e.py` (a project made while the projector runs, a green health for every template, every title a person types).
 
 
 ## UI of roles, protection and changes (T-0371..T-0373, CONCEPT-0127)
 
 - **Wizard** (`wizard-dialog.tsx`, words and grouping in `roles.ts`): step 1 shows the templates as role cards in three families - Build
-  (software, data science, video), Grow (marketing, product, sales), Govern and learn (legal, research, knowledge) - each with its outcome in plain
+  (software, plugins and panels, data science, video), Grow (marketing, product, sales), Govern and learn (legal, research, knowledge) - each with its outcome in plain
   words, its class badge and its access badge. Step 3 starts with "Protection" (class and access), pre-filled from the role; the review shows it.
 - **List** (`index.tsx`): every card shows role, class and access (`badges.tsx`: label + icon shape + tone, never colour alone); a Role and a Data
   class filter appear when there is something to filter, offer only values that exist, and an empty result says so with "Show all".
@@ -1385,7 +1389,7 @@ fixed full-width sheet. See "UI" below.
   link to the project's Tasks board filtered to that id (`/app/initiatives?scope=project:<id>&q=T-0001`; the board keeps an archived card the query names exactly, so a cancelled task is found, REVIEW-0076 N18) and to that node of its Knowledge Graph
   (`/app/corvin-knowledge?scope=project:<id>&node=ADR-0001`) - until REVIEW-0073 N11 they opened the board unfiltered and the newest decision; a change
   with no id has no link. The list is read again every time the panel opens and every 10 s, and the menu button reloads the count when an answer finishes.
-- **Perception choices, checked on screenshots** (both themes, 1280 and 375 px): nine roles in three rows (chunking, Hick's law), outcomes before feature
+- **Perception choices, checked on screenshots** (both themes, 1280 and 375 px): ten roles in three rows (chunking, Hick's law), outcomes before feature
   jargon (recognition over recall), badges always in the same shape and place (similarity), safe default (read only) and a second look only in the
   direction of less protection (forgiveness), no animation beyond the dialog's fade. Two defects were found only by looking: access badges that wrapped
   in the wizard, and a menu that left the screen on a phone.

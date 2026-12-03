@@ -9,12 +9,14 @@ const t = (id: string, role: TemplateInfo["role"]): TemplateInfo => ({ id, versi
 const p = (id: string, role: ProjectSummary["role"], cls?: ProjectSummary["classification"]): ProjectSummary => ({ id, path: "/p/" + id, template: "", state: "ok", role, classification: cls });
 
 describe("role catalogue", () => {
-  it("every role is in exactly one family and has a label (nine roles, three families of three)", () => {
+  it("every role is in exactly one family and has a label (ten roles, three families)", () => {
     const all = FAMILIES.flatMap((f) => f.roles);
-    expect(all.length).toBe(9);
-    expect(new Set(all).size).toBe(9);
+    expect(all.length).toBe(10);
+    expect(new Set(all).size).toBe(10);
     for (const r of all) expect(ROLE_LABEL[r]).toBeTruthy();
-    expect(FAMILIES.map((f) => f.roles.length)).toEqual([3, 3, 3]);
+    expect(FAMILIES.map((f) => f.roles.length)).toEqual([4, 3, 3]);
+    expect(FAMILIES[0].roles).toContain("extension");                 // Plugins and panels sit with the things you build
+    expect(ROLE_LABEL.extension).toBe("Plugins and panels");
   });
   it("every class has a label AND a distinct shape, so colour is never the only signal", () => {
     const shapes = CLASS_ORDER.map((c) => CLASS_META[c].shape);
@@ -31,9 +33,9 @@ describe("role catalogue", () => {
 
 describe("grouping templates", () => {
   it("groups by family in the family order, drops empty families and puts unknown roles last", () => {
-    const g = groupTemplates([t("a", "legal"), t("b", "software"), t("c", "marketing"), t("d", ""), t("e", "video")]);
+    const g = groupTemplates([t("a", "legal"), t("b", "software"), t("c", "marketing"), t("d", ""), t("e", "video"), t("f", "extension")]);
     expect(g.map((x) => x.id)).toEqual(["build", "grow", "govern", "other"]);
-    expect(g[0].items.map((i) => i.id)).toEqual(["b", "e"]);       // software before video, the family's order
+    expect(g[0].items.map((i) => i.id)).toEqual(["b", "f", "e"]);   // software, plugins and panels, then video: the family's order
     expect(g[3].items.map((i) => i.id)).toEqual(["d"]);
     expect(groupTemplates([t("x", "sales")]).map((x) => x.id)).toEqual(["grow"]);
   });

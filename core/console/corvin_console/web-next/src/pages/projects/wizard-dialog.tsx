@@ -94,6 +94,12 @@ export function NewProjectDialog({ open, onOpenChange }: { open: boolean; onOpen
             {cat.data && !cat.data.available && (
               <p className="text-sm text-red-700 dark:text-red-300" data-testid="wizard-unavailable">{cat.data.reason}</p>
             )}
+            {(cat.data?.skipped?.length ?? 0) > 0 && (
+              <p className="text-xs text-muted-foreground" data-testid="wizard-skipped">
+                {cat.data!.skipped!.length === 1 ? "One template needs" : `${cat.data!.skipped!.length} templates need`} a newer CorvinOS and
+                {cat.data!.skipped!.length === 1 ? " is" : " are"} not shown: {cat.data!.skipped!.map((x) => x.id).join(", ")}.
+              </p>
+            )}
             {groupTemplates(cat.data?.templates ?? []).map((g) => (
               <div key={g.id} className="space-y-2" data-testid="template-group" data-family={g.id}>
                 <h3 className="text-xs font-medium uppercase tracking-wide text-muted-foreground">{g.label}</h3>

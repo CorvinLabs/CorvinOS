@@ -7,7 +7,7 @@
 import { ApiError, BASE, api, isCsrfError, notifyCsrfError } from "./client";
 
 export type ProjectState = "ok" | "missing" | "invalid" | "pending" | "trashed";
-export type Role = "software" | "data_science" | "marketing" | "product" | "sales" | "legal" | "video" | "research" | "knowledge";
+export type Role = "software" | "data_science" | "marketing" | "product" | "sales" | "legal" | "video" | "research" | "knowledge" | "extension";
 export type DataClass = "public" | "internal" | "confidential" | "secret";
 export type Access = "read" | "write";
 
@@ -101,6 +101,8 @@ export interface TemplateCatalogue {
   reason?: string;
   projects_root?: string;
   templates: TemplateInfo[];
+  /** Templates this CorvinOS cannot use (a template plugin newer than the host); left out of `templates`. */
+  skipped?: { id: string; reason: string }[];
   features: TemplateFeature[];
 }
 

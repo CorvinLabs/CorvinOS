@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import difflib
 import json
+import logging
 import os
 import re
 from dataclasses import dataclass, field
@@ -40,6 +41,8 @@ from typing import Any, Callable, Optional
 import yaml
 
 from .fsutil import atomic_write, ensure_inside, is_link, passes_link, read_bytes_limited, MAX_READ_BYTES
+
+log = logging.getLogger(__name__)
 
 ID_RE = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
 FILE_KINDS = ("seed", "generated", "local")
@@ -104,6 +107,9 @@ class Catalogue:
     templates: dict[str, Template]
     order: tuple[str, ...]             # catalogue (file-name) order: the tie-break of the topological sort
     source: Path = Path(".")
+    #: templates this host does not understand (a role, data class or access level outside its closed lists - a plugin newer
+    #: than the host): id -> why. They are left out; one such template must never take the whole catalogue down.
+    skipped: dict[str, str] = field(default_factory=dict)
 
 
 def _tup(v: Any, what: str) -> tuple:
@@ -216,6 +222,7 @@ def load_catalogue(src: Path) -> Catalogue:
             mcp=mcp, kb=raw.get("kb") or {}, seed_tasks=tuple(tasks), actions=tuple(actions), root=d)
         frags[fid] = frag
     templates: dict[str, Template] = {}
+    skipped: dict[str, str] = {}
     if tdir.is_dir():
         for p in sorted(tdir.glob("*.yaml")):
             raw = _load_yaml(p)
@@ -229,14 +236,18 @@ def load_catalogue(src: Path) -> Catalogue:
             cls = raw.get("classification") or _m.DEFAULT_CLASS
             acc = raw.get("assistant_access") or _m.DEFAULT_ACCESS
             if (role and role not in _m.ROLES) or cls not in _m.CLASSES or acc not in _m.ACCESS:
-                raise FragmentError(f"{tid}: role, classification or assistant_access is not in the closed lists")
+                # Fail closed PER TEMPLATE: the lists are closed on purpose, but a template from a newer plugin must not make
+                # every other template unavailable (the project wizard went empty on a host older than its plugin).
+                skipped[tid] = "needs a newer CorvinOS (its role, data class or assistant access is not known to this version)"
+                log.warning("project template %s skipped: %s", tid, skipped[tid])
+                continue
             templates[tid] = Template(id=tid, version=int(raw.get("version", 1)), title=str(raw.get("title", tid)),
                                       role=str(role), classification=str(cls), assistant_access=str(acc),
                                       outcome=str(raw.get("outcome", ""))[:160],
                                       description=str(raw.get("description", "")), features=feats, offered=offered,
                                       docs_mode=str(raw.get("docs_mode", "nested")),
                                       videos=raw.get("videos") if isinstance(raw.get("videos"), dict) else {})
-    return Catalogue(fragments=frags, templates=templates, order=tuple(frags), source=src)
+    return Catalogue(fragments=frags, templates=templates, order=tuple(frags), source=src, skipped=skipped)
 
 
 # ---------------------------------------------------------------------------------------------

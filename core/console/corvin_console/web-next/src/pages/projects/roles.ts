@@ -2,7 +2,7 @@
  * Roles, data classes and assistant access - the words, the grouping and the small decisions the Projects
  * UI makes about them (CONCEPT-0127). Pure, so a wrong mapping is caught by a unit test and not by a user.
  *
- * Perception choices encoded here: nine roles in three families (chunking, Hick's law), plain-words
+ * Perception choices encoded here: ten roles in three families (chunking, Hick's law), plain-words
  * outcomes instead of feature jargon (recognition over recall), and every class carries a LABEL and a SHAPE
  * (icon id) besides its tone, so colour is never the only signal.
  */
@@ -20,13 +20,14 @@ export const ROLE_LABEL: Record<Role, string> = {
   video: "Video engineering",
   research: "Research",
   knowledge: "Knowledge",
+  extension: "Plugins and panels",
 };
 
 export interface Family { id: string; label: string; roles: Role[] }
 
 /** Three rows by job family; the order inside a row is the order users reach for them. */
 export const FAMILIES: Family[] = [
-  { id: "build", label: "Build", roles: ["software", "data_science", "video"] },
+  { id: "build", label: "Build", roles: ["software", "extension", "data_science", "video"] },
   { id: "grow", label: "Grow", roles: ["marketing", "product", "sales"] },
   { id: "govern", label: "Govern and learn", roles: ["legal", "research", "knowledge"] },
 ];

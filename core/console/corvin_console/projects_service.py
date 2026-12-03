@@ -525,6 +525,7 @@ def list_templates(tenant_id: str) -> dict[str, Any]:
                            "role": t.role, "classification": t.classification,
                            "assistant_access": t.assistant_access, "outcome": t.outcome}
                           for t in cat.templates.values()],
+            "skipped": [{"id": k, "reason": v} for k, v in sorted(cat.skipped.items())],
             "features": feats}
 
 

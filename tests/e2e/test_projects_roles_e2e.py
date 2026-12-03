@@ -49,11 +49,25 @@ class RolesAndSettings(_Base):
             bad = c.own.post(f"{_URL}/plan", json={"template": "ds", "title": "Bad", "classification": "top-secret"}, headers=self._h(c))
             self.assertEqual(bad.status_code, 400, bad.text)
 
-    def test_a_template_with_a_value_outside_the_closed_lists_is_refused(self):
+    def test_a_template_with_a_value_outside_the_closed_lists_is_refused_and_only_that_one(self):
+        """The lists stay closed: such a template is never offered, planned or applied. But it is refused PER TEMPLATE - a
+        template plugin newer than the host (a role this version does not know) must not take every other template down,
+        which left the New project wizard empty."""
         write_template(self.src, "weird", ["core"], role="astronaut")
+        write_template(self.src, "odd-class", ["core"], classification="top-secret")
         with self._ctx() as c:
-            r = c.own.get(f"{_URL}/templates")
-            self.assertEqual(r.json()["available"], False)
+            r = c.own.get(f"{_URL}/templates").json()
+            self.assertEqual(r["available"], True)
+            ids = {t["id"] for t in r["templates"]}
+            self.assertNotIn("weird", ids)
+            self.assertNotIn("odd-class", ids)
+            self.assertIn("demo", ids)                                   # the rest of the catalogue is still usable
+            self.assertEqual([x["id"] for x in r["skipped"]], ["odd-class", "weird"])
+            self.assertIn("newer CorvinOS", r["skipped"][0]["reason"])
+            gone = c.own.post(f"{_URL}/plan", json={"template": "weird", "title": "Nope"}, headers=self._h(c))
+            self.assertEqual(gone.status_code, 404, gone.text)           # refused, never planned
+            ok = c.own.post(f"{_URL}/plan", json={"template": "demo", "title": "Fine"}, headers=self._h(c))
+            self.assertEqual(ok.status_code, 200, ok.text)
 
     def test_settings_apply_at_once_unless_they_lower_protection(self):
         with self._ctx() as c:

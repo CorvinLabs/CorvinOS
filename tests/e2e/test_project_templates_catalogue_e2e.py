@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -86,11 +87,12 @@ class TemplateCatalogueE2E(unittest.TestCase):
         cat = F.load_catalogue(_SRC)
         self.assertEqual(F.validate_catalogue(cat), [])
         self.assertEqual(sorted(cat.templates), ["data-science", "knowledge-only", "legal-compliance", "marketing-campaign",
-                                                 "product-management", "research-compute", "sales-account",
+                                                 "plugin-and-panel", "product-management", "research-compute", "sales-account",
                                                  "software-development", "video-engineering"])
+        self.assertEqual(cat.skipped, {})                       # this host understands every template of its own catalogue
         self.assertEqual(set(cat.fragments), {"core", "kb", "tasks", "graph", "gates", "claude", "ldd", "experiments",
                                               "acs", "videos", "video_producer", "directory", "dashboard",
-                                              "software", "datasci", "marketing", "product", "sales", "legal"})
+                                              "software", "datasci", "marketing", "product", "sales", "legal", "plugdev"})
         for t in cat.templates.values():                       # every default AND offered set is requires-closed
             self.assertEqual(set(F.closure(cat, t.features)), set(t.features), t.id)
             self.assertEqual(set(F.closure(cat, t.offered)), set(t.offered), t.id)
@@ -175,6 +177,7 @@ class TemplateCatalogueE2E(unittest.TestCase):
             "product-management": ("Mobile app", "product", "internal", "write", "product/PRD-TEMPLATE.md"),
             "sales-account": ("Acme account", "sales", "confidential", "read", "accounts/ACCOUNT-PLAN-TEMPLATE.md"),
             "legal-compliance": ("Vendor contracts", "legal", "confidential", "read", "clauses/CLAUSE-LIBRARY.md"),
+            "plugin-and-panel": ("Weather panel", "extension", "internal", "write", "plugin/plugin.yaml"),
         }
         with self._sandboxed() as (c, hdr, root), mock.patch(
                 "corvin_console.projects_service.compute_worker_reachable", lambda tenant: True):
@@ -190,9 +193,53 @@ class TemplateCatalogueE2E(unittest.TestCase):
                 self.assertEqual(c.get(f"{_URL}/{pid}/health").json()["ok"], True, tpl)
                 claude = (proj / "CLAUDE.md").read_text(encoding="utf-8")
                 self.assertIn({"software": "## Software engineering", "data_science": "## Data science", "marketing": "## Marketing",
-                               "product": "## Product management", "sales": "## Sales", "legal": "## Legal and compliance"}[role], claude)
+                               "product": "## Product management", "sales": "## Sales", "legal": "## Legal and compliance",
+                               "extension": "## Plugin and panel"}[role], claude)
                 for bad in ("/home/", "shumway"):
                     self.assertNotIn(bad, claude)
+
+    def test_a_host_that_does_not_know_the_new_role_keeps_the_other_nine_templates(self):
+        """The skew that broke the wizard: the plugin is updated from the marketplace before the host is. A host whose closed role
+        list lacks 'extension' must leave out 'plugin-and-panel' only - the real catalogue, the real loader."""
+        from core.projects import manifest as _m
+        old_roles = tuple(r for r in _m.ROLES if r != "extension")
+        with mock.patch.object(_m, "ROLES", old_roles):
+            cat = F.load_catalogue(_SRC)
+        self.assertEqual(sorted(cat.skipped), ["plugin-and-panel"])
+        self.assertEqual(len(cat.templates), 9)
+        self.assertEqual(F.validate_catalogue(cat), [])
+
+    def test_the_plugin_and_panel_project_is_a_working_scaffold(self):
+        """The 'Plugin and panel' template: the scaffold's own files are consistent with each other (the manifest, the provider
+        and the panel name the same plugin), the panel can be shown in the sandbox the console uses, and the project's own test
+        passes when a CorvinOS environment is available."""
+        import yaml
+        with self._sandboxed() as (c, hdr, root):
+            p = self._create(c, hdr, "plugin-and-panel", "Weather panel")
+            proj = root / p["project_id"]
+            man = yaml.safe_load((proj / "plugin" / "plugin.yaml").read_text(encoding="utf-8"))
+            self.assertEqual(man["plugin_id"], p["project_id"])
+            self.assertEqual(man["console_panel"]["route"], p["project_id"])
+            self.assertEqual(man["network_egress"], "none")
+            self.assertNotIn("element_kind", man["console_panel"])             # no custom panel mount until the console has one
+            src = (proj / "plugin" / "provider.py").read_text(encoding="utf-8")
+            self.assertIn(f'plugin_id = "{p["project_id"]}"', src)
+            self.assertNotIn("{{", src)
+            surface = json.loads((proj / "plugin" / "panel" / "surface.yaml").read_text(encoding="utf-8"))
+            self.assertEqual(surface, {"kind": "web_surface", "id": p["project_id"], "title": "Weather panel", "entry": "index.html"})
+            html = (proj / "plugin" / "panel" / "index.html").read_text(encoding="utf-8")
+            self.assertNotIn("{{", html)
+            self.assertLessEqual(len(html.encode("utf-8")), 256 * 1024)
+            # the very lint the Plugin Forge applies to a generated panel: no external script, no <base>
+            from corvin_operator.skill_creator import plugin_creator as pc
+            self.assertIsNone(pc._EXTERNAL_SCRIPT.search(html))
+            self.assertIsNone(pc._BASE_TAG.search(html))
+            claude = (proj / "CLAUDE.md").read_text(encoding="utf-8")
+            self.assertIn("corvin plugin types", claude)
+            # the scaffold's own test passes without CorvinOS installed (it skips the lifecycle test then) and with it
+            r = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", str(proj / "plugin" / "tests")],
+                               capture_output=True, text=True, cwd=str(proj))
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
     def test_every_template_title_plans_in_the_managed_workspace(self):
         """REVIEW-0068 #6: the shipped default storage is managed, where an id with a path-gate hint word is refused. A user who

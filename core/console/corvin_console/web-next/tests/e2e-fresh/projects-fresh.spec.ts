@@ -49,7 +49,7 @@ test.describe.serial("projects on a fresh install", () => {
     const t = await (await page.request.get(`${API}/projects/templates`)).json();
     expect(t.available, JSON.stringify(t).slice(0, 300)).toBe(true);
     expect((t.templates as { role: string }[]).map((x) => x.role).sort()).toEqual(
-      ["data_science", "knowledge", "legal", "marketing", "product", "research", "sales", "software", "video"]);
+      ["data_science", "extension", "knowledge", "legal", "marketing", "product", "research", "sales", "software", "video"]);
   });
 
   test("Corvin itself is the first, built-in tile and cannot be changed", async ({ page }) => {
@@ -108,6 +108,37 @@ test.describe.serial("projects on a fresh install", () => {
     await expect(page.getByTestId("structure-entry").filter({ hasText: "engineering/" }).first()).toBeVisible({ timeout: 30_000 });
     await page.goto("/console/app/projects/fresh-billing?tab=tasks");
     await expect(page.getByTestId("tasks-row").first()).toBeVisible({ timeout: 60_000 });          // the board projects the project's KB
+  });
+
+  test("the wizard offers Plugins and panels under Build, and what it creates is a working scaffold", async ({ page }) => {
+    test.setTimeout(180_000);
+    await login(page);
+    await page.goto("/console/app/projects", { waitUntil: "domcontentloaded" });
+    await page.getByTestId("new-project-button").click();
+    const tile = page.locator('[data-testid="template-option"][data-template="plugin-and-panel"]');
+    await expect(tile).toBeVisible({ timeout: 45_000 });
+    await expect(page.getByTestId("wizard-skipped")).toHaveCount(0);                // this host knows every template
+    await expect(tile.locator("xpath=ancestor::*[@data-testid='template-group']")).toHaveAttribute("data-family", "build");
+    await expect(tile.getByTestId("template-outcome")).toContainText("a plugin, its panel, tests, docs");
+    await tile.click();
+    await page.getByRole("button", { name: "Next" }).click();
+    await page.getByTestId("wizard-title").fill("Fresh panel");
+    await page.getByRole("button", { name: "Next" }).click();
+    await page.getByRole("button", { name: "Review" }).click();
+    await page.getByTestId("wizard-create").click();
+    const card = page.locator('[data-testid="project-card"][data-project-id="fresh-panel"]');
+    await expect(card).toBeVisible({ timeout: 90_000 });
+    await expect(card.getByTestId("project-state")).toHaveText("Ready");
+    await expect(card.getByTestId("project-role")).toHaveText("Plugins and panels");
+    const dir = path.join(PROJECTS, "fresh-panel");
+    for (const f of ["project.yaml", "plugin/plugin.yaml", "plugin/provider.py", "plugin/panel/index.html", "plugin/panel/surface.yaml",
+                     "plugin/tests/test_provider.py", "docs/kb/_meta", "CLAUDE.md"]) expect(fs.existsSync(path.join(dir, f)), f).toBe(true);
+    expect(fs.readFileSync(path.join(dir, "plugin", "plugin.yaml"), "utf8")).toContain("plugin_id: fresh-panel");
+    const h = await (await page.request.get(`${API}/projects/fresh-panel/health`)).json();
+    expect(h.ok, JSON.stringify(h.checks)).toBe(true);
+    // not part of the claim: the next steps count the projects on the list ("projects-empty" after removing fresh-billing)
+    const csrf = (await (await page.request.get(`${API}/auth/whoami`)).json()).csrf_token as string;
+    expect((await page.request.delete(`${API}/projects/fresh-panel`, { headers: { "X-CSRF-Token": csrf } })).ok()).toBe(true);
   });
 
   test("raising the protection saves at once and the list shows it", async ({ page }) => {
