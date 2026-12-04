@@ -441,8 +441,13 @@ def test_wfb_r1_21_resume_counts_toward_concurrency_limit(sandbox):
     src = inspect.getsource(wf.resume_run)
     # A console DAG resume writes its run meta as `running`; resume_run and _decide_approval gate on
     # _count_running_workflows() + 1 like start_run (d7f9cbb77 / bc9637a9d / review 2026-10-21).
-    assert "_count_running_workflows" in src and "workflows_concurrent" in src
-    assert "_count_running_workflows" in inspect.getsource(wf._decide_approval)
+    # Since 2026-12-04 the count and the `running` record are written under one lock in
+    # _claim_run_slot (concurrent starts overran the cap); every execution path goes through it.
+    claim = inspect.getsource(wf._claim_run_slot)
+    assert "_count_running_workflows" in claim and "workflows_concurrent" in claim
+    assert "_claim_run_slot" in src
+    assert "_claim_run_slot" in inspect.getsource(wf._decide_approval)
+    assert "_claim_run_slot" in inspect.getsource(wf.start_run)
 
 
 

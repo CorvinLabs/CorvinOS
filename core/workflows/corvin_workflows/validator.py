@@ -17,6 +17,8 @@ touching this module. Rules raise WorkflowInvalid with a stable error code.
 | R9    | the graph has no cycles                                             |
 | R10   | every node passes its own type's validator (delegation_loop needs   |
 |       | a manager + budget, fan_out needs an items_from, etc.)              |
+| R9    | (also) selectors read only ancestors; `branch:` names a case of    |
+|       | every direct route; no non-merge join of exclusive route branches   |
 | R11   | engine "chat" requires >= 1 answer/ask_human node (ADR-0188 M7) —   |
 |       | otherwise a chat-engine workflow could never actually turn-pause    |
 """
@@ -215,9 +217,19 @@ def _r9b_selectors_follow_dependencies(doc: "WorkflowDoc") -> None:
                 )
 
 
+def _route_labels(r: dict) -> set[str]:
+    if r.get("mode") == "classify":
+        return {c for c in (r.get("classes") or []) if isinstance(c, str)}
+    return {c.get("id") for c in (r.get("cases") or []) if isinstance(c, dict) and c.get("id")}
+
+
 def _r9c_branch_labels(doc: "WorkflowDoc") -> None:
     """A-02: `branch:` must name a case of a route the node DIRECTLY depends on; a typo or a
-    tag on a non-direct dependent otherwise skips (or runs) the wrong nodes without a word."""
+    tag on a non-direct dependent otherwise skips (or runs) the wrong nodes without a word.
+
+    With several direct route dependencies the label must be a case of EVERY one of them: the
+    runner skips a tagged node as soon as any of its routes picks another case, so a label one
+    route does not know skips the node on every run."""
     by_id = {n["id"]: n for n in doc.graph}
     for n in doc.graph:
         if "branch" not in n:
@@ -228,17 +240,57 @@ def _r9c_branch_labels(doc: "WorkflowDoc") -> None:
             raise WorkflowInvalid(
                 "R9", f"node {n['id']!r}: 'branch: {label}' needs a route node among its direct depends_on"
             )
-        labels: set[str] = set()
         for r in routes:
-            if r.get("mode") == "classify":
-                labels |= {c for c in (r.get("classes") or []) if isinstance(c, str)}
-            else:
-                labels |= {c.get("id") for c in (r.get("cases") or []) if isinstance(c, dict)}
-        if label not in labels:
-            raise WorkflowInvalid(
-                "R9", f"node {n['id']!r}: branch {label!r} is not a case of its route "
-                      f"(cases: {sorted(x for x in labels if x)})"
-            )
+            labels = _route_labels(r)
+            if label not in labels:
+                more = " (a node tagged with 'branch:' must match a case of every route it directly depends on)" \
+                    if len(routes) > 1 else ""
+                raise WorkflowInvalid(
+                    "R9", f"node {n['id']!r}: branch {label!r} is not a case of route {r['id']!r} "
+                          f"(cases: {sorted(labels)}){more}"
+                )
+
+
+def _r9d_no_join_of_exclusive_branches(doc: "WorkflowDoc") -> None:
+    """A node other than `merge` runs only when ALL its dependencies ran. When two of them lie on
+    different cases of the same route (directly or through their ancestors), at most one ever
+    runs, so the node is skipped on every run while the run still reports complete. Only a
+    `merge` node joins branches (it runs when ANY dependency ran)."""
+    from .runner import _topo_levels  # noqa: PLC0415 - R9 has ruled out cycles by now
+
+    by_id = {n["id"]: n for n in doc.graph}
+    # node -> {route id: the case it requires} - what must hold for the node to run at all.
+    needs: dict[str, dict[str, str]] = {}
+    for level in _topo_levels(doc.graph):
+        for nid in level:
+            n = by_id[nid]
+            deps = list(n.get("depends_on") or [])
+            if n.get("type") == "merge":
+                # A merge runs on any live input: it requires only what ALL its inputs require.
+                common: dict[str, str] | None = None
+                for d in deps:
+                    common = dict(needs[d]) if common is None else {
+                        r: c for r, c in common.items() if needs[d].get(r) == c}
+                needs[nid] = common or {}
+                continue
+            req: dict[str, str] = {}
+            origin: dict[str, str] = {}
+            own = []
+            if "branch" in n:
+                own = [(d, n["branch"]) for d in deps if by_id[d].get("type") == "route"]
+            sources = [(d, needs[d].items()) for d in deps] + [(nid, own)]
+            for src, items in sources:
+                for route, case in items:
+                    if route in req and req[route] != case:
+                        raise WorkflowInvalid(
+                            "R9", f"node {nid!r} can never run: it depends on case {req[route]!r} "
+                                  f"(via {origin[route]!r}) and case {case!r} (via {src!r}) of route "
+                                  f"{route!r}, which are mutually exclusive; use a merge node to join "
+                                  f"branches of route {route!r}",
+                        )
+                    req[route] = case
+                    origin.setdefault(route, src)
+            needs[nid] = req
 
 
 def _r10_per_type_validation(doc: "WorkflowDoc") -> None:
@@ -290,6 +342,7 @@ RULES = (
     _r10_per_type_validation,
     _r9b_selectors_follow_dependencies,
     _r9c_branch_labels,
+    _r9d_no_join_of_exclusive_branches,
     _r11_chat_engine_needs_turn_node,
 )
 

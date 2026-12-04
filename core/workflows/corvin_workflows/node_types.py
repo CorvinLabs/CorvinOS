@@ -50,6 +50,24 @@ _MAX_DELEGATION_WORKERS = 200
 # ---------------------------------------------------------------------------
 
 
+class WorkflowCancelled(Exception):
+    """Raised by an executor that spawns more than once (fan_out, delegation_loop) when the run's
+    cancel event is set between two spawns. The runner ends the run as ``cancelled`` - the same
+    terminal state as its own check before each node - and never retries it."""
+
+
+def _raise_if_cancelled(state: dict[str, Any], node_id: str) -> None:
+    ev = state.get("__cancel__")
+    if ev is not None and ev.is_set():
+        raise WorkflowCancelled(f"node {node_id!r}: run cancelled")
+
+
+def _call_state(state: dict[str, Any]) -> dict[str, Any]:
+    """The state handed to the engine: the runner's control object (the cancel event) is not
+    data, and an engine may serialise what it gets."""
+    return {k: v for k, v in state.items() if k != "__cancel__"}
+
+
 def _validate_node_model(node: dict[str, Any]) -> None:
     """ADR-2308: a ``model`` field is checked when the document is validated (``WorkflowInvalid``;
     the console answers HTTP 400 on save), not first when the node runs."""
@@ -85,7 +103,7 @@ def _execute_agent(*, node, engine, state, inputs, audit) -> dict[str, Any]:
         agent=node["agent"],
         instructions=node.get("instructions", ""),
         inputs=dict(inputs),
-        state=dict(state),
+        state=_call_state(state),
         iteration=0,
         metadata={"node_id": node["id"], "node_type": "agent"},
     )
@@ -143,12 +161,14 @@ def _execute_fan_out(*, node, engine, state, inputs, audit) -> dict[str, Any]:
         items = items[:_MAX_FAN_OUT_ITEMS]
 
     results = []
+    call_state = _call_state(state)
     for i, item in enumerate(items):
+        _raise_if_cancelled(state, node["id"])  # Stop is honoured per item, not after all 500
         call = EngineCall(
             agent=node["agent"],
             instructions=node.get("instructions", ""),
             inputs={**inputs, "item": item, "item_index": i},
-            state=dict(state),
+            state=dict(call_state),
             iteration=i,
             metadata={"node_id": node["id"], "node_type": "fan_out", "item_index": i},
         )
@@ -234,12 +254,14 @@ def _execute_delegation_loop(*, node, engine, state, inputs, audit) -> dict[str,
     workers_spawned = 0
     terminal = None  # set by COMPLETE / budget-hit; FAIL and an unknown decision raise
 
+    call_state = _call_state(state)
     for it in range(1, max_loops + 1):
+        _raise_if_cancelled(state, node["id"])  # Stop is honoured per iteration and per worker
         manager_call = EngineCall(
             agent=manager_name,
             instructions=node.get("instructions", ""),
             inputs=dict(inputs),
-            state={**state, "_iterations": iterations},
+            state={**call_state, "_iterations": iterations},
             iteration=it,
             metadata={
                 "node_id": node["id"],
@@ -309,11 +331,12 @@ def _execute_delegation_loop(*, node, engine, state, inputs, audit) -> dict[str,
             workers_spec = workers_spec[:remaining]
         worker_results: list[dict[str, Any]] = []
         for wi, w in enumerate(workers_spec):
+            _raise_if_cancelled(state, node["id"])
             wcall = EngineCall(
                 agent=w["agent"],
                 instructions=w.get("instructions", ""),
                 inputs={**inputs, **(w.get("inputs") or {})},
-                state={**state, "_iterations": iterations},
+                state={**call_state, "_iterations": iterations},
                 iteration=it,
                 metadata={
                     "node_id": node["id"],
@@ -969,7 +992,7 @@ def _execute_route_classify(*, node, engine, state, inputs, audit) -> dict[str, 
         agent=node["agent"],
         instructions=instructions,
         inputs=dict(inputs),
-        state=dict(state),
+        state=_call_state(state),
         iteration=0,
         metadata={"node_id": node["id"], "node_type": "route", "mode": "classify", "classes": classes},
     )

@@ -412,6 +412,12 @@ class _LazyClaudeEngine:
         return self._engine.take_node_usage(node_id) if self._engine is not None else {}
 
 
+#: mirrors corvin_console.routes.workflows._STALE_RUN_S (the console may not be importable here)
+_CONSOLE_STALE_RUN_S = 2 * 3600
+#: mirrors corvin_console.routes.workflows._RESERVATION_TTL_S
+_CONSOLE_RESERVATION_TTL_S = 120
+
+
 def _count_console_running(tenant_id: str) -> int:
     """Best-effort count of console-started runs currently 'running'
     (mirrors routes/workflows.py::_count_running_workflows). Fail-closed:
@@ -429,6 +435,16 @@ def _count_console_running(tenant_id: str) -> int:
             try:
                 meta = json.loads(meta_file.read_text(encoding="utf-8"))
                 if meta.get("status") == "running":
+                    # Same rule as the console's gate (B-07): a run with no sign of life for
+                    # _CONSOLE_STALE_RUN_S died with its process and holds no slot. Without it a
+                    # crashed console run blocked every chat-started run of a cap-1 tenant forever.
+                    last = max(float(meta.get("started_at") or 0), float(meta.get("heartbeat_at") or 0))
+                    if time.time() - last > _CONSOLE_STALE_RUN_S:
+                        continue
+                    # A start reservation whose stream never began (console restarted between the
+                    # two) stops counting after the console's own reservation TTL.
+                    if meta.get("reserved") and time.time() - last > _CONSOLE_RESERVATION_TTL_S:
+                        continue
                     count += 1
             except Exception:  # noqa: BLE001
                 pass
@@ -463,13 +479,6 @@ def _acquire_workflow_slot(tenant_id: str) -> "tuple[str | None, Path | None]":
     except Exception:  # noqa: BLE001
         return ("cannot determine current workflow concurrency — refusing "
                 "to start a new run (fail-closed)"), None
-
-
-def _workflow_concurrency_refusal(tenant_id: str) -> str | None:
-    """Check-only form (``workflow_resume``): None if a new run may start."""
-    refusal, slot = _acquire_workflow_slot(tenant_id)
-    _release_workflow_slot(slot)
-    return refusal
 
 
 def _run_with_budget(
@@ -1376,7 +1385,9 @@ class OrchestrationServer:
         # stamps it on every record (RD-8).
         run_id_hint = secrets.token_hex(8)
         sink = _audit_sink_for(tenant_id, "workflow", run_id=run_id_hint)
-        runner = _DAGRunner(doc, engine=engine, audit_sink=sink, tenant_id=tenant_id)
+        runner = _DAGRunner(doc, engine=engine, audit_sink=sink, tenant_id=tenant_id,
+                            workflow_id=workflow_id,
+                            trigger_chat_id=_replier_from_channel_id(self.caller_channel_id) or None)
         on_timeout, on_finish = _completion_notify_hooks(
             run_id_hint, tenant_id, f"workflow {workflow_id!r}",
         )
@@ -1419,6 +1430,29 @@ class OrchestrationServer:
             return
         tenant_id = _current_tenant(None)
         budget_s = _clamp(args.get("budget_s"), lo=10, hi=600, default=120)
+        # A run that is not paused costs nothing and takes no slot: look before charging.
+        try:
+            _paused = _awp_checkpoint.load(run_id, tenant_id=tenant_id)
+        except Exception:  # noqa: BLE001 - a malformed id reads as absent
+            _paused = None
+        if not _paused:
+            self._error(msgid, INVALID_PARAMS, f"no paused run found: {run_id!r}")
+            return
+        # A resumed run executes nodes like a new one: it counts against workflows_concurrent
+        # for as long as it runs (it bypassed the cap entirely before).
+        refusal, wf_slot = _acquire_workflow_slot(tenant_id)
+        if refusal:
+            self._respond(msgid, self._text_result({"status": "refused", "error": refusal}, is_error=True))
+            return
+        slot = {"handed": False, "started": False, "path": wf_slot}
+        try:
+            self._call_workflow_resume_holding(msgid, run_id, reply, tenant_id, budget_s, slot)
+        finally:
+            if not slot["handed"]:
+                _release_workflow_slot(wf_slot)
+
+    def _call_workflow_resume_holding(self, msgid: Any, run_id: str, reply: str, tenant_id: str,
+                                      budget_s: int, slot: dict) -> None:
         sink = _audit_sink_for(tenant_id, "workflow", run_id=run_id)
 
         # ADR-0152 LIC-MCP-WF-RESUME-01: the MCP workflow_resume continues a
@@ -1480,9 +1514,10 @@ class OrchestrationServer:
             run_id, tenant_id, f"workflow resume {run_id!r}",
         )
 
-        try:
-            result = _run_with_budget(
-                lambda: _resume_workflow(
+        def _resume_holding_slot() -> Any:
+            slot["started"] = True
+            try:
+                return _resume_workflow(
                     run_id, reply,
                     # Lazy: an unknown run_id (or a resume whose remaining nodes
                     # never spawn an agent) must not require the `claude` CLI —
@@ -1502,7 +1537,15 @@ class OrchestrationServer:
                     # UnauthorizedReplier, handled below.
                     replier=_replier_from_channel_id(self.caller_channel_id),
                     audit_sink=sink,
-                ),
+                    trigger_chat_id=_replier_from_channel_id(self.caller_channel_id) or None,
+                )
+            finally:
+                _release_workflow_slot(slot["path"])
+
+        slot["handed"] = True
+        try:
+            result = _run_with_budget(
+                _resume_holding_slot,
                 budget_s=budget_s, run_id_hint=run_id,
                 on_timeout=on_timeout, on_finish=on_finish,
             )
@@ -1525,6 +1568,9 @@ class OrchestrationServer:
         except RuntimeError as exc:
             self._error(msgid, INTERNAL_ERROR, f"resume failed: {exc}")
             return
+        finally:
+            if not slot["started"]:
+                _release_workflow_slot(slot["path"])
         self._respond(msgid, self._run_result_envelope(result))
 
     def _run_result_envelope(self, result: Any) -> dict:

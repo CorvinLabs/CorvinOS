@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from time import perf_counter
 from typing import Any, Callable
 
-from .node_types import NODE_TYPES, WorkflowPaused
+from .node_types import NODE_TYPES, WorkflowCancelled, WorkflowPaused
 from .storage import WorkflowDoc
 
 _log = logging.getLogger("corvin_workflows.runner")
@@ -107,6 +107,63 @@ def _topo_levels(graph: list[dict[str, Any]]) -> list[list[str]]:
         for deps in remaining.values():
             deps.difference_update(ready)
     return levels
+
+
+def _ancestor_closure(graph: list[dict[str, Any]], levels: list[list[str]]) -> dict[str, frozenset[str]]:
+    """node_id -> every node it transitively depends on. Computed once per run in level order,
+    so each node unions its direct dependencies' (already complete) closures."""
+    deps = {n["id"]: list(n.get("depends_on") or []) for n in graph}
+    out: dict[str, frozenset[str]] = {}
+    for level in levels:
+        for nid in level:
+            acc: set[str] = set(deps[nid])
+            for d in deps[nid]:
+                acc |= out[d]
+            out[nid] = frozenset(acc)
+    return out
+
+
+def _scoped_state(state: dict[str, Any], ancestors: frozenset[str]) -> dict[str, Any]:
+    """The state a node's executor sees: the outputs of its own ancestors plus the runner's
+    `__*__` context keys (__replies__, __tenant_id__, __run_id__, __trigger_chat_id__, ...).
+
+    A node used to get the whole state, so every engine prompt carried the output of every node
+    that had run before it - also of independent ones - and grew with the number of nodes run
+    (~50 nodes of normal output passed the 128 KiB argv limit). The validator (A-01) already
+    restricts every selector to the ancestor chain, so nothing a node may read is dropped."""
+    return {k: v for k, v in state.items()
+            if k in ancestors or (isinstance(k, str) and k.startswith("__"))}
+
+
+# Fields of a completed NodeResult carried in a checkpoint, so a resumed run reports the nodes
+# that finished before the pause too (status, outcome, partial_nodes). Usage and wall time are
+# not carried: they were spent and reported by the first pass.
+_NODE_SUMMARY_OUTPUT_CAP = 64 * 1024
+
+
+def _node_summary(n: "NodeResult", shared: Any) -> dict[str, Any]:
+    """A completed node's result for the checkpoint. Holds only what the run state already holds
+    (the `share_output` projection) plus the run-outcome keys (`_terminal`/`terminal`): fields the
+    author kept out of the state must not land on disk for the length of a pause. JSON-safe by
+    construction (`default=str`), so a non-JSON value can never break the pause."""
+    import json as _json  # noqa: PLC0415
+
+    full = n.output if isinstance(n.output, dict) else {}
+    output = dict(shared) if isinstance(shared, dict) else {}
+    for k in ("_terminal", "terminal"):
+        if k in full:
+            output[k] = full[k]
+    try:
+        text = _json.dumps(output, default=str)
+    except (TypeError, ValueError):
+        text = "{}"
+    if len(text) > _NODE_SUMMARY_OUTPUT_CAP:
+        # Keep what the run's outcome is read from; the full output stays in the first pass.
+        output = {k: output[k] for k in ("_terminal", "terminal") if k in output}
+        output["_output_omitted"] = True
+        text = _json.dumps(output, default=str)
+    return {"node_type": n.node_type, "status": n.status, "output": _json.loads(text),
+            "error": n.error, "attempts": n.attempts}
 
 
 def _direct_dependents(graph: list[dict[str, Any]]) -> dict[str, list[str]]:
@@ -262,8 +319,12 @@ class DAGRunner:
         cancel_event: Any = None,
         executor_overrides: "dict[str, Callable[..., Any]] | None" = None,
         workflow_id: str | None = None,
+        trigger_chat_id: str | None = None,
     ) -> None:
         self.doc = doc
+        # The chat that started the run (MCP / CLI / scheduler caller): what `chat_id: auto` on
+        # ask_human / answer / deliver resolves to. Nothing else in production sets it.
+        self._trigger_chat_id = trigger_chat_id
         # The id audit records use for this workflow (the console passes its own id); the document
         # name when absent.
         self._workflow_id = workflow_id
@@ -333,6 +394,7 @@ class DAGRunner:
         node_specs = {n["id"]: n for n in graph}
         levels = _topo_levels(graph)
         dependents = _direct_dependents(graph)
+        ancestors = _ancestor_closure(graph, levels)
 
         # `run_id` lets a caller (e.g. the orchestration MCP server's
         # wall-clock-budget wrapper) pre-assign the run's id BEFORE calling
@@ -352,7 +414,17 @@ class DAGRunner:
             state["__replies__"] = {resume.paused_at_node: resume.reply}
             done: set[str] = set(resume.completed_ids)
             skipped: set[str] = set(resume.skipped_ids)
+            # Skipped before the pause: already reported (event + audit) by the first pass.
+            # They still enter this run's result, but are not reported a second time.
+            reported_skipped: set[str] = set(skipped)
             failed: set[str] = set(resume.failed_ids)
+            # Completed before the pause: restored into this run's result (so its outcome and
+            # partial_nodes cover the whole graph) without being reported a second time. An
+            # older checkpoint without `node_results` restores nothing, as before.
+            restored: dict[str, dict[str, Any]] = {
+                k: v for k, v in ((resume.checkpoint or {}).get("node_results") or {}).items()
+                if isinstance(v, dict) and k in node_specs and k in done
+            }
             # D-01: nodes that failed under `fail_branch` before the pause are part of THIS
             # run's result too (and of its failed-branch count), not only of the first pass.
             _errs = (resume.checkpoint or {}).get("failed_errors") or {}
@@ -368,12 +440,18 @@ class DAGRunner:
             state = {"__console_run__": True} if self._console_run else {}
             done = set()
             skipped = set()
+            reported_skipped = set()
             failed = set()
+            restored = {}
         # Run context for executors that must not take it from node config (peer_agent, ADR-2276).
         # Overwritten on resume: a checkpoint never decides which tenant or run a node acts for.
         state["__tenant_id__"] = self._tenant_id or os.environ.get("CORVIN_TENANT_ID") or "_default"
         state["__run_id__"] = run.run_id
         state["__workflow__"] = self._workflow_id or self.doc.name
+        # A resumed run keeps the chat its first pass was started from; the parameter only fills a
+        # checkpoint that has none.
+        if self._trigger_chat_id and not (resume and state.get("__trigger_chat_id__")):
+            state["__trigger_chat_id__"] = str(self._trigger_chat_id)
 
         self._audit(
             "run.started" if not resume else "run.resumed",
@@ -391,25 +469,25 @@ class DAGRunner:
             self._audit("run.level", level=level_index, nodes=list(level))
             for nid in level:
                 if nid in done:
+                    summary = restored.get(nid)
+                    if summary is not None and nid not in run.nodes:
+                        t_now = perf_counter()
+                        run.nodes[nid] = NodeResult(
+                            node_id=nid, node_type=str(summary.get("node_type") or node_specs[nid].get("type", "agent")),
+                            started_at=t_now, finished_at=t_now,
+                            output=summary.get("output") if isinstance(summary.get("output"), dict) else {},
+                            error=summary.get("error"), status=str(summary.get("status") or "success"),
+                            attempts=int(summary.get("attempts") or 1),
+                        )
                     continue  # already executed in a prior (pre-pause) pass
 
                 node = node_specs[nid]
                 ntype = node.get("type", "agent")
 
                 if self._cancel_event is not None and self._cancel_event.is_set():
-                    run.state = "cancelled"
-                    run.error = "cancelled"
-                    run.final_state = state
-                    self._audit("run.terminal", state="cancelled", node_id=nid)
-                    if resume is not None and resume.checkpoint:
-                        # D-02: what this pass already did (a delivered message, a peer task)
-                        # must not be done again by the next resume.
-                        self._save_failed_resume_progress(
-                            run=run, resume=resume, state=state, inputs=inputs,
-                            done=(set(run.nodes) | done) - skipped - {nid},
-                            skipped=skipped, failed=failed,
-                        )
-                    return run
+                    return self._cancel_run(run=run, resume=resume, state=state, inputs=inputs,
+                                            nid=nid, done=done, skipped=skipped, failed=failed,
+                                            restored=restored)
 
                 if nid in skipped:
                     t_now = perf_counter()
@@ -418,8 +496,9 @@ class DAGRunner:
                         started_at=t_now, finished_at=t_now,
                         output={}, status="skipped",
                     )
-                    self._audit("node.skipped", node_id=nid, node_type=ntype)
-                    self._observe(run.nodes[nid])
+                    if nid not in reported_skipped:
+                        self._audit("node.skipped", node_id=nid, node_type=ntype)
+                        self._observe(run.nodes[nid])
                     continue
 
                 executor = self._executor_overrides.get(ntype) or NODE_TYPES[ntype]["execute"]
@@ -438,8 +517,13 @@ class DAGRunner:
                     try:
                         if "__config_error__" in node:
                             raise ValueError(node["__config_error__"])
+                        # Only the node's ancestors (+ context keys), and the cancel event so a
+                        # multi-spawn executor (fan_out, delegation_loop) stops between spawns.
+                        node_state = _scoped_state(state, ancestors[nid])
+                        if self._cancel_event is not None:
+                            node_state["__cancel__"] = self._cancel_event
                         output = executor(
-                            node=node, engine=self.engine, state=state,
+                            node=node, engine=self.engine, state=node_state,
                             inputs=inputs, audit=self._audit,
                         )
                         # A-03: whatever the engine handed back must be a mapping; a list /
@@ -468,8 +552,17 @@ class DAGRunner:
                             done_now=done_now,
                             skipped_now=skipped,
                             failed_now=failed,
+                            restored=restored,
                         )
                         return run
+                    except WorkflowCancelled:
+                        # Stop pressed while the node was between two of its spawns: the same
+                        # terminal state as the check before each node, never a node failure.
+                        self._take_usage(nid)
+                        self._audit("node.cancelled", node_id=nid, node_type=ntype)
+                        return self._cancel_run(run=run, resume=resume, state=state, inputs=inputs,
+                                                nid=nid, done=done, skipped=skipped, failed=failed,
+                                                restored=restored)
                     except Exception as e:  # noqa: BLE001 — every node failure is reported
                         last_error = e
                         self._audit(
@@ -532,7 +625,7 @@ class DAGRunner:
                             self._save_failed_resume_progress(
                                 run=run, resume=resume, state=state, inputs=inputs,
                                 done=(set(run.nodes) | done) - skipped - {nid},
-                                skipped=skipped, failed=failed,
+                                skipped=skipped, failed=failed, restored=restored,
                             )
                     return run
 
@@ -573,9 +666,42 @@ class DAGRunner:
         )
         return run
 
+    def _cancel_run(
+        self, *, run: "RunResult", resume: "ResumeContext | None", state: dict[str, Any],
+        inputs: dict[str, Any], nid: str, done: set[str], skipped: set[str], failed: set[str],
+        restored: dict[str, dict[str, Any]],
+    ) -> "RunResult":
+        run.state = "cancelled"
+        run.error = "cancelled"
+        run.final_state = state
+        self._audit("run.terminal", state="cancelled", node_id=nid)
+        if resume is not None and resume.checkpoint:
+            # D-02: what this pass already did (a delivered message, a peer task)
+            # must not be done again by the next resume.
+            self._save_failed_resume_progress(
+                run=run, resume=resume, state=state, inputs=inputs,
+                done=(set(run.nodes) | done) - skipped - {nid},
+                skipped=skipped, failed=failed, restored=restored,
+            )
+        return run
+
+    @staticmethod
+    def _node_results(run: "RunResult", done: set[str],
+                      restored: "dict[str, dict[str, Any]] | None",
+                      state: "dict[str, Any] | None" = None) -> dict[str, dict[str, Any]]:
+        """Summaries of the successful nodes among `done`, for the checkpoint: those of this pass
+        and those an earlier pass already carried (a second pause keeps the first one's)."""
+        out = {k: v for k, v in (restored or {}).items() if k in done}
+        for k in done:
+            n = run.nodes.get(k)
+            if n is not None and n.status == "success":
+                out[k] = _node_summary(n, (state or {}).get(k))
+        return out
+
     def _save_failed_resume_progress(
         self, *, run: "RunResult", resume: "ResumeContext", state: dict[str, Any],
         inputs: dict[str, Any], done: set[str], skipped: set[str], failed: set[str],
+        restored: "dict[str, dict[str, Any]] | None" = None,
     ) -> None:
         from . import checkpoint as _checkpoint
 
@@ -599,6 +725,7 @@ class DAGRunner:
             skipped_ids=sorted(skipped),
             failed_ids=sorted(failed),
             failed_errors={n: run.nodes[n].error for n in failed if n in run.nodes and run.nodes[n].error},
+            node_results=self._node_results(run, done, restored, state),
             paused_at_node=resume.paused_at_node,
             prompt=old.get("prompt", ""),
             channel=old.get("channel"),
@@ -619,6 +746,7 @@ class DAGRunner:
         done_now: set[str],
         skipped_now: set[str],
         failed_now: set[str] | None = None,
+        restored: "dict[str, dict[str, Any]] | None" = None,
     ) -> None:
         """Persist the checkpoint and mutate `run` in place to state='paused'.
         Split out of run() so the (long) main loop stays readable."""
@@ -639,6 +767,7 @@ class DAGRunner:
             failed_ids=sorted(failed_now or ()),
             failed_errors={n: run.nodes[n].error for n in (failed_now or ())
                            if n in run.nodes and run.nodes[n].error},
+            node_results=self._node_results(run, done_now, restored, state),
             paused_at_node=pause.node_id,
             prompt=pause.prompt,
             channel=pause.channel,
@@ -693,6 +822,7 @@ def resume_workflow(
     observer: "Callable[[NodeResult], None] | None" = None,
     cancel_event: Any = None,
     workflow_id: str | None = None,
+    trigger_chat_id: str | None = None,
 ) -> RunResult:
     """Load a paused run's checkpoint, reload its workflow, and continue
     execution with `reply` injected at the paused `ask_human` node
@@ -749,7 +879,7 @@ def resume_workflow(
         doc = load_workflow(ckpt["workflow_path"])
         runner = DAGRunner(doc, engine=engine, audit_sink=audit_sink, tenant_id=tenant_id,
                            observer=observer, cancel_event=cancel_event,
-                           workflow_id=workflow_id)
+                           workflow_id=workflow_id, trigger_chat_id=trigger_chat_id)
         result = runner.run(
             inputs=ckpt["inputs"],
             resume=ResumeContext(

@@ -72,6 +72,7 @@ def save(
     skipped_ids: list[str] | None = None,
     failed_ids: list[str] | None = None,
     failed_errors: dict[str, str] | None = None,
+    node_results: dict[str, dict[str, Any]] | None = None,
     paused_at_node: str,
     prompt: str,
     channel: str | None,
@@ -94,6 +95,9 @@ def save(
         "skipped_ids": skipped_ids or [],
         "failed_ids": failed_ids or [],
         "failed_errors": {k: str(v)[:500] for k, v in (failed_errors or {}).items()},
+        # Summaries of the nodes completed before the pause (status, output, error, attempts), so the
+        # resumed run's result covers the whole graph. Optional: an older checkpoint has none.
+        "node_results": node_results or {},
         "paused_at_node": paused_at_node,
         "prompt": prompt,
         "channel": channel,

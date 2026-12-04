@@ -456,6 +456,22 @@ def _run_workflow_to_outbox(
         cmd.append(f"{_k}={v}")
 
     env = dict(os.environ)
+    # The run belongs to the tenant that scheduled it, never to whatever tenant this process
+    # happens to carry: without it the CLI resolved `_default`, so a console schedule of another
+    # tenant failed "not found" — or ran `_default`'s workflow of the same name.
+    try:
+        from forge.tenants import validate_tenant_id  # type: ignore  # noqa: PLC0415
+    except ImportError:  # pragma: no cover - forge is always on the bridge path
+        validate_tenant_id = None  # type: ignore[assignment]
+    tenant = str(item.get("tenant_id") or "_default")
+    if validate_tenant_id is not None:
+        try:
+            tenant = validate_tenant_id(tenant)
+        except Exception:  # noqa: BLE001 - a corrupt entry must not run as some other tenant
+            return False
+    env["CORVIN_TENANT_ID"] = tenant
+    # `chat_id: auto` (ask_human / answer / deliver) resolves to the chat the schedule belongs to.
+    env["CORVIN_CHANNEL_ID"] = f"{item['channel']}:{item['chat_id']}"
     existing = env.get("PYTHONPATH", "")
     env["PYTHONPATH"] = (
         str(pkg_root) + (os.pathsep + existing if existing else "")

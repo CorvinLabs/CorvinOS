@@ -164,11 +164,8 @@ async def put_acceptance(
         raise HTTPException(http_status.HTTP_400_BAD_REQUEST, problem)
 
     def write() -> None:
-        with w._yaml_lock(rec.tenant_id, wid):
-            meta = w._read_json(w._meta_path(rec.tenant_id, wid)) or {}
-            meta["acceptance"] = case
-            meta["updated_at"] = time.time()
-            w._write_atomic(w._meta_path(rec.tenant_id, wid), meta)
+        w._mutate_meta(rec.tenant_id, wid,
+                       lambda m: m.update(acceptance=case, updated_at=time.time()))
 
     try:
         await anyio.to_thread.run_sync(write)
@@ -215,13 +212,10 @@ async def post_ready_override(
     failing_now = sum(1 for s in report.signals if s.status in ("fail", "unmeasured"))
 
     def apply() -> int:
-        with w._yaml_lock(rec.tenant_id, wid):
-            meta = w._read_json(w._meta_path(rec.tenant_id, wid)) or {}
-            meta["phase"] = "ready"
-            meta["ready_override"] = {"at": time.time(), "reason": reason, "failing": failing_now}
-            meta["updated_at"] = time.time()
-            w._write_atomic(w._meta_path(rec.tenant_id, wid), meta)
-            return failing_now
+        w._mutate_meta(rec.tenant_id, wid, lambda m: m.update(
+            phase="ready", ready_override={"at": time.time(), "reason": reason, "failing": failing_now},
+            updated_at=time.time()))
+        return failing_now
 
     try:
         failing = await anyio.to_thread.run_sync(apply)

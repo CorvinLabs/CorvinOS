@@ -98,3 +98,5 @@ Existing workflows keep their stored phase; the gate applies on the next transit
 `core/console/tests/test_workflow_readiness_routes.py` (HTTP, cross-tenant, chain verifies),
 `core/console/tests/test_workflow_ready_gate.py` (design WebSocket gate, repairs, synthetic check),
 `web-next/tests/unit/readiness-panel.test.tsx`, `web-next/tests/e2e/workflow-readiness.spec.ts`.
+
+See also [workflow-runtime.md](workflow-runtime.md) — discovery and execution contracts on every surface (ADR-2338).

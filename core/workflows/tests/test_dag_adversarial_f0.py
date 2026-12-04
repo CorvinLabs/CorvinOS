@@ -382,16 +382,19 @@ def test_a_single_oversized_iteration_is_cut_not_dropped():
 
 # ── H-DF-1: what a node's prompt state contains (characterised) ──────────────
 
-def test_a_nodes_state_holds_every_earlier_node_output_not_only_its_dependencies__finding_h_df_1():
-    """FINDING H-DF-1: `_execute_agent` gives the engine `state=dict(state)`, so a node sees the output of
-    EVERY node that ran before it, also one it does not depend on (and the other node of its own level that
-    sorts first). `share_output` is what limits what a node publishes. Whether prompts should be scoped to
-    `depends_on` is an operator decision; this test pins today's behaviour and the knob that limits it."""
+def test_a_nodes_state_holds_only_its_ancestors_outputs__finding_h_df_1():
+    """FINDING H-DF-1 (closed 2026-12-04): a node's engine state used to hold the output of EVERY node that
+    ran before it, also of nodes it does not depend on - a privacy leak between branches and a prompt that
+    grew with the run. The runner now hands each executor only its transitive `depends_on` ancestors (plus
+    the `__*__` run context); `share_output` still limits what an ancestor publishes."""
     nodes = [agent("a"), agent("b")]                                  # no edge between them
     res, eng = run(nodes, ScriptedEngine(script=lambda c: {"secret": f"CANARY-{c.agent}"}))
     b_call = next(c for c in eng.history if c.agent == "b")
-    assert b_call.state.get("a") == {"secret": "CANARY-a"}            # an independent sibling's output is visible
-    nodes_hidden = [agent("a", share_output=[]), agent("b")]
+    assert "a" not in b_call.state                                    # an independent sibling's output is not visible
+    nodes_dep = [agent("a"), agent("b", depends_on=["a"])]
+    res, eng = run(nodes_dep, ScriptedEngine(script=lambda c: {"secret": f"CANARY-{c.agent}"}))
+    assert next(c for c in eng.history if c.agent == "b").state.get("a") == {"secret": "CANARY-a"}
+    nodes_hidden = [agent("a", share_output=[]), agent("b", depends_on=["a"])]
     res, eng = run(nodes_hidden, ScriptedEngine(script=lambda c: {"secret": f"CANARY-{c.agent}"}))
     assert next(c for c in eng.history if c.agent == "b").state.get("a") == {}      # share_output: [] hides it
 

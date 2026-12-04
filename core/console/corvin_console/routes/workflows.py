@@ -232,6 +232,59 @@ def _locked_write_yaml(tenant_id: str, wid: str, text: str) -> None:
         _write_atomic(_yaml_path(tenant_id, wid), text)
 
 
+def _mutate_meta(
+    tenant_id: str,
+    wid: str,
+    mutate: Callable[[dict[str, Any]], None],
+    *,
+    locked: bool = False,
+) -> dict[str, Any]:
+    """The ONE way to change a workflow's ``<wid>.meta.json`` after it exists.
+
+    Review 2026-12-04: PATCH, PUT /yaml, the schedule routes, explain and the design chat each
+    read the meta at the start of the request and wrote that copy back at the end, outside
+    ``_yaml_lock`` — so an acceptance case or a ready-override saved meanwhile (which do take
+    the lock) was silently reverted. Here the meta is re-read UNDER the lock, ``mutate`` changes
+    only its own fields on that fresh copy, and the result is written before the lock is
+    released. ``locked=True`` is for a caller that already holds ``_yaml_lock`` for this
+    workflow (flock is per open file description: taking it twice in one thread would wait on
+    ourselves until the deadline)."""
+    def _apply() -> dict[str, Any]:
+        meta = _read_json(_meta_path(tenant_id, wid)) or {}
+        mutate(meta)
+        _write_atomic(_meta_path(tenant_id, wid), meta)
+        return meta
+
+    if locked:
+        return _apply()
+    with _yaml_lock(tenant_id, wid):
+        return _apply()
+
+
+def _persist_meta_fields(
+    tenant_id: str, wid: str, meta: dict[str, Any], keys: tuple[str, ...], *, locked: bool = False,
+) -> dict[str, Any]:
+    """Write only ``keys`` of a locally changed ``meta`` onto the CURRENT meta (via
+    :func:`_mutate_meta`); a key absent from ``meta`` is removed. For handlers that build their
+    change over a long request (a scheduler call, a 30 s explain, a design turn)."""
+    def _apply(m: dict[str, Any]) -> None:
+        for k in keys:
+            if k in meta:
+                m[k] = meta[k]
+            else:
+                m.pop(k, None)
+
+    return _mutate_meta(tenant_id, wid, _apply, locked=locked)
+
+
+def _run_slot_lock(tenant_id: str):
+    """Review 2026-12-04: the workflows_concurrent cap counted the ``running`` run metas, but a
+    run's meta was written only later, inside the SSE generator — four concurrent starts at a
+    limit of 1 all counted 0 and all ran. Every path that starts execution (start, resume,
+    approve) counts AND writes its ``running`` reservation under this per-tenant lock."""
+    return _bounded_flock(_workflows_dir(tenant_id) / ".run_slots.lock", "workflow run slots")
+
+
 # ── License gate (soft dep) ───────────────────────────────────────────────
 _OPERATOR = _REPO / "corvin_operator"
 if str(_OPERATOR) not in sys.path:
@@ -332,6 +385,15 @@ _RID_BYTES = 8
 _MAX_YAML_BYTES = 256 * 1024   # 256 KiB
 _MAX_GRAPH_NODES = 200
 _STALE_RUN_S = 2 * 3600
+# A start reserves its slot (status running, ``reserved: true``) before the SSE response is
+# sent; the stream's first statement replaces that record. A reservation still unreplaced after
+# this long belongs to a response whose body never started (the client left before the first
+# byte) and no longer holds a slot.
+_RESERVATION_TTL_S = 120
+# How long POST .../resume waits for the resumed run before answering ``running`` (review
+# 2026-12-04: it used to hold the request thread for the whole remaining DAG). Short resumes
+# and every typed refusal (404/409/410, a spawn-gate 403) still answer synchronously.
+_RESUME_SYNC_WAIT_S = 5.0
 _MAX_CHAT_MSG_CHARS = 4000
 
 def _has_path_sep(v: str) -> bool:
@@ -401,6 +463,8 @@ def _count_running_workflows(tenant_id: str) -> int:
                         # sign of life for _STALE_RUN_S it no longer holds a concurrency slot.
                         last = max(float(meta.get("started_at") or 0), float(meta.get("heartbeat_at") or 0))
                         rid_ = meta_file.name[: -len(".meta.json")]
+                        if meta.get("reserved") and time.time() - last > _RESERVATION_TTL_S:
+                            continue  # a start whose stream never began (see _RESERVATION_TTL_S)
                         if time.time() - last > _STALE_RUN_S and not _dag_run.is_active(tenant_id, wf_dir.name, rid_):
                             continue
                         count += 1
@@ -555,8 +619,75 @@ def _validate_wid(wid: str) -> str:
 def _require_workflow(tenant_id: str, wid: str) -> dict[str, Any]:
     meta = _read_json(_meta_path(tenant_id, wid))
     if meta is None:
+        meta = _adopt_yaml_only_workflow(tenant_id, wid)
+    if meta is None:
         raise HTTPException(http_status.HTTP_404_NOT_FOUND, "workflow not found")
     return meta
+
+
+def _synth_meta(wid: str, yaml_p: Path) -> dict[str, Any]:
+    """The meta a ``<wid>.awp.yaml`` without a ``<wid>.meta.json`` is presented with: title from
+    ``workflow.name``, phase ``ready`` once it has a graph, timestamps from the file."""
+    st = yaml_p.stat()
+    name, desc, has_graph = "", "", False
+    if _YAML_OK and st.st_size <= _MAX_YAML_BYTES:
+        try:
+            doc = _yaml.safe_load(yaml_p.read_text(encoding="utf-8"))
+        except Exception:  # noqa: BLE001 - unreadable YAML: listed by id, the editor shows the error
+            doc = None
+        if isinstance(doc, dict):
+            wf = doc.get("workflow") if isinstance(doc.get("workflow"), dict) else {}
+            name = wf.get("name") if isinstance(wf.get("name"), str) else ""
+            desc = wf.get("description") if isinstance(wf.get("description"), str) else ""
+            orch = doc.get("orchestration") if isinstance(doc.get("orchestration"), dict) else {}
+            has_graph = isinstance(orch.get("graph"), list) and bool(orch.get("graph"))
+    return {
+        "id": wid,
+        "title": (name or wid)[:120],
+        "description": desc[:1000],
+        "phase": "ready" if has_graph else "discovering",
+        "created_at": st.st_mtime,
+        "updated_at": st.st_mtime,
+        "has_schedule": False,
+    }
+
+
+def _yaml_only_ids(tenant_id: str) -> list[str]:
+    """Workflow ids that have a ``<wid>.awp.yaml`` but no ``<wid>.meta.json``."""
+    base = _workflows_dir(tenant_id)
+    if not base.exists():
+        return []
+    out = []
+    for yf in base.glob("*.awp.yaml"):
+        wid = yf.name[: -len(".awp.yaml")]
+        if _WID_RE.match(wid) and not (base / f"{wid}.meta.json").exists():
+            out.append(wid)
+    return sorted(out)
+
+
+def _adopt_yaml_only_workflow(tenant_id: str, wid: str) -> dict[str, Any] | None:
+    """Review 2026-12-04: a ``<wid>.awp.yaml`` placed without a meta (hand-copied, restored from
+    git, written by the CLI/MCP flow) was invisible to the console and 404 on every route, though
+    the MCP server ran it. The first route that names it writes its meta (atomic, under the
+    workflow's YAML lock, never over an existing — even unreadable — meta file)."""
+    if not _WID_RE.match(wid):
+        return None
+    yaml_p = _yaml_path(tenant_id, wid)
+    meta_p = _meta_path(tenant_id, wid)
+    if not yaml_p.is_file() or meta_p.exists():
+        return None
+    try:
+        with _yaml_lock(tenant_id, wid):
+            if meta_p.exists():
+                return _read_json(meta_p)
+            if not yaml_p.is_file():
+                return None
+            meta = {**_synth_meta(wid, yaml_p), "adopted_from_yaml": True}
+            _write_atomic(meta_p, meta)
+            return meta
+    except WorkflowLockBusy as exc:
+        raise HTTPException(http_status.HTTP_503_SERVICE_UNAVAILABLE,
+                            "the workflow is being edited elsewhere - try again") from exc
 
 def _parse_graph(yaml_text: str) -> list[dict[str, Any]]:
     """Extract graph nodes from AWP YAML for the canvas (best-effort)."""
@@ -1231,6 +1362,14 @@ def _validate_yaml_str(raw: str) -> None:
     except Exception as exc:
         _log.error("YAML parsing failed", exc_info=True)
         raise HTTPException(http_status.HTTP_400_BAD_REQUEST, "Invalid workflow YAML syntax") from exc
+    # Review 2026-12-04: a list root or `orchestration: null` used to pass as a "draft" (no
+    # graph), and the run path then crashed on it AFTER writing the run meta `running` — the
+    # tenant was locked out of runs for _STALE_RUN_S. An empty document stays a valid draft.
+    if parsed is not None and not isinstance(parsed, dict):
+        raise HTTPException(http_status.HTTP_400_BAD_REQUEST,
+                            "The workflow YAML must be a mapping (awp, workflow, orchestration)")
+    if isinstance(parsed, dict) and "orchestration" in parsed and not isinstance(parsed["orchestration"], dict):
+        raise HTTPException(http_status.HTTP_400_BAD_REQUEST, "'orchestration' must be a mapping")
     if not _AWP_OK:
         return
     orch = parsed.get("orchestration") if isinstance(parsed, dict) else None
@@ -1322,6 +1461,13 @@ def list_workflows(
         data = _read_json(mf)
         if data:
             items.append(data)
+    # A YAML without a meta is a workflow too (the MCP server runs it): list it with a
+    # synthesised meta; the first route that opens it writes the real one (_require_workflow).
+    for wid in _yaml_only_ids(rec.tenant_id):
+        try:
+            items.append({**_synth_meta(wid, _yaml_path(rec.tenant_id, wid)), "meta_missing": True})
+        except OSError:
+            continue  # removed between the glob and the stat
     items.sort(key=lambda x: x.get("updated_at", 0), reverse=True)
     return {"tenant_id": rec.tenant_id, "count": len(items), "workflows": items}
 
@@ -1337,7 +1483,8 @@ def _count_existing_workflows(tenant_id: str) -> int:
     base = _workflows_dir(tenant_id)
     if not base.exists():
         return 0
-    return sum(1 for mf in base.glob("*.meta.json") if _read_json(mf))
+    # YAML-only workflows are listed (review 2026-12-04), so they count too.
+    return sum(1 for mf in base.glob("*.meta.json") if _read_json(mf)) + len(_yaml_only_ids(tenant_id))
 
 @contextmanager
 def _wf_create_lock(tenant_id: str):
@@ -1433,6 +1580,59 @@ def _refuse_lock_busy(rec: session_auth.SessionRecord, action: str, target_id: s
         detail="lock_busy",
     )
 
+def _claim_run_slot(
+    rec: session_auth.SessionRecord,
+    *,
+    action: str,
+    target_kind: str,
+    target_id: str,
+    reserve: Callable[[], None],
+) -> None:
+    """ADR-0094 workflows_concurrent, race-free (review 2026-12-04): count the running runs and
+    write this run's ``running`` record (``reserve``) under ONE per-tenant lock, so a second
+    start cannot count before the first one's record exists. Fail-closed (WF-CONC-02): a count
+    that cannot be taken refuses the run (503), it never grants one."""
+    try:
+        with _run_slot_lock(rec.tenant_id):
+            running = _count_running_workflows(rec.tenant_id)
+            try:
+                _lic_assert("workflows_concurrent", running + 1)
+            except _LicLimitError as exc:
+                console_audit.action_failed(
+                    tenant_id=rec.tenant_id,
+                    sid_fingerprint=rec.sid_fingerprint,
+                    action=action,
+                    target_kind=target_kind,
+                    target_id=target_id,
+                    reason="quota_exceeded",
+                )
+                raise HTTPException(
+                    status_code=http_status.HTTP_402_PAYMENT_REQUIRED,
+                    detail={
+                        "error": "license_limit",
+                        "feature": "workflows_concurrent",
+                        "running": running,
+                        "limit": _lic_get_limit("workflows_concurrent"),
+                        "msg": str(exc),
+                        "upgrade_url": "https://corvin-labs.com/pricing",
+                    },
+                ) from exc
+            reserve()
+    except HTTPException:
+        raise
+    except WorkflowLockBusy:
+        raise _refuse_lock_busy(rec, action, target_id) from None
+    except Exception as unexpected:
+        _log.warning(
+            "license: concurrent-workflow check raised unexpectedly (%s) — refusing (fail-closed)",
+            unexpected,
+        )
+        raise HTTPException(
+            status_code=http_status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="concurrent-workflow limit check unavailable — try again",
+        ) from unexpected
+
+
 @router.post("/workflows")
 def create_workflow(
     body: CreateWorkflowRequest,
@@ -1477,7 +1677,8 @@ def create_workflow(
     except WorkflowLockBusy:
         raise _refuse_lock_busy(rec, "workflow.create", wid) from None
     with lock:
-        if _meta_path(rec.tenant_id, wid).exists():
+        # A YAML without a meta is an existing workflow too (it is listed): never overwrite it.
+        if _meta_path(rec.tenant_id, wid).exists() or _yaml_path(rec.tenant_id, wid).exists():
             raise HTTPException(http_status.HTTP_409_CONFLICT, "workflow already exists")
 
         if body.yaml or template_yaml:
@@ -1556,13 +1757,20 @@ def patch_workflow(
     rec: Annotated[session_auth.SessionRecord, Depends(require_csrf)],
 ) -> dict[str, Any]:
     _validate_wid(wid)
-    meta = _require_workflow(rec.tenant_id, wid)
-    if body.title is not None:
-        meta["title"] = body.title
-    if body.description is not None:
-        meta["description"] = body.description
-    meta["updated_at"] = time.time()
-    _write_atomic(_meta_path(rec.tenant_id, wid), meta)
+    _require_workflow(rec.tenant_id, wid)
+
+    def _patch(m: dict[str, Any]) -> None:
+        if body.title is not None:
+            m["title"] = body.title
+        if body.description is not None:
+            m["description"] = body.description
+        m["updated_at"] = time.time()
+
+    try:
+        meta = _mutate_meta(rec.tenant_id, wid, _patch)
+    except WorkflowLockBusy as exc:
+        raise HTTPException(http_status.HTTP_503_SERVICE_UNAVAILABLE,
+                            "the workflow is being edited elsewhere - try again") from exc
     console_audit.action_performed(
         tenant_id=rec.tenant_id,
         sid_fingerprint=rec.sid_fingerprint,
@@ -1632,16 +1840,17 @@ def put_workflow_yaml(
     rec: Annotated[session_auth.SessionRecord, Depends(require_csrf)],
 ) -> dict[str, Any]:
     _validate_wid(wid)
-    meta = _require_workflow(rec.tenant_id, wid)
+    _require_workflow(rec.tenant_id, wid)
     _validate_yaml_str(body.yaml)
     try:
         _locked_write_yaml(rec.tenant_id, wid, body.yaml)
+        _write_awpkg_sidecar(rec.tenant_id, wid)
+        # Only updated_at is ours; the rest of the meta is re-read under the lock (review
+        # 2026-12-04: an acceptance case saved during the sidecar write was reverted).
+        _mutate_meta(rec.tenant_id, wid, lambda m: m.__setitem__("updated_at", time.time()))
     except WorkflowLockBusy as exc:
         raise HTTPException(http_status.HTTP_503_SERVICE_UNAVAILABLE,
                             "the workflow is being edited elsewhere - try again") from exc
-    _write_awpkg_sidecar(rec.tenant_id, wid)
-    meta["updated_at"] = time.time()
-    _write_atomic(_meta_path(rec.tenant_id, wid), meta)
     console_audit.action_performed(
         tenant_id=rec.tenant_id,
         sid_fingerprint=rec.sid_fingerprint,
@@ -1705,9 +1914,7 @@ def _mutate_graph_node_locked(
     _validate_yaml_str(new_yaml)  # size, aliases, node count and the whole AWP rule set
     _write_atomic(yaml_p, new_yaml)
     _write_awpkg_sidecar(tenant_id, wid)
-    meta = _read_json(_meta_path(tenant_id, wid)) or {}
-    meta["updated_at"] = time.time()
-    _write_atomic(_meta_path(tenant_id, wid), meta)
+    _mutate_meta(tenant_id, wid, lambda m: m.__setitem__("updated_at", time.time()), locked=True)
     return {"ok": True, "id": wid, "yaml": new_yaml, "graph": _parse_graph(new_yaml)}
 
 
@@ -2299,9 +2506,12 @@ def _import_write_locked(
         # Resolve wid collision inside the lock to avoid TOCTOU on the counter.
         base_wid = wid
         counter = 0
-        while _meta_path(tenant_id, wid).exists() and counter < 100:
+        while (_meta_path(tenant_id, wid).exists() or _yaml_path(tenant_id, wid).exists()) and counter < 100:
             counter += 1
-            wid = f"{base_wid}_{counter}"
+            # Review 2026-12-04: a 64-char name plus "_1" was 66 chars - an id no route accepts
+            # (_WID_RE), so the imported workflow could never be opened. Shorten the base instead.
+            suffix = f"_{counter}"
+            wid = base_wid[: 64 - len(suffix)] + suffix
         if counter >= 100:
             raise HTTPException(http_status.HTTP_409_CONFLICT, "too many workflows with this name")
 
@@ -2555,27 +2765,21 @@ def _decide_approval(
     # gate as resume_run / start_run (review 2026-10-21: N approvals at once all ran).
     # A rejection ends the run (or contains the branch): it never needs a run slot, and gating
     # it would leave a paused run stuck at the limit until its deadline (REF-14).
-    _running = _count_running_workflows(rec.tenant_id) if verdict == "approve" else 0
-    try:
-        if verdict == "approve":
-            _lic_assert("workflows_concurrent", _running + 1)
-    except _LicLimitError as _wf_exc:
-        console_audit.action_failed(
-            tenant_id=rec.tenant_id, sid_fingerprint=rec.sid_fingerprint,
-            action="workflow.run_approved",
-            target_kind="workflow_run", target_id=f"{wid}/{rid}", reason="quota_exceeded",
-        )
-        raise HTTPException(
-            status_code=http_status.HTTP_402_PAYMENT_REQUIRED,
-            detail={
-                "error": "license_limit", "feature": "workflows_concurrent",
-                "running": _running, "limit": _lic_get_limit("workflows_concurrent"),
-                "msg": str(_wf_exc), "upgrade_url": "https://corvin-labs.com/pricing",
-            },
-        ) from _wf_exc
     cancel = _dag_run.try_begin(rec.tenant_id, wid, rid)
     if cancel is None:
         raise HTTPException(http_status.HTTP_409_CONFLICT, "approval is already being decided")
+    if verdict == "approve":
+        # Review 2026-12-04: the run is marked running under the slot lock, so a concurrent
+        # start counts it (run_resume writes the same status again once it runs).
+        try:
+            _claim_run_slot(
+                rec, action="workflow.run_approved", target_kind="workflow_run",
+                target_id=f"{wid}/{rid}",
+                reserve=lambda: recorder.update_meta(status="running"),
+            )
+        except BaseException:
+            _dag_run.forget(rec.tenant_id, wid, rid)
+            raise
     _dag_run.start_thread(
         lambda: _dag_run.run_resume_background(
             reply=reply, recorder=recorder, cancel_event=cancel, graph=graph),
@@ -2653,7 +2857,12 @@ def cancel_run(
         raise HTTPException(http_status.HTTP_404_NOT_FOUND, "run not found")
     status = meta.get("status")
     if status == "running":
-        _dag_run.request_cancel(rec.tenant_id, wid, rid)
+        # Review 2026-12-04: both executors register their run here (the legacy one too since
+        # then); a running record with no live executor in this console has nothing that could
+        # stop - say so instead of claiming "stopping" while nothing listens.
+        if not _dag_run.request_cancel(rec.tenant_id, wid, rid):
+            raise HTTPException(http_status.HTTP_409_CONFLICT,
+                                "this run has no live executor in this console - nothing to stop")
         outcome = "stopping"
     elif status == "paused":
         if _AWP_OK:
@@ -2739,46 +2948,6 @@ def resume_run(
         except Exception:
             pass  # can't confirm a mismatch — fall through rather than false-block a legit resume
 
-    # CON-F1 (ADR-0094): a resume executes the full DAG — the same paid compute
-    # surface as start_run — so it must pass the SAME workflows_concurrent gate.
-    # Without it a tenant could spawn unbounded concurrent resumes and pin the
-    # request thread pool (DoS). Mirror start_run's fail-closed handling.
-    try:
-        _running = _count_running_workflows(rec.tenant_id)
-        try:
-            _lic_assert("workflows_concurrent", _running + 1)
-        except _LicLimitError as _wf_exc:
-            console_audit.action_failed(
-                tenant_id=rec.tenant_id,
-                sid_fingerprint=rec.sid_fingerprint,
-                action="workflow.run_resumed",
-                target_kind="workflow_run",
-                target_id=f"{wid}/{rid}",
-                reason="quota_exceeded",
-            )
-            raise HTTPException(
-                status_code=http_status.HTTP_402_PAYMENT_REQUIRED,
-                detail={
-                    "error": "license_limit",
-                    "feature": "workflows_concurrent",
-                    "running": _running,
-                    "limit": _lic_get_limit("workflows_concurrent"),
-                    "msg": str(_wf_exc),
-                    "upgrade_url": "https://corvin-labs.com/pricing",
-                },
-            ) from _wf_exc
-    except HTTPException:
-        raise
-    except Exception as _wf_unexpected:
-        _log.warning(
-            "license: resume concurrent-workflow check raised unexpectedly (%s) — "
-            "refusing (fail-closed)", _wf_unexpected,
-        )
-        raise HTTPException(
-            status_code=http_status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="concurrent-workflow limit check unavailable — try again",
-        ) from _wf_unexpected
-
     # CONCEPT-0115: the human's reply is text the resumed run hands to later nodes' engines.
     # It passes the same four pre-spawn gates BEFORE the checkpoint is claimed; a refusal
     # leaves the run paused (the operator can answer differently) and spawns nothing.
@@ -2807,38 +2976,69 @@ def resume_run(
     cancel = _dag_run.try_begin(rec.tenant_id, wid, rid)
     if cancel is None:
         raise HTTPException(http_status.HTTP_409_CONFLICT, "run is already being resumed")
+    # CON-F1 (ADR-0094): a resume executes the rest of the DAG — the same paid compute surface
+    # as start_run — so it passes the SAME workflows_concurrent gate, and (review 2026-12-04)
+    # marks the run running under the slot lock so a concurrent start counts it.
     try:
-        result = _dag_run.run_resume(
-            reply=body.reply, recorder=recorder, cancel_event=cancel, graph=graph,
+        _claim_run_slot(
+            rec, action="workflow.run_resumed", target_kind="workflow_run",
+            target_id=f"{wid}/{rid}",
+            reserve=lambda: recorder.update_meta(status="running", awaiting=None),
         )
-    except HTTPException:
+    except BaseException:
+        _dag_run.settle_refused_resume(recorder)
+        _dag_run.forget(rec.tenant_id, wid, rid)
         raise
-    except _awp_checkpoint.AlreadyClaimedError as exc:
-        # CON-F2: a concurrent resume already claimed this checkpoint.
-        raise HTTPException(
-            http_status.HTTP_409_CONFLICT, "run is already being resumed",
-        ) from exc
-    except _awp_runner.PauseExpired as exc:
-        recorder.expire_if_due()
-        raise HTTPException(
-            http_status.HTTP_410_GONE, "this run was waiting for a reply until its deadline, which has passed",
-        ) from exc
-    except _awp_runner.WorkflowChanged as exc:
-        raise HTTPException(
-            http_status.HTTP_409_CONFLICT,
-            "the workflow was edited while this run was waiting - start a new run",
-        ) from exc
-    except KeyError as exc:
-        raise HTTPException(
-            http_status.HTTP_404_NOT_FOUND, "no paused AWP run found for this run id",
-        ) from exc
-    except Exception as exc:
-        # CON-F3: do NOT leak raw exception detail (paths, internals) to the
-        # client. Log server-side, return a generic 500.
-        _log.warning("workflow resume failed for %s/%s: %s", wid, rid, exc)
-        raise HTTPException(
-            http_status.HTTP_500_INTERNAL_SERVER_ERROR, "resume failed",
-        ) from exc
+    # Review 2026-12-04: the resume runs in its own thread. This request waits for it at most
+    # _RESUME_SYNC_WAIT_S: a refusal before the claim (404/409/410) or a short remaining run is
+    # still answered here; a longer one answers "running" and its events reach the run's SSE
+    # stream, which stays open across a pause (and the run history).
+    try:
+        try:
+            outcome, result = _dag_run.start_resume(
+                reply=body.reply, recorder=recorder, cancel_event=cancel, graph=graph,
+                wait_s=_RESUME_SYNC_WAIT_S,
+            )
+        except _awp_checkpoint.AlreadyClaimedError as exc:
+            # CON-F2: a concurrent resume already claimed this checkpoint.
+            raise HTTPException(
+                http_status.HTTP_409_CONFLICT, "run is already being resumed",
+            ) from exc
+        except _awp_runner.PauseExpired as exc:
+            recorder.expire_if_due()
+            raise HTTPException(
+                http_status.HTTP_410_GONE, "this run was waiting for a reply until its deadline, which has passed",
+            ) from exc
+        except _awp_runner.WorkflowChanged as exc:
+            raise HTTPException(
+                http_status.HTTP_409_CONFLICT,
+                "the workflow was edited while this run was waiting - start a new run",
+            ) from exc
+        except KeyError as exc:
+            raise HTTPException(
+                http_status.HTTP_404_NOT_FOUND, "no paused AWP run found for this run id",
+            ) from exc
+        except Exception as exc:
+            # CON-F3: do NOT leak raw exception detail (paths, internals) to the
+            # client. Log server-side, return a generic 500.
+            _log.warning("workflow resume failed for %s/%s: %s", wid, rid, exc)
+            raise HTTPException(
+                http_status.HTTP_500_INTERNAL_SERVER_ERROR, "resume failed",
+            ) from exc
+    except BaseException:
+        # A refused resume must never leave the reservation's `running` behind (it would hold
+        # a concurrency slot for _STALE_RUN_S).
+        _dag_run.settle_refused_resume(recorder)
+        raise
+    if outcome == "running":
+        console_audit.action_performed(
+            tenant_id=rec.tenant_id,
+            sid_fingerprint=rec.sid_fingerprint,
+            action="workflow.run_resumed",
+            target_kind="workflow_run",
+            target_id=f"{wid}/{rid}",
+        )
+        return {"ok": True, "status": "running", "confirmed": None}
     # WFB-R1-09: the resumed run hit a node whose spawn the pre-spawn gates refused. Nothing was
     # spawned and the engine already wrote workflow.spawn_refused (audit-first); answer as a
     # refusal, not as a resumed run.
@@ -3816,7 +4016,22 @@ async def _stream_dag_run(
         yield chunk
 
 
-async def _stream_run(
+async def _keepalive_until(fut: "asyncio.Future[Any]", beat: Callable[[], None]) -> AsyncIterator[str]:
+    """Wait for a node's executor future, yielding an SSE comment every ``_KEEPALIVE_S``.
+
+    Review 2026-12-04: the legacy executor sent nothing while a node ran, so a proxy dropped a
+    long stream as idle - and the stream's GeneratorExit handler then ended the run as aborted.
+    Same cadence as the DAG engine's tail (workflow_dag_run._KEEPALIVE_S); ``beat`` refreshes
+    the run's ``heartbeat_at``. The caller reads ``fut.result()`` afterwards (re-raises)."""
+    while True:
+        done, _ = await asyncio.wait({fut}, timeout=_dag_run._KEEPALIVE_S)
+        if done:
+            return
+        beat()
+        yield ": keep-alive\n\n"
+
+
+async def _stream_run_guarded(
     tenant_id: str,
     sid_fingerprint: str,
     wid: str,
@@ -3825,7 +4040,56 @@ async def _stream_run(
     inputs: dict[str, Any],
     dry_run: bool,
 ) -> AsyncIterator[str]:
-    """SSE event stream for a workflow run (Phase 3)."""
+    """The run stream as start_run serves it (review 2026-12-04).
+
+    * any exception that escapes :func:`_stream_run` (its pre-loop part has no handler of its
+      own) ends the run as ``failed`` - a crash there used to leave the meta ``running`` and the
+      tenant locked out of runs by the concurrency cap for _STALE_RUN_S;
+    * the cancel registration start_run made is dropped when the stream ends, unless the DAG
+      engine owns the run (its thread drops it when the run really ends)."""
+    owner = {"dag": False}
+    body = _stream_run(tenant_id, sid_fingerprint, wid, rid, yaml_text, inputs, dry_run, _owner=owner)
+    try:
+        async for chunk in body:
+            yield chunk
+    except (GeneratorExit, asyncio.CancelledError):
+        raise
+    except Exception as exc:  # noqa: BLE001 - recorded below, never re-raised into Starlette
+        _log.warning("workflow run %s/%s crashed before its loop: %s", wid, rid, exc, exc_info=True)
+        meta_p = _run_meta_path(tenant_id, wid, rid)
+        meta = _read_json(meta_p) or {}
+        if meta and meta.get("status") == "running" and not owner["dag"]:
+            meta.pop("reserved", None)
+            meta.update({"status": "failed", "ok": False, "error": f"Run failed ({type(exc).__name__})",
+                         "finished_at": time.time()})
+            with contextlib.suppress(OSError):
+                _write_atomic(meta_p, meta)
+        line = json.dumps({"type": "error", "ts": time.time(),
+                           "message": f"Run failed ({type(exc).__name__})"}, ensure_ascii=False)
+        with contextlib.suppress(OSError):
+            with open(_run_log_path(tenant_id, wid, rid), "a", encoding="utf-8") as fh:
+                fh.write(line + "\n")
+        yield f"data: {line}\n\n"
+    finally:
+        # Close the body explicitly: a client that leaves while this wrapper is suspended at
+        # its own yield closes only the wrapper, and the body's abort handler must still run.
+        await body.aclose()
+        if not owner["dag"]:
+            _dag_run.forget(tenant_id, wid, rid)
+
+
+async def _stream_run(
+    tenant_id: str,
+    sid_fingerprint: str,
+    wid: str,
+    rid: str,
+    yaml_text: str,
+    inputs: dict[str, Any],
+    dry_run: bool,
+    _owner: dict[str, bool] | None = None,
+) -> AsyncIterator[str]:
+    """SSE event stream for a workflow run (Phase 3). Routes call it through
+    :func:`_stream_run_guarded`; ``_owner["dag"]`` tells that wrapper the DAG engine took over."""
     # True once the run belongs to the DAG engine's RunRecorder (REF-01, 2026-10-21): the
     # GeneratorExit handler below must then never touch the run's meta (a reload during a pause
     # turned a paused run into 'aborted' and orphaned its checkpoint).
@@ -3868,7 +4132,14 @@ async def _stream_run(
         _write_atomic(_run_meta_path(tenant_id, wid, rid), run_meta)
         return
 
-    graph = parsed.get("orchestration", {}).get("graph", []) or []
+    # Review 2026-12-04: a list root or `orchestration: null` crashed here (AttributeError)
+    # after the meta said `running`. _validate_yaml_str and start_run refuse both now; a file
+    # changed in between still ends as a failed run (_stream_run_guarded), never a stuck one.
+    if not isinstance(parsed, dict):
+        parsed = {}
+    _orch = parsed.get("orchestration")
+    _orch = _orch if isinstance(_orch, dict) else {}
+    graph = _orch.get("graph") or []
     if not isinstance(graph, list):
         graph = []
 
@@ -3905,7 +4176,7 @@ async def _stream_run(
                     "node_count": len(graph),
                     "node_ids": [str(n.get("id", "?")) for n in graph
                                  if isinstance(n, dict)],
-                    "engine": (parsed.get("orchestration", {}) or {}).get("engine"),
+                    "engine": _orch.get("engine"),
                 },
                 default=True,
                 tenant_id=tenant_id,
@@ -4018,6 +4289,8 @@ async def _stream_run(
         # a model answer an `ask_human` / `approval` consent gate).
         if _dag_run.needs_dag_engine(graph):
             _dag_owned_meta = True
+            if _owner is not None:
+                _owner["dag"] = True
             async for _chunk in _stream_dag_run(
                 tenant_id, sid_fingerprint, wid, rid, yaml_text, dict(inputs), graph
             ):
@@ -4042,7 +4315,27 @@ async def _stream_run(
             _build_mcp = None  # type: ignore[assignment]
             _CONNECTORS_OK = False
 
+        # Review 2026-12-04: POST .../cancel only reached the DAG engine; this executor never
+        # looked, so a cancelled run said "stopping" and then ran every remaining paid node.
+        # It shares the DAG engine's registry (start_run registered the event) and stops
+        # before the next node. A node already running finishes - its spawn is not killed.
+        _cancel = _dag_run.cancel_event_for(tenant_id, wid, rid)
+        _cancelled = False
+        _meta_p = _run_meta_path(tenant_id, wid, rid)
+
+        def _beat() -> None:
+            # Sign of life for the concurrency cap's stale check (_count_running_workflows):
+            # a legacy run longer than _STALE_RUN_S used to stop counting while it still ran.
+            # Never resurrects the record of a run deleted meanwhile.
+            run_meta["heartbeat_at"] = time.time()
+            if _meta_p.exists():
+                with contextlib.suppress(OSError):
+                    _write_atomic(_meta_p, run_meta)
+
         for node_id in order:
+            if _cancel.is_set():
+                _cancelled = True
+                break
             node = node_map.get(node_id, {})
             node_type = str(node.get("type", "agent"))
             _raw_instructions = str(node.get("instructions", f"Execute step: {node_id}"))
@@ -4051,6 +4344,7 @@ async def _stream_run(
                 _raw_instructions, node, _wf_meta, tenant_id
             )
             node_tools: list[str] = list(node.get("tools") or [])
+            _beat()
             yield _emit({"type": "node_started", "node_id": node_id, "ts": time.time(),
                          "node_type": node_type, "tools": node_tools})
 
@@ -4084,9 +4378,10 @@ async def _stream_run(
             # ── deliver node: write to bridge outbox, no LLM call ─────
             if node_type == "deliver":
                 try:
-                    output_text = await loop.run_in_executor(
-                        None, _execute_deliver_node, node, state
-                    )
+                    _fut = loop.run_in_executor(None, _execute_deliver_node, node, state)
+                    async for _ka in _keepalive_until(_fut, _beat):
+                        yield _ka
+                    output_text = _fut.result()
                     elapsed = round(time.time() - t0, 2)
                     state[node_id] = {"output": output_text}
                     yield _emit({
@@ -4125,10 +4420,13 @@ async def _stream_run(
 
                 _loop_stats: dict[str, Any] = {}
                 try:
-                    output_text = await loop.run_in_executor(
+                    _fut = loop.run_in_executor(
                         None, _run_delegation_loop_node, node, state,
                         mcp_cfg or None, tenant_id, node_id, wid, rid, _loop_stats
                     )
+                    async for _ka in _keepalive_until(_fut, _beat):
+                        yield _ka
+                    output_text = _fut.result()
                     elapsed = round(time.time() - t0, 2)
                     state[node_id] = {"output": output_text}
                     yield _emit({"type": "node_completed", "node_id": node_id,
@@ -4156,10 +4454,13 @@ async def _stream_run(
                 mcp_cfg = _build_mcp_with_forge(tenant_id, node_tools, forge_tools)
                 _fan_stats: dict[str, Any] = {}
                 try:
-                    output_text = await loop.run_in_executor(
+                    _fut = loop.run_in_executor(
                         None, _run_fan_out_node, node, state,
                         mcp_cfg or None, tenant_id, node_id, wid, rid, _fan_stats
                     )
+                    async for _ka in _keepalive_until(_fut, _beat):
+                        yield _ka
+                    output_text = _fut.result()
                     elapsed = round(time.time() - t0, 2)
                     state[node_id] = {"output": output_text}
                     yield _emit({"type": "node_completed", "node_id": node_id,
@@ -4239,8 +4540,11 @@ async def _stream_run(
                 all_ok = False
                 break
             try:
-                output_text, _spawn_meta = await loop.run_in_executor(
+                _fut = loop.run_in_executor(
                     None, lambda: _spawn_node(node, prompt, mcp_config, tenant_id, wid, rid))
+                async for _ka in _keepalive_until(_fut, _beat):
+                    yield _ka
+                output_text, _spawn_meta = _fut.result()
                 elapsed = round(time.time() - t0, 2)
                 state[node_id] = {"output": output_text}
                 yield _emit({
@@ -4281,8 +4585,16 @@ async def _stream_run(
                 all_ok = False
                 break  # stop on first failure; could make configurable
 
-        yield _emit({"type": "run_completed", "ok": all_ok, "budget": {}, "ts": time.time()})
-        run_meta.update({"status": "complete" if all_ok else "failed", "ok": all_ok, "finished_at": time.time()})
+        if _cancelled:
+            yield _emit({"type": "run_completed", "ok": False, "error": "cancelled", "budget": {},
+                         "ts": time.time()})
+            run_meta.update({"status": "failed", "ok": False, "error": "cancelled",
+                             "finished_at": time.time()})
+            if not _meta_p.exists():
+                return  # the run was deleted (DELETE .../runs/{rid} cancels it): leave it gone
+        else:
+            yield _emit({"type": "run_completed", "ok": all_ok, "budget": {}, "ts": time.time()})
+            run_meta.update({"status": "complete" if all_ok else "failed", "ok": all_ok, "finished_at": time.time()})
 
     except (GeneratorExit, asyncio.CancelledError):
         # Client disconnected / Stop pressed mid-run: Starlette closes the SSE
@@ -4336,66 +4648,62 @@ def start_run(
     if _YAML_OK:
         try:
             _parsed_check = _yaml.safe_load(yaml_text) or {}
-            _graph_check = _parsed_check.get("orchestration", {}).get("graph") or []
+        except Exception:
+            _parsed_check = None  # YAML parse errors are reported by _stream_run as a failed run
+        if _parsed_check is not None:
+            # Review 2026-12-04: a list root or a non-mapping `orchestration` (a file written
+            # outside PUT /yaml) is refused HERE, before a run record exists - it used to crash
+            # the stream after the meta said `running` and hold the concurrency slot for hours.
+            _orch_check = _parsed_check.get("orchestration") if isinstance(_parsed_check, dict) else None
+            if not isinstance(_parsed_check, dict) or (
+                    "orchestration" in _parsed_check and not isinstance(_orch_check, dict)):
+                raise HTTPException(
+                    http_status.HTTP_400_BAD_REQUEST,
+                    "The workflow YAML is not a mapping with an 'orchestration' mapping - fix it in the editor.",
+                )
+            _graph_check = (_orch_check or {}).get("graph") or []
             if not _graph_check:
                 raise HTTPException(
                     http_status.HTTP_400_BAD_REQUEST,
                     f"Workflow is still in '{meta.get('phase', 'unknown')}' phase — "
                     "use the design assistant to build the graph before running.",
                 )
-        except HTTPException:
-            raise
-        except Exception:
-            pass  # YAML parse errors are caught later in _stream_run
 
     # Generate run ID early so all compliance checks can reference it.
     rid = secrets.token_hex(_RID_BYTES)
 
-    # ADR-0094: enforce workflows_concurrent limit before starting the run.
-    # _lic_assert is ALWAYS defined (either from license.validator or from the
-    # FREE_TIER stub in the ImportError fallback) — the _WF_LIC_OK guard was
-    # wrong and would silently skip concurrent enforcement when the validator
-    # module failed to import. Outer try/except still fail-opens on genuine
-    # infrastructure errors (I/O, etc.) per the original intent.
-    try:
-        _running = _count_running_workflows(rec.tenant_id)
-        try:
-            _lic_assert("workflows_concurrent", _running + 1)
-        except _LicLimitError as _wf_exc:
-            console_audit.action_failed(
-                tenant_id=rec.tenant_id,
-                sid_fingerprint=rec.sid_fingerprint,
-                action="workflow.run_started",
-                target_kind="workflow",
-                target_id=wid,
-                reason="quota_exceeded",
-            )
-            raise HTTPException(
-                status_code=http_status.HTTP_402_PAYMENT_REQUIRED,
-                detail={
-                    "error": "license_limit",
-                    "feature": "workflows_concurrent",
-                    "running": _running,
-                    "limit": _lic_get_limit("workflows_concurrent"),
-                    "msg": str(_wf_exc),
-                    "upgrade_url": "https://corvin-labs.com/pricing",
-                },
-            ) from _wf_exc
-    except HTTPException:
-        raise
-    except Exception as _wf_unexpected:
-        # WF-CONC-02 (ADR-0148): the concurrent-workflow gate erroring unexpectedly
-        # (e.g. _count_running_workflows could not enumerate the runs tree) must
-        # DENY, not "allow run" — a fail-open here lets a run slip past the cap.
-        _log.warning(
-            "license: concurrent-workflow check raised unexpectedly (%s) — refusing run (fail-closed)",
-            _wf_unexpected,
-        )
-        raise HTTPException(
-            status_code=http_status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="concurrent-workflow limit check unavailable — try again",
-        ) from _wf_unexpected
+    # ADR-0094: enforce workflows_concurrent before starting the run. _lic_assert is ALWAYS
+    # defined (license.validator or the FREE_TIER stub). Review 2026-12-04: the count and this
+    # run's `running` record are written under one lock (_claim_run_slot) - counting here and
+    # writing the record later in the stream let four concurrent starts at a limit of 1 all run.
+    # The record is marked `reserved` until the stream's first statement replaces it, and it is
+    # removed again if any gate below refuses the run.
+    run_meta_p = _run_meta_path(rec.tenant_id, wid, rid)
 
+    def _reserve() -> None:
+        now = time.time()
+        _write_atomic(run_meta_p, {
+            "rid": rid, "wid": wid, "status": "running", "dry_run": body.dry_run,
+            "started_at": now, "heartbeat_at": now, "finished_at": None, "ok": None,
+            "error": None, "reserved": True,
+        })
+        # Registered now, so a cancel between this response and the first node is honoured.
+        _dag_run.cancel_event_for(rec.tenant_id, wid, rid)
+
+    _claim_run_slot(rec, action="workflow.run_started", target_kind="workflow", target_id=wid,
+                    reserve=_reserve)
+    try:
+        return _start_run_after_reservation(wid, rid, body, rec, yaml_text)
+    except BaseException:
+        _dag_run.forget(rec.tenant_id, wid, rid)
+        with contextlib.suppress(OSError):
+            run_meta_p.unlink()
+        raise
+
+
+def _start_run_after_reservation(
+    wid: str, rid: str, body: StartRunRequest, rec: session_auth.SessionRecord, yaml_text: str,
+) -> StreamingResponse:
     # ADR-0149 LIC-WFRUN-01: a workflow run spawns paid `claude -p` compute per
     # node (delegation_loop fans out to manager + workers), but start_run only
     # enforced workflows_concurrent (a CONCURRENCY axis) — the per-UTC-day VOLUME
@@ -4442,7 +4750,7 @@ def start_run(
         trigger="manual",
     )
     return StreamingResponse(
-        _stream_run(rec.tenant_id, rec.sid_fingerprint, wid, rid, yaml_text, body.inputs, body.dry_run),
+        _stream_run_guarded(rec.tenant_id, rec.sid_fingerprint, wid, rid, yaml_text, body.inputs, body.dry_run),
         media_type="text/event-stream",
         headers={"X-Run-Id": rid, "Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
@@ -4514,7 +4822,8 @@ def set_schedule(
         target_kind="workflow",
         target_id=wid,
     )
-    _write_atomic(_meta_path(rec.tenant_id, wid), meta)
+    _persist_meta_fields(rec.tenant_id, wid, meta,
+                         ("schedule", "schedule_task_id", "has_schedule", "updated_at"))
     return {
         "ok": True,
         "schedule": meta["schedule"],
@@ -4548,7 +4857,8 @@ def delete_schedule(
         target_kind="workflow",
         target_id=wid,
     )
-    _write_atomic(_meta_path(rec.tenant_id, wid), meta)
+    _persist_meta_fields(rec.tenant_id, wid, meta,
+                         ("schedule", "schedule_task_id", "has_schedule", "updated_at"))
     return {"ok": True}
 
 # ── Workflow explanation (M7 ADR-0062) ────────────────────────────────────
@@ -4592,7 +4902,7 @@ def explain_workflow(
     if _explain_refusal is not None:
         meta["explanation"] = _explain_refusal
         meta["explanation_ts"] = time.time()
-        _write_atomic(_meta_path(rec.tenant_id, wid), meta)
+        _persist_meta_fields(rec.tenant_id, wid, meta, ("explanation", "explanation_ts"))
         return {"ok": True, "explanation": _explain_refusal, "cached": False}
 
     system = (
@@ -4624,7 +4934,8 @@ def explain_workflow(
 
     meta["explanation"] = explanation
     meta["explanation_ts"] = time.time()
-    _write_atomic(_meta_path(rec.tenant_id, wid), meta)
+    # Re-read under the lock: the 30 s CLI call above must not revert an edit made meanwhile.
+    _persist_meta_fields(rec.tenant_id, wid, meta, ("explanation", "explanation_ts"))
     return {"ok": True, "explanation": explanation, "cached": False}
 
 # ── Design assistant (WebSocket chat) ────────────────────────────────────
@@ -5322,7 +5633,12 @@ async def _design_turn(
         meta["updated_at"] = time.time()
 
     if yaml_update or repaired or (phase_update and phase_update in valid_phases):
-        _write_atomic(_meta_path(tenant_id, wid), meta)
+        # Only this turn's fields, onto the current meta (an acceptance case or ready-override
+        # saved during the turn used to be reverted by the copy read at its start).
+        _keys = ("updated_at",) + (("phase",) if phase_update in valid_phases else ()) + (
+            ("repairs",) if repaired else ())
+        meta["updated_at"] = time.time()
+        await anyio.to_thread.run_sync(lambda: _persist_meta_fields(tenant_id, wid, meta, _keys))
 
     return {
         "reply": reply,
@@ -5426,7 +5742,9 @@ async def workflow_chat_ws(
         return
 
     _validate_wid(wid)
-    if not _meta_path(rec.tenant_id, wid).exists():
+    try:
+        await anyio.to_thread.run_sync(_require_workflow, rec.tenant_id, wid)  # adopts a YAML-only one
+    except HTTPException:
         await websocket.close(code=4404)
         return
 
@@ -5480,7 +5798,8 @@ async def workflow_chat_ws(
                     await anyio.to_thread.run_sync(_locked_write_yaml, rec.tenant_id, wid, tmpl_yaml)
                     meta["phase"] = "detailing"
                     meta["updated_at"] = time.time()
-                    _write_atomic(_meta_path(rec.tenant_id, wid), meta)
+                    await anyio.to_thread.run_sync(
+                        lambda: _persist_meta_fields(rec.tenant_id, wid, meta, ("phase", "updated_at")))
                     graph = _parse_graph(tmpl_yaml)
                     reply_msg: dict[str, Any] = {
                         "role": "assistant",

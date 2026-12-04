@@ -1,7 +1,7 @@
 """CLI entry point: python -m corvin_workflows <subcommand> ...
 
 Subcommands:
-  list                                  list bundled + user workflows
+  list                                  list the tenant's and the bundled workflows
   show <name>                           dump the resolved workflow YAML
   validate <name>                       run R1..R10 against the workflow
   run <name> [key=value ...]            execute the workflow (Stub-Engine MVP)
@@ -41,6 +41,24 @@ except ImportError:
 _BUNDLED_DIR = Path(__file__).resolve().parent / "examples"
 
 
+def _tenant_workflows_dir() -> "Path | None":
+    """``<tenant_home>/workflows`` of the CLI's tenant (``CORVIN_TENANT_ID``, else ``_default``).
+
+    An INVALID tenant id raises (ValueError): falling back to the bundled examples would run a
+    different workflow than the one the caller named. ``None`` only when this install has no
+    tenant layout at all (bare package use)."""
+    try:
+        from .checkpoint import _paths_module  # noqa: PLC0415
+        paths = _paths_module()
+    except Exception:  # noqa: BLE001 — no tenant layout here
+        return None
+    return Path(paths.tenant_home(os.environ.get("CORVIN_TENANT_ID") or None)) / "workflows"
+
+
+def _is_bare_name(name: str) -> bool:
+    return bool(name) and "/" not in name and "\\" not in name and ".." not in name
+
+
 def _resolve_workflow_path(name: str) -> Path:
     """Look up a workflow by literal path, file stem, or `workflow.name` field.
 
@@ -56,16 +74,11 @@ def _resolve_workflow_path(name: str) -> Path:
     p = Path(name)
     if p.exists():
         return p
-    if name and "/" not in name and "\\" not in name and ".." not in name:
-        try:
-            from .checkpoint import _paths_module  # noqa: PLC0415
-
-            tenant_dir = _paths_module().tenant_home(os.environ.get("CORVIN_TENANT_ID") or None) / "workflows"
-            candidate = tenant_dir / f"{name}.awp.yaml"
-            if candidate.is_file():
-                return candidate
-        except Exception:  # noqa: BLE001 — no tenant layout here: fall through to the bundle
-            pass
+    tenant_dir = _tenant_workflows_dir() if _is_bare_name(name) else None
+    if tenant_dir is not None:
+        candidate = tenant_dir / f"{name}.awp.yaml"
+        if candidate.is_file():
+            return candidate
     for variant in (f"{name}.awp.yaml", name):
         candidate = _BUNDLED_DIR / variant
         if candidate.exists():
@@ -78,20 +91,36 @@ def _resolve_workflow_path(name: str) -> Path:
             continue
         if doc.name == name:
             return f
-    raise FileNotFoundError(
-        f"workflow {name!r} not found "
-        f"(searched {_BUNDLED_DIR} and the literal path {p})"
-    )
+    searched = [str(tenant_dir)] if tenant_dir is not None else []
+    searched += [str(_BUNDLED_DIR), f"the literal path {p}"]
+    raise FileNotFoundError(f"workflow {name!r} not found (searched {', '.join(searched)})")
 
 
 def _list_workflows() -> int:
+    def _line(f: Path, label: str) -> str:
+        try:
+            doc = load_workflow(f)
+            desc = (doc.description.strip().splitlines() or [""])[0][:80]
+            return f"  {label:32s}  — {desc} ({len(doc.graph)} nodes)"
+        except Exception as e:  # noqa: BLE001
+            return f"  {label:32s}  (load error: {e})"
+
+    tenant_dir = _tenant_workflows_dir()
+    tenant_files = sorted(tenant_dir.glob("*.awp.yaml")) if tenant_dir is not None and tenant_dir.is_dir() else []
+    tid = os.environ.get("CORVIN_TENANT_ID") or "_default"
+    print(f"Tenant workflows ({tid}):")
+    if not tenant_files:
+        print("  (none)")
+    for f in tenant_files:
+        # The id the console, the scheduler and the MCP server address it by is the file stem.
+        print(_line(f, f.name[: -len(".awp.yaml")]))
     print("Bundled workflows:")
     for f in sorted(_BUNDLED_DIR.glob("*.awp.yaml")):
         try:
-            doc = load_workflow(f)
-            print(f"  {doc.name:32s}  — {doc.description.strip().splitlines()[0][:80]}")
-        except Exception as e:  # noqa: BLE001
-            print(f"  {f.stem:32s}  (load error: {e})")
+            label = load_workflow(f).name
+        except Exception:  # noqa: BLE001
+            label = f.stem
+        print(_line(f, label))
     return 0
 
 
@@ -713,6 +742,57 @@ def _licence_quota_api():
     return cq, ch
 
 
+def _cli_tenant() -> str:
+    return os.environ.get("CORVIN_TENANT_ID") or "_default"
+
+
+def _trigger_chat_id() -> "str | None":
+    """The chat a bridge/scheduler run belongs to (``CORVIN_CHANNEL_ID`` = "<bridge>:<chat>"),
+    for nodes with ``chat_id: auto``. None outside a chat."""
+    raw = (os.environ.get("CORVIN_CHANNEL_ID") or "").strip()
+    if not raw:
+        return None
+    _, _, chat = raw.partition(":")
+    return chat or raw
+
+
+def _cli_audit_sink(tenant_id: str, run_id: str = ""):
+    """Write the runner's records to THE tenant chain (``tenant_audit_chain()``), like the
+    console and the MCP server do. A CLI / scheduled run used to leave no audit record at all.
+    Returns None when the forge package is not importable (bare package use)."""
+    try:
+        try:
+            from forge.paths import tenant_audit_chain  # type: ignore  # noqa: PLC0415
+            from forge.security_events import EVENT_SEVERITY, write_event  # type: ignore  # noqa: PLC0415
+        except ImportError:
+            # The bridge/scheduler spawn this CLI with only the workflows package on PYTHONPATH.
+            forge_dir = Path(__file__).resolve().parents[3] / "corvin_operator" / "forge"
+            if forge_dir.is_dir() and str(forge_dir) not in sys.path:
+                sys.path.append(str(forge_dir))
+            from forge.paths import tenant_audit_chain  # type: ignore  # noqa: PLC0415
+            from forge.security_events import EVENT_SEVERITY, write_event  # type: ignore  # noqa: PLC0415
+        path = tenant_audit_chain(tenant_id)
+    except Exception as exc:  # noqa: BLE001
+        print(f"WARNING: audit chain unavailable, run is not audited: {exc}", file=sys.stderr)
+        return None
+
+    def _sink(event: dict) -> None:
+        event_type = f"workflow.{event.get('event', 'event')}"
+        sev = EVENT_SEVERITY.get(event_type, "WARNING")
+        if event.get("event") == "run.terminal" and event.get("state") in ("failed", "cancelled"):
+            sev = "WARNING"
+        details = {k: v for k, v in event.items() if k not in ("event", "run_id")}
+        try:
+            # The runner names the run on only a few records: stamp the known id on every one,
+            # or a scheduled run's records cannot be told apart from a concurrent one's (RD-8).
+            write_event(path, event_type, severity=sev, run_id=str(event.get("run_id") or run_id or ""),
+                        details=details)
+        except Exception as exc:  # noqa: BLE001 — never abort a live run on an audit write
+            print(f"WARNING: audit write failed for {event_type}: {exc}", file=sys.stderr)
+
+    return _sink
+
+
 def _charge_compute_or_refuse(channel: str, chat_key: str, engine_name: "str | None") -> "int | None":
     """Charge one ``compute_units_per_day`` unit (ADR-0700 §2.1) for a real run.
 
@@ -766,8 +846,14 @@ def _run_workflow(
         print(f"ERROR: {e} (use --engine stub only for an explicit synthetic demo run)",
               file=sys.stderr)
         return 2
-    runner = DAGRunner(doc, engine=engine)
-    result = runner.run(inputs=inputs)
+    tenant_id = _cli_tenant()
+    import secrets  # noqa: PLC0415
+
+    run_id = secrets.token_hex(8)
+    runner = DAGRunner(doc, engine=engine, audit_sink=_cli_audit_sink(tenant_id, run_id), tenant_id=tenant_id,
+                       workflow_id=p.name[: -len(".awp.yaml")] if p.name.endswith(".awp.yaml") else None,
+                       trigger_chat_id=_trigger_chat_id())
+    result = runner.run(inputs=inputs, run_id=run_id)
 
     text, exit_code = _format_run_result(doc, result, inputs, format_=format_, engine=engine)
     print(text)
@@ -775,7 +861,18 @@ def _run_workflow(
 
 
 def _resume_workflow_cmd(run_id: str, reply: str, *, format_: str, engine_name: str | None = None) -> int:
+    from . import checkpoint as _checkpoint
     from .engines_claude import ClaudeEngineError
+
+    tenant_id = _cli_tenant()
+    # A run that is not paused costs nothing: check before the compute charge.
+    try:
+        _exists = _checkpoint.load(run_id, tenant_id=tenant_id)
+    except Exception:  # noqa: BLE001 — a malformed id reads as absent
+        _exists = None
+    if not _exists:
+        print(f"ERROR: no paused run {run_id!r} for tenant {tenant_id!r}", file=sys.stderr)
+        return 1
 
     _refused = _charge_compute_or_refuse("cli-workflow", f"resume:{run_id}", engine_name)
     if _refused is not None:
@@ -787,7 +884,6 @@ def _resume_workflow_cmd(run_id: str, reply: str, *, format_: str, engine_name: 
         print(f"ERROR: {e} (use --engine stub only for an explicit synthetic demo run)",
               file=sys.stderr)
         return 2
-    from . import checkpoint as _checkpoint
     from .runner import PauseExpired, WorkflowChanged, WorkflowFileMissing
 
     # ADR-2308: the graph of the paused run, read before the resume claims the checkpoint, so the
@@ -795,13 +891,15 @@ def _resume_workflow_cmd(run_id: str, reply: str, *, format_: str, engine_name: 
     # CLI). A checkpoint that cannot be read here is left for resume_workflow to report.
     resumed_graph: list = []
     try:
-        _ck = _checkpoint.load(run_id)
+        _ck = _checkpoint.load(run_id, tenant_id=tenant_id)
         if _ck and _ck.get("workflow_path"):
             resumed_graph = load_workflow(Path(_ck["workflow_path"])).graph
     except Exception:  # noqa: BLE001 - output shaping only
         resumed_graph = []
     try:
-        result = resume_workflow(run_id, reply, engine=engine)
+        result = resume_workflow(run_id, reply, engine=engine, tenant_id=tenant_id,
+                                 audit_sink=_cli_audit_sink(tenant_id, run_id),
+                                 trigger_chat_id=_trigger_chat_id())
     except KeyError as e:
         print(f"ERROR: {e}", file=sys.stderr)
         return 1
@@ -821,6 +919,15 @@ def _resume_workflow_cmd(run_id: str, reply: str, *, format_: str, engine_name: 
     return exit_code
 
 
+def _import_scheduler_path() -> None:
+    """Put the bridges' shared dir (where ``scheduler.py`` lives) on sys.path. The earlier
+    ``core/voice/bridges/shared`` path does not exist, so `schedule add|list|rm` always failed
+    with "scheduler module not reachable" unless something else had added the dir."""
+    shared = Path(__file__).resolve().parents[3] / "corvin_operator" / "bridges" / "shared"
+    if shared.is_dir() and str(shared) not in sys.path:
+        sys.path.insert(0, str(shared))
+
+
 def _schedule_workflow(
     *,
     when: str,
@@ -837,11 +944,7 @@ def _schedule_workflow(
     voice plugin tree is absent.
     """
     try:
-        _scheduler_dir = (
-            Path(__file__).resolve().parent.parent.parent
-            / "voice" / "bridges" / "shared"
-        )
-        sys.path.insert(0, str(_scheduler_dir))
+        _import_scheduler_path()
         import scheduler  # type: ignore
     except ImportError as e:
         print(f"⚠ scheduler module not reachable: {e}", file=sys.stderr)
@@ -884,11 +987,7 @@ def _schedule_workflow(
 
 def _schedule_list(*, channel: str | None, chat_id: str | None) -> int:
     try:
-        _scheduler_dir = (
-            Path(__file__).resolve().parent.parent.parent
-            / "voice" / "bridges" / "shared"
-        )
-        sys.path.insert(0, str(_scheduler_dir))
+        _import_scheduler_path()
         import scheduler  # type: ignore
     except ImportError as e:
         print(f"⚠ scheduler module not reachable: {e}", file=sys.stderr)
@@ -909,11 +1008,7 @@ def _schedule_list(*, channel: str | None, chat_id: str | None) -> int:
 
 def _schedule_rm(task_id: str) -> int:
     try:
-        _scheduler_dir = (
-            Path(__file__).resolve().parent.parent.parent
-            / "voice" / "bridges" / "shared"
-        )
-        sys.path.insert(0, str(_scheduler_dir))
+        _import_scheduler_path()
         import scheduler  # type: ignore
     except ImportError as e:
         print(f"⚠ scheduler module not reachable: {e}", file=sys.stderr)
@@ -992,6 +1087,17 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+    try:
+        return _dispatch(args)
+    except FileNotFoundError as e:
+        print(f"ERROR: {e}", file=sys.stderr)
+        return 1
+    except ValueError as e:  # an invalid tenant id, a malformed workflow file
+        print(f"ERROR: {e}", file=sys.stderr)
+        return 1
+
+
+def _dispatch(args: argparse.Namespace) -> int:
     if args.cmd == "list":
         return _list_workflows()
     if args.cmd == "show":

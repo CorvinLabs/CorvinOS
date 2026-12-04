@@ -734,6 +734,8 @@ EVENT_SEVERITY: dict[str, str] = {
     "workflow.node.started": "INFO",
     "workflow.node.completed": "INFO",
     "workflow.node.skipped": "INFO",
+    # Stop reached inside a fan_out / delegation_loop (ADR-2338): the run ends cancelled.
+    "workflow.node.cancelled": "WARNING",
     "workflow.node.branch_skipped": "INFO",
     "workflow.node.attempt_failed": "WARNING",
     "workflow.node.failed": "WARNING",
@@ -4100,6 +4102,7 @@ _EVENT_ALLOWLIST: dict[str, frozenset[str]] = {
     "workflow.node.completed": frozenset(
         {"node_id", "node_type", "wall_ms", "attempts", "tenant_id"}),
     "workflow.node.skipped": frozenset({"node_id", "node_type", "tenant_id"}),
+    "workflow.node.cancelled": frozenset({"node_id", "node_type", "tenant_id"}),
     "workflow.node.branch_skipped": frozenset({"node_id", "chosen", "skipped", "tenant_id"}),
     "workflow.node.attempt_failed": frozenset(
         {"node_id", "node_type", "attempt", "error", "tenant_id"}),

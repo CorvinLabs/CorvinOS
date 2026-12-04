@@ -375,20 +375,79 @@ def run_resume_background(
 ) -> None:
     """Thread body of an approve/reject resume: nobody is waiting on the request, so every
     outcome - including the typed refusals - ends in the run's log."""
+    try:
+        run_resume(reply=reply, recorder=recorder, cancel_event=cancel_event, graph=graph)
+    except BaseException as exc:  # noqa: BLE001
+        _record_resume_error(exc, recorder)
+
+
+def _record_resume_error(exc: BaseException, recorder: RunRecorder) -> None:
+    """The run-log ending of a resume that failed while no request was waiting for it."""
     from corvin_workflows import checkpoint as _ckpt
     from corvin_workflows.runner import PauseExpired, WorkflowChanged
 
-    try:
-        run_resume(reply=reply, recorder=recorder, cancel_event=cancel_event, graph=graph)
-    except _ckpt.AlreadyClaimedError:
+    if isinstance(exc, _ckpt.AlreadyClaimedError):
         _log.info("resume of %s/%s lost the claim race", recorder.wid, recorder.rid)
-    except PauseExpired:
+    elif isinstance(exc, PauseExpired):
         recorder.expire_if_due() or recorder.fail("The pause expired before it was answered")
-    except WorkflowChanged:
+    elif isinstance(exc, WorkflowChanged):
         recorder.fail("The workflow was edited while this run was waiting - start a new run")
-    except BaseException as exc:  # noqa: BLE001
+    else:
         _log.warning("background resume %s/%s failed: %s", recorder.wid, recorder.rid, exc)
         recorder.fail(_public_error(exc))
+
+
+def start_resume(
+    *, reply: str, recorder: RunRecorder, cancel_event: threading.Event, graph: list[dict[str, Any]],
+    wait_s: float,
+) -> tuple[str, Any]:
+    """POST .../resume (review 2026-12-04): run the resume in its own thread and wait for it at
+    most ``wait_s``. ``("done", result)`` when it ended in time; its exception is re-raised
+    then, so the route still maps the typed refusals (unknown run, already claimed, expired,
+    changed) to 404/409/410. ``("running", None)`` when it is still going: the request returns
+    and the thread records whatever happens next in the run's log, exactly like an approval.
+
+    Hand-over is decided under one lock, so an outcome is either taken by the request or
+    recorded by the thread - never both, never neither."""
+    lock = threading.Lock()
+    done = threading.Event()
+    box: dict[str, Any] = {"abandoned": False, "result": None, "exc": None}
+
+    def body() -> None:
+        result, error = None, None
+        try:
+            result = run_resume(reply=reply, recorder=recorder, cancel_event=cancel_event, graph=graph)
+        except BaseException as exc:  # noqa: BLE001 - handed to the request or recorded below
+            error = exc
+        with lock:
+            box["result"], box["exc"] = result, error
+            done.set()
+            orphaned = box["abandoned"]
+        if orphaned and error is not None:
+            _record_resume_error(error, recorder)
+
+    start_thread(body, f"wf-resume-{recorder.rid}")
+    done.wait(wait_s)
+    with lock:
+        if not done.is_set():
+            box["abandoned"] = True
+            return "running", None
+    if box["exc"] is not None:
+        raise box["exc"]
+    return "done", box["result"]
+
+
+def settle_refused_resume(recorder: RunRecorder) -> None:
+    """After a refused resume: the run must not stay ``running`` (the request reserved that
+    status for the concurrency cap). Back to paused while its checkpoint exists, else ended."""
+    meta = recorder._read_meta()
+    if meta.get("status") != "running":
+        return
+    if _checkpoint_of(recorder.rid, recorder.tenant_id) is not None:
+        _restore_paused(recorder)
+    else:
+        recorder.update_meta(status="failed", ok=False, error="no paused checkpoint",
+                             finished_at=time.time(), awaiting=None)
 
 
 def start_thread(target: Callable[[], None], name: str) -> threading.Thread:
