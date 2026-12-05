@@ -777,6 +777,89 @@ async def enable_plugin(
         raise _mutation_error(exc) from exc
 
 
+class AgentRunIn(BaseModel):
+    """``POST /plugins/{id}/agent-runs`` body: the agent skill the plugin's learning loop names."""
+
+    skill: str = Field(..., min_length=1, max_length=128, pattern=r"^[a-z0-9][a-z0-9_.]{0,127}$")
+    model_config = {"extra": "forbid"}
+
+
+#: Seconds between two recorded runs of one agent skill. A run is a chat turn, not a counter: a
+#: loop that records runs only to make ratings pass the reality check is slowed to the pace of turns.
+AGENT_RUN_MIN_INTERVAL_S = 10.0
+_last_agent_run: dict[tuple[str, str], float] = {}
+
+
+def _write_agent_run(tenant_id: str, plugin_id: str, skill: str, run_id: str) -> str:
+    """One ``skill_executed`` learning event, chain FIRST (``EventStore.write_event``, fail-closed)."""
+    from core.learning.event_store import EventStore  # noqa: PLC0415
+    from core.learning.learning_events import EventType, LearningEvent  # noqa: PLC0415
+    from core.paths.tenant import tenant_home  # noqa: PLC0415
+
+    event = LearningEvent.create(
+        event_type=EventType.SKILL_EXECUTED, skill_id=skill, tenant_id=tenant_id,
+        # ids only - the run's content (the user's text, the helper's answer) never enters the store
+        signal={"source": "plugin_agent_run", "plugin_id": plugin_id, "run_id": run_id,
+                "output": {"plugin_id": plugin_id, "run_id": run_id}},
+        lom="corvin_console.routes.plugins:record_agent_run",
+    )
+    return EventStore(tenant_home(tenant_id), tenant_id=tenant_id).write_event(event)
+
+
+@router.post("/plugins/{plugin_id}/agent-runs", status_code=201)
+async def record_agent_run(
+    plugin_id: str,
+    body: AgentRunIn,
+    rec: Annotated[Any, Depends(require_surface_csrf)],
+) -> dict[str, Any]:
+    """Record that the agent of an installed plugin was started from a chat (CONCEPT agentic plugins).
+
+    The ADR-0534 reality check admits a rating only for a skill with a ``skill_executed`` event in the
+    last 24 h. The host records those for its own skills (``video_producer_api._record_job_execution``);
+    a user's agent card - data plus a SkillForge skill - has no host code, so its ratings were always
+    ``no_corresponding_execution``. The record is accepted only for an ENABLED plugin whose declared
+    learning loop names this skill as ``owner_skill`` (ADR-0906) and only while that skill exists in the
+    tenant's SkillForge registry. It proves that the run was asked for from the console session, not
+    what it produced; ratings stay subject to the gate's throttle and trust weight.
+    """
+    import asyncio  # noqa: PLC0415
+    import time  # noqa: PLC0415
+    import uuid  # noqa: PLC0415
+
+    record = _load(rec.tenant_id).records.get(plugin_id)
+    if record is None:
+        raise HTTPException(status_code=http_status.HTTP_404_NOT_FOUND, detail="plugin not installed")
+    if not record.enabled:
+        raise HTTPException(status_code=http_status.HTTP_409_CONFLICT, detail="plugin is not enabled")
+    owners = {str(loop.get("owner_skill")) for loop in (record.learning_loops or [])
+              if isinstance(loop, dict) and loop.get("owner_skill")}
+    if body.skill not in owners:
+        raise HTTPException(status_code=http_status.HTTP_422_UNPROCESSABLE_ENTITY,
+                            detail="skill is not the owner_skill of a learning loop this plugin declares")
+    try:
+        from .skills_manual import _registry as _skill_registry  # noqa: PLC0415
+        exists = _skill_registry(rec.tenant_id).get_in_scope(body.skill, "user") is not None
+    except Exception:  # noqa: BLE001 - an unreadable registry proves nothing: refuse
+        exists = False
+    if not exists:
+        raise HTTPException(status_code=http_status.HTTP_422_UNPROCESSABLE_ENTITY,
+                            detail="skill does not exist in this tenant's skill registry")
+    key = (rec.tenant_id, body.skill)
+    now = time.monotonic()
+    if now - _last_agent_run.get(key, -1e9) < AGENT_RUN_MIN_INTERVAL_S:
+        raise HTTPException(status_code=http_status.HTTP_429_TOO_MANY_REQUESTS,
+                            detail="a run of this agent was recorded seconds ago")
+    run_id = uuid.uuid4().hex
+    try:
+        audit_ref = await asyncio.to_thread(_write_agent_run, rec.tenant_id, plugin_id, body.skill, run_id)
+    except RuntimeError as exc:  # the chain did not commit: nothing was recorded
+        raise HTTPException(status_code=http_status.HTTP_503_SERVICE_UNAVAILABLE,
+                            detail="audit chain unavailable - run not recorded") from exc
+    _last_agent_run[key] = now
+    return {"recorded": True, "run_id": run_id, "plugin_id": plugin_id, "skill": body.skill,
+            "audit_ref": audit_ref}
+
+
 @router.post("/plugins/{plugin_id}/disable")
 async def disable_plugin(
     plugin_id: str,

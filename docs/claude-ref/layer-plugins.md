@@ -1212,11 +1212,18 @@ helper. Three declarative parts, no plugin code:
   records the run (`POST /v1/console/plugins/{id}/agent-runs`); `feedback --plugin <id> --rating 1-5 [--lesson T]`
   keeps the lesson in the card (the consumer: the next run reads it) and sends the rating to
   `POST /v1/console/skills/{skill}/rating`.
-Without a host record of the run, the ADR-0534 reality check refuses every rating as
-`no_corresponding_execution`, and a refused rating also lowers the trust weight of later ratings - so `feedback`
-does not send a rating where `POST /plugins/{id}/agent-runs` is absent (`RATING NOT SENT`); the lesson is kept
-and used either way. Proof: `tests/skills/test_corvin_plugin_from_idea_skill.py` (agent spec rules, CLI boundary,
-manifest validated, skill body linted).
+`POST /plugins/{id}/agent-runs` (ADR-2341) writes one `skill_executed` learning event (chain first via
+`event_store.EventStore.write_event`, ids only: `plugin_id`, `run_id`) and answers 201 only for an enabled plugin
+whose declared loop names that `owner_skill` (else 422), a skill present in the tenant's SkillForge registry (else
+422), not installed 404, disabled 409, one run per skill per 10 s (429), chain not committed 503. Without it the
+ADR-0534 reality check refuses every rating as `no_corresponding_execution`, and a refused rating also lowers the
+trust weight of later ratings - so `feedback` does not send a rating where the route is absent (`RATING NOT SENT`).
+The Learning Loops row of the card counts the skill's executions AND its ratings (stored under `skill:<owner>`,
+`learning_analytics._plugin_loop_summary`). Limits, stated: a recorded run proves that a run was asked for from the
+owner's session, not what it produced; one run admits ratings up to the gate's throttle; a task OUTCOME (L03) of the
+chat turn is still attributed to `os.delegation_router`; health stays unscored (only outcomes score). Proof:
+`tests/learning/test_agent_card_learning_loop_e2e.py` (real HTTP: install, skill, loop listed, rating refused before
+a run, run, rating counted, row counts both; owner/skill/pace/disabled/invalid-loop negatives; two mutations recorded).
 
 **Discovery lists every indexed plugin (amendment 2026-09-21).** It used to
 drop every contributor-tier entry unless the `marketplace_rollout_pct` flag was

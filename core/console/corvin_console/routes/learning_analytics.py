@@ -627,7 +627,16 @@ def _plugin_loop_summary(entry: Any, measured_by_skill: dict) -> LoopSummary:
     rather than as healthy or failing.
     """
     measured = measured_by_skill.get(entry.owner_skill) if entry.owner_skill else None
+    # Operator ratings of the skill are stored under ``skill:<owner>`` (operator_feedback.skill_subject_id),
+    # its executions under the bare id: both are this loop's events, so the row counts both.
+    rated = measured_by_skill.get("skill:" + entry.owner_skill) if entry.owner_skill else None
+    if measured is None and rated is not None:
+        measured, rated = rated, None
     if measured is not None:
+        last = max((x for x in (measured.last_event, rated.last_event if rated else None) if x is not None),
+                   default=None)
+        count_7d = measured.event_count_7d + (rated.event_count_7d if rated else 0)
+        count_total = measured.event_count_total + (rated.event_count_total if rated else 0)
         health = LoopHealthScore(
             score=measured.health.score,
             trend="flat",
@@ -637,8 +646,8 @@ def _plugin_loop_summary(entry: Any, measured_by_skill: dict) -> LoopSummary:
         )
         return LoopSummary(
             loop_id=entry.loop_id, plugin_id=entry.plugin_id, skill_id=entry.owner_skill,
-            status=measured.status, health=health, last_event=measured.last_event,
-            event_count_7d=measured.event_count_7d, event_count_total=measured.event_count_total,
+            status=measured.status, health=health, last_event=last,
+            event_count_7d=count_7d, event_count_total=count_total,
             description=entry.description, origin="plugin",
             event_source=f"declared by plugin; measured from {entry.owner_skill} events",
         )
