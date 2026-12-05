@@ -1,0 +1,131 @@
+/**
+ * Tagesstart — client of /v1/console/tagesstart (routes/tagesstart_api.py) and the
+ * pure helpers the panel renders with (tested in tests/unit/tagesstart-logic.test.ts).
+ *
+ * The plugin (Corvin-Marketplace plugins/buildin/knowledge_management/tagesstart) keeps
+ * one record per tenant; every entry is mirrored into a knowledge-base task and into the
+ * chat "Tagesstart". The routes answer 404 while the plugin is not installed + enabled.
+ */
+import { api } from "@/lib/api/client";
+
+export type EntryKind = "goal" | "shopping" | "reminder" | "note";
+
+export interface KbMirror {
+  state: "pending" | "ok" | "failed" | "unavailable" | "cancel_pending" | "cancelled" | "gone";
+  ref: string | null;
+  error: string | null;
+}
+
+export interface Entry {
+  id: string;
+  kind: EntryKind;
+  title: string;
+  due: string | null;
+  done: boolean;
+  example: boolean;
+  source: string;
+  created_at: string;
+  kb?: KbMirror;
+  talk?: { state: string };
+}
+
+export interface TagesstartState {
+  entries: Entry[];
+  examples_seeded: boolean;
+  examples: number;
+  talk_sid: string | null;
+  video: { state: "none" | "posted" | "failed"; name: string | null; error: string | null; at: string | null } | null;
+  kb: Record<string, number>;
+  kb_target: string | null;
+  kb_unavailable?: string;
+  owed: number;
+}
+
+export interface CommandResponse {
+  entries: Entry[];
+  reply: string;
+  understood: boolean;
+  repeated: boolean;
+  state: TagesstartState;
+}
+
+export const KIND_ORDER: EntryKind[] = ["goal", "reminder", "shopping", "note"];
+
+export const KIND_LABEL: Record<EntryKind, string> = {
+  goal: "Today's goals",
+  reminder: "Reminders",
+  shopping: "Shopping list",
+  note: "Notes",
+};
+
+/** The browser's IANA zone — the server resolves "morgen um neun" in the person's own time. */
+export function browserTimeZone(): string | undefined {
+  try {
+    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    return tz && /^[A-Za-z0-9/_+-]{1,64}$/.test(tz) ? tz : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** "de" for a German browser, else "en" — the language of replies and of the read-aloud overview. */
+export function replyLang(navLang: string | undefined): "de" | "en" {
+  return (navLang ?? "").toLowerCase().startsWith("de") ? "de" : "en";
+}
+
+export function groupEntries(entries: Entry[]): Record<EntryKind, Entry[]> {
+  const out: Record<EntryKind, Entry[]> = { goal: [], reminder: [], shopping: [], note: [] };
+  for (const e of entries) {
+    if (out[e.kind]) out[e.kind].push(e);
+  }
+  out.reminder.sort((a, b) => (a.due ?? "9999").localeCompare(b.due ?? "9999"));
+  return out;
+}
+
+/** A reminder's time for the list: "Today 15:00", "Tomorrow 09:00", else "Sat, Dec 6 09:00". */
+export function formatDue(due: string | null, now: Date = new Date(), timeZone?: string): string {
+  if (!due) return "";
+  const d = new Date(due);
+  if (Number.isNaN(d.getTime())) return "";
+  const dayKey = (x: Date) => new Intl.DateTimeFormat("en-CA", { timeZone, year: "numeric", month: "2-digit", day: "2-digit" }).format(x);
+  const hm = new Intl.DateTimeFormat("en-GB", { timeZone, hour: "2-digit", minute: "2-digit" }).format(d);
+  const today = dayKey(now);
+  const tomorrow = dayKey(new Date(now.getTime() + 86_400_000));
+  const k = dayKey(d);
+  if (k === today) return `Today ${hm}`;
+  if (k === tomorrow) return `Tomorrow ${hm}`;
+  const day = new Intl.DateTimeFormat("en-US", { timeZone, weekday: "short", month: "short", day: "numeric" }).format(d);
+  return `${day} ${hm}`;
+}
+
+/** One line about where the entries are mirrored — never claims a mirror that is not there. */
+export function mirrorNote(st: Pick<TagesstartState, "kb_target" | "kb_unavailable" | "kb" | "talk_sid">): string {
+  const parts: string[] = [];
+  if (st.kb_target === null) {
+    parts.push("Knowledge base: not set up here — entries stay in Tagesstart only");
+  } else {
+    const where = st.kb_target.startsWith("project:") ? `project “${st.kb_target.slice(8)}”` : "your knowledge base";
+    const failed = (st.kb.failed ?? 0) + (st.kb.pending ?? 0);
+    parts.push(failed > 0 ? `Tasks board: ${failed} entr${failed === 1 ? "y" : "ies"} still to be written to ${where}` : `Tasks board: mirrored to ${where}`);
+  }
+  parts.push(st.talk_sid ? "Chats: conversation “Tagesstart”" : "Chats: appears with the first entry");
+  return parts.join(" · ");
+}
+
+const P = "/tagesstart";
+
+export const getState = () => api<TagesstartState>(`${P}/state`);
+export const getOverview = (lang: "de" | "en", tz?: string) =>
+  api<{ text: string; lang: string }>(`${P}/overview?lang=${lang}${tz ? `&tz=${encodeURIComponent(tz)}` : ""}`);
+export const sendCommand = (csrf: string, text: string, source: "panel" | "voice", lang: "de" | "en", tz?: string) =>
+  api<CommandResponse>(`${P}/command`, { method: "POST", csrf, body: { text, source, lang, ...(tz ? { tz } : {}) } });
+export const setDone = (csrf: string, id: string, done: boolean) =>
+  api<{ entry: Entry; state: TagesstartState }>(`${P}/entries/${encodeURIComponent(id)}`, { method: "PATCH", csrf, body: { done } });
+export const deleteEntry = (csrf: string, id: string) =>
+  api<{ deleted: boolean; state: TagesstartState }>(`${P}/entries/${encodeURIComponent(id)}`, { method: "DELETE", csrf });
+export const seedExamples = (csrf: string) =>
+  api<{ created: number; state: TagesstartState }>(`${P}/examples`, { method: "POST", csrf, timeoutMs: 120_000 });
+export const removeExamples = (csrf: string) =>
+  api<{ removed: number; state: TagesstartState }>(`${P}/examples`, { method: "DELETE", csrf, timeoutMs: 120_000 });
+export const syncMirrors = (csrf: string) =>
+  api<{ state: TagesstartState }>(`${P}/sync`, { method: "POST", csrf, timeoutMs: 120_000 });

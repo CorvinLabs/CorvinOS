@@ -218,6 +218,7 @@ from .routes import (
     model_cost_optimizer_api as model_cost_optimizer_api_route,
     # ADR-0695 — Video Producer Skill 2.0 (Phase 4b console UI)
     video_producer_api as video_producer_route,
+    tagesstart_api as tagesstart_route,
     # ADR-0695 Phase 2 — Video Quality Metrics Dashboard & Learning Integration
     video_learning_api as video_learning_api_route,
     # ADR-0677 — Skill Forge v2.0 Phase 3: ZIP Packaging & Distribution
@@ -407,6 +408,8 @@ router.include_router(forge_creator_route.router, tags=["console-forge-creator"]
 router.include_router(forge_intake_route.router, tags=["console-forge-intake"])
 # ADR-0695 — Video Producer Skill 2.0 (Phase 4b console UI + orchestration)
 router.include_router(video_producer_route.router, tags=["console-video-producer"])
+# Tagesstart (marketplace plugin plugin:buildin-knowledge_management-tagesstart) - 404 unless enabled for the tenant.
+router.include_router(tagesstart_route.router, tags=["console-tagesstart"])
 # ADR-0695 Phase 2 — Video Quality Metrics Dashboard & Learning Integration
 router.include_router(video_learning_api_route.router, tags=["console-video-learning"])
 # ADR-0037 (web-next) — web-bridge chat + voice (Iter 3a/b).

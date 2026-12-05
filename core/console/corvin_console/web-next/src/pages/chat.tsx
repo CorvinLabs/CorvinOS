@@ -32,6 +32,7 @@ import {
 } from "lucide-react";
 import { Markdown } from "@/components/markdown";
 import { BackgroundActivity } from "@/components/chat/BackgroundActivity";
+import { ChatVideo } from "@/components/chat/ChatVideo";
 import { MessageRowsBoundary } from "@/components/chat/MessageRowsBoundary";
 import { WdatAuditPanel } from "@/components/WdatAuditPanel";
 import { DualTrackAuditPanel } from "@/components/DualTrackAuditPanel";
@@ -2668,16 +2669,7 @@ function ArtifactCard({ artifact }: { artifact: Extract<MessagePart, { kind: "ar
       {isAudio && <AudioPlayer src={url} />}
 
       {/* Video playback */}
-      {isVideo && (
-        <video
-          src={url}
-          controls
-          preload="metadata"
-          className="max-h-[32rem] w-full bg-black object-contain"
-        >
-          Your browser does not support inline video playback.
-        </video>
-      )}
+      {isVideo && <ChatVideo src={url} name={artifact.name} />}
 
       {/* JSON/Text Content Preview */}
       {(isJson || isText) && (

@@ -827,6 +827,13 @@ EVENT_SEVERITY: dict[str, str] = {
     # ADR-2315 projects: audit-first; fields in _EVENT_ALLOWLIST (ids and enums, never a path or free text)
     "project.plan_created":         "INFO",
     "project.created":              "INFO",
+    # Tagesstart plugin routes (core/console/corvin_console/routes/tagesstart_api.py): kinds and counts, never an entry's text
+    "tagesstart.entry_created":     "INFO",
+    "tagesstart.entry_changed":     "INFO",
+    "tagesstart.entry_deleted":     "INFO",
+    "tagesstart.examples_seeded":   "INFO",
+    "tagesstart.examples_removed":  "INFO",
+    "tagesstart.welcome_video":     "INFO",
     "project.adopted":              "INFO",
     "project.renamed":              "INFO",
     "project.settings_changed":     "WARNING",
@@ -4021,6 +4028,12 @@ _EVENT_ALLOWLIST: dict[str, frozenset[str]] = {
                                   "role", "classification", "access", "storage", "coalesced"}),
     # ADR-2321 Decision 14: never a path, never a workspace key
     "project.storage_changed": frozenset({"to", "outcome", "tenant_id"}),
+    # Tagesstart: the entry's kind, where it came from and a count - its title is personal and never recorded
+    **{
+        _et: frozenset({"outcome", "kind", "source", "via", "count", "to", "tenant_id"})
+        for _et in ("tagesstart.entry_created", "tagesstart.entry_changed", "tagesstart.entry_deleted",
+                    "tagesstart.examples_seeded", "tagesstart.examples_removed", "tagesstart.welcome_video")
+    },
     "project.relocated": frozenset({"project_id", "outcome", "tenant_id"}),
     "project.deleted": frozenset({"project_id", "outcome", "tenant_id"}),
     "project.trash_quarantined": frozenset({"entries", "outcome", "tenant_id"}),

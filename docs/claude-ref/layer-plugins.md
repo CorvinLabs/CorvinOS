@@ -2460,6 +2460,34 @@ the selection in component state instead of the URL.
 
 ---
 
+## Tagesstart — a marketplace plugin with a console host (ADR-2339)
+
+The marketplace plugin `plugin:buildin-knowledge_management-tagesstart` (Corvin-Marketplace
+`plugins/buildin/knowledge_management/tagesstart`, plugin decision `tagesstart-ADR-0001`) is a daily helper: goals,
+a shopping list, reminders and notes, typed or dictated. Not a default plugin — the website prompt
+(corvin-labs.com `journey/try-tagesstart/`) installs it. Same host pattern as CorvinTV (ADR-2267): the behaviour is the
+plugin's `src/tagesstart_core`, loaded by file path from the resolved marketplace directory; CorvinOS supplies the host.
+
+| Piece | Where |
+|---|---|
+| Routes `/v1/console/tagesstart/{state,overview,command,entries[/{id}],examples,sync,welcome-video}` | `core/console/corvin_console/routes/tagesstart_api.py` — session + CSRF on mutations, 404 unless installed AND enabled for the tenant, sync handlers (KB subprocesses run in the threadpool) |
+| Store | `<tenant_home>/plugins/data/tagesstart/store.json` (0600) — the plugin's truth |
+| KB mirror | one task per entry in the project `tagesstart` (template "Plugin and panel", ADR-2318; bound engine, ADR-2316 D8), else the tenant KB; a registered project with an unusable KB is a retried failure, never a switch to the tenant KB; delete = `kb task … cancelled`, done = `in_progress` → `done` |
+| Chat mirror ("Talks") | the chat "Tagesstart": `chat_runtime.record_side_turn(sess, prompt, reply, *, artifacts=None)` + `touch` — passes the pre-spawn gate like every side turn |
+| Welcome video | the plugin's `assets/tagesstart-intro.mp4` (CorvinTV renderer, voice onyx / tts-1-hd) copied into the chat workdir `outputs/` and posted as a video artifact; a bad source posts the reason instead (422 invalid, 502 unreachable / not an MP4) |
+| Panel | `web-next/src/pages/tagesstart.tsx` (`TagesstartPage` in `COMPONENTS_BY_NAME` + `lazy-pages.ts`); sidebar entry from the manifest (`console_panel`, icon `Sparkles`); dictation = `useVoiceInput` (Web Speech, else `/voice/transcribe`), read-aloud = `/voice/tts`; no microphone → the mic button is hidden and everything works by typing |
+| Chat video | `web-next/src/components/chat/ChatVideo.tsx` — every chat video shows a sentence instead of an empty player when the browser cannot play it |
+| Audit | `tagesstart.{entry_created,entry_changed,entry_deleted,examples_seeded,examples_removed,welcome_video}` — `requested` before, `applied`/`error` after, fail-closed (503); kind/source/count/outcome only, never an entry's text |
+| Proof | `web-next/tests/e2e-fresh/tagesstart-website-prompt.spec.ts` (+ `.voice.spec.ts`, fake microphone) on a fresh install, opt-in via `TAGESSTART_PROMPT_PAGE` (the website page) |
+
+Every step is resumable and idempotent: an entry is saved before its mirrors; an owed mirror is written by the next
+`sync` (every seed/command/delete and `POST …/sync`); `request_id` makes a repeated command return its first result;
+the examples are seeded once (stable keys).
+
+**Must NOT do:** move Tagesstart behaviour into CorvinOS (it stays in `tagesstart_core`) · write the chat's
+`turns.jsonl` from anywhere but the console process · let an unusable project KB fall back silently to the tenant KB ·
+put an entry's text into an audit record · post a video artifact for a source that failed its checks.
+
 ## Agent Conversations — no standalone page (CONCEPT-0001, ADR-2258)
 
 There is **no** `/console/app/agent-conversations` page any more: it was a Marketplace plugin panel

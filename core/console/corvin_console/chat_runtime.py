@@ -4857,10 +4857,17 @@ def _turns_path(tenant_id: str, sid: str) -> Path:
     return _store_dir(tenant_id) / f"{sid}.turns.jsonl"
 
 
-def record_side_turn(sess: "WebChatSession", prompt: str, reply: str) -> None:
+def record_side_turn(sess: "WebChatSession", prompt: str, reply: str, *,
+                     artifacts: list[dict[str, Any]] | None = None) -> None:
     """Persist a turn the OS session never ran — a console slash command the
-    dispatcher answered deterministically (/plugin-builder, /help, …) — so the
+    dispatcher answered deterministically (/plugin-builder, /help, …) or a
+    plugin's entry (Tagesstart, ``routes/tagesstart_api.py``) — so the
     session ledger (ADR-2102) still knows it: ``cli_spawned=False``, never live.
+
+    ``artifacts``: extra assistant parts of the shape ``_scan_turn_artifacts``
+    produces (``{"kind": "artifact", "name", "path" (relative to the session
+    workdir), "mime", "size", "label"?}``) - the chat renders them as cards
+    (a video as a player) and serves them from the workdir only.
 
     The ledger re-supplies the user's text into later system prompts, so it
     passes the same pre-spawn gate a turn would, against the engine that will
@@ -4874,7 +4881,7 @@ def record_side_turn(sess: "WebChatSession", prompt: str, reply: str) -> None:
         refusal = "gate unavailable"
     try:
         _append_turn(sess, "user", [{"kind": "text", "text": prompt}])
-        _append_turn(sess, "assistant", [{"kind": "text", "text": reply}],
+        _append_turn(sess, "assistant", [{"kind": "text", "text": reply}, *(artifacts or [])],
                      gate_refused="side_turn" if refusal is not None else None,
                      cli_spawned=False)
     except Exception:  # noqa: BLE001
