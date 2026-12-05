@@ -24,6 +24,11 @@ Commands (SPEC is a JSON file path, or - for stdin):
     verify  SPEC                    prove installed, enabled, in the sidebar manifest, fields set
                                     (or --plugin ID instead of SPEC)
 
+Ready-made marketplace plugins (NAME: tagesstart) - install instead of building a card:
+    ready-preview NAME [--lang L]           read-only: what exists, the invented example, the plan
+    ready-build   NAME --consent [--lang L] project + install/enable + examples + welcome video +
+                                            one example sentence + check, in that order
+
 Environment: CORVIN_URL (default http://127.0.0.1:8765), CORVIN_DIR (the Corvin checkout; default:
 the checkout this script lives in, else ~/CorvinOS), CORVIN_PLUGIN_SOURCE (a private ``plugins``
 directory; default <checkout>/../CorvinOS-Apps/plugins).
@@ -470,11 +475,146 @@ def cmd_verify(c: Console, s: dict) -> int:
     return 0 if all(ok for _, ok in checks) else 1
 
 
+# ------------------------------------------------------------------------------------- ready-made
+# Marketplace plugins the skill sets up instead of building a card. Only Tagesstart today; its console
+# routes live in core/console/corvin_console/routes/tagesstart_api.py.
+READY = {
+    "tagesstart": {
+        "index_id": "plugin:buildin-knowledge_management-tagesstart",
+        "title": "Tagesstart", "project_id": "tagesstart",
+        "sentence": {"de": "Erinnere mich morgen um neun an den Zahnarzt",
+                     "en": "Remind me tomorrow at 9 to call the dentist"},
+        "invented": {"de": "Erinnere mich am Montag um acht an die Mülltonne",
+                     "en": "Remind me on Monday at 8 to put out the bins"},
+    },
+}
+
+
+def _ready(name: str) -> dict:
+    if name not in READY:
+        raise Fail(2, f"unknown ready-made plugin {name!r} - known: {', '.join(READY)}")
+    return READY[name]
+
+
+def _ensure_project(c: Console, project_id: str, title: str) -> None:
+    if c.call("GET", f"/projects/{project_id}")[0] == 200:
+        out(f"Project '{project_id}' exists - skipped.")
+        return
+    tries = int(os.environ.get("BUILD_PLUGIN_PLAN_TRIES", "60"))
+    body = {"template": "plugin-and-panel", "title": title, "project_id": project_id}
+    code, res = 0, None
+    for _ in range(tries):
+        code, res = c.call("POST", "/projects/plan", body)
+        if code in (200, 201):
+            break
+        out(f"Waiting for project templates and knowledge base (HTTP {code}) ...")
+        time.sleep(3)
+    if code not in (200, 201) or not isinstance(res, dict) or "plan_id" not in res:
+        raise Fail(1, f"project cannot be planned (HTTP {code}): {_detail(res)}")
+    code, res = c.call("POST", "/projects", {"plan_id": res["plan_id"]})
+    if code == 409:
+        out(f"Project '{project_id}' exists - skipped.")
+    elif code in (200, 201):
+        out(f"Project '{title}' created - with knowledge base and task board.")
+    else:
+        raise Fail(1, f"project not created (HTTP {code}): {_detail(res)}")
+
+
+def cmd_ready_preview(c: Console, name: str, lang: str) -> int:
+    r = _ready(name)
+    out("PREVIEW - nothing is changed.")
+    out(f"Ready-made plugin: {r['title']} from the Corvin marketplace ({r['index_id']}) - not built by you, "
+        "installed from the marketplace (a first-party Corvin plugin).")
+    out(f"Invented example task: \"{r['invented'][lang]}\" -> would add a reminder in the {r['title']} panel, "
+        f"a task in the project '{r['project_id']}' and an entry in the chat '{r['title']}'.")
+    code, _ = c.call("GET", f"/api/v1/marketplace/plugins/{r['index_id']}")
+    out("Marketplace: " + ("plugin found." if code == 200 else f"plugin NOT found (HTTP {code})."))
+    installed = c.call("GET", f"/{name}/state")[0] == 200
+    out(f"{r['title']}: " + ("already installed and enabled." if installed else "not installed yet."))
+    out(f"Project '{r['project_id']}': " + ("exists." if c.call("GET", f"/projects/{r['project_id']}")[0] == 200
+                                             else "not there yet."))
+    out(f"Plan: 1 project from the 'Plugin and panel' template - 2 install and enable {r['title']} - 3 marked example "
+        f"entries - 4 CorvinTV welcome video in the chat '{r['title']}' - 5 try one sentence: "
+        f"\"{r['sentence'][lang]}\" - 6 check")
+    return 0 if code == 200 else 1
+
+
+def cmd_ready_build(c: Console, name: str, lang: str) -> int:
+    r = _ready(name)
+    base = c.base
+    out("== Step 1 project")
+    _ensure_project(c, r["project_id"], r["title"])
+    out("== Step 2 install and enable")
+    if c.call("GET", f"/{name}/state")[0] == 200:
+        out(f"{r['title']} is already installed and enabled - skipped.")
+    else:
+        code, res = c.call("POST", f"/api/v1/marketplace/plugins/{r['index_id']}/install",
+                           {"wait": True, "enable_after_install": True}, timeout=300)
+        if not isinstance(res, dict) or res.get("status") != "completed":
+            raise Fail(1, f"install failed (HTTP {code}): {_detail(res)}")
+        out(f"Installed: {res.get('status')} | enabled: {res.get('enabled')}")
+        for _ in range(int(os.environ.get("BUILD_PLUGIN_READY_TRIES", "30"))):
+            if c.call("GET", f"/{name}/state")[0] == 200:
+                break
+            time.sleep(1)
+        else:
+            raise Fail(1, f"{r['title']} is not active after the install: {_detail(res)}")
+        out(f"{r['title']} is active - the entry '{r['title']}' appears in the sidebar (within 15 seconds).")
+    out("== Step 3 example entries (marked, removable)")
+    code, res = c.call("POST", f"/{name}/examples")
+    if code != 201 or not isinstance(res, dict):
+        raise Fail(1, f"examples not created (HTTP {code}): {_detail(res)}")
+    st = res.get("state") or {}
+    out(f"New: {res.get('created')} | examples shown: {st.get('examples')} | knowledge base: {st.get('kb_target') or 'none'}")
+    out("== Step 4 CorvinTV welcome video")
+    code, res = c.call("POST", f"/{name}/welcome-video", {}, timeout=300)
+    if code != 201 or not isinstance(res, dict):
+        raise Fail(1, f"video not available (HTTP {code}) - the chat shows the reason instead: {_detail(res)}")
+    out(f"Video in the chat '{r['title']}': {base}/console/app/chat/{res.get('sid')}"
+        + (" (already there)" if res.get("repeated") else ""))
+    out("== Step 5 one example sentence")
+    sentence = r["sentence"][lang]
+    code, res = c.call("POST", f"/{name}/command", {"text": sentence, "source": "prompt", "lang": lang,
+                                                    "request_id": f"corvin-skill-example-{lang}"})
+    if code != 201 or not isinstance(res, dict):
+        raise Fail(1, f"sentence not taken (HTTP {code}): {_detail(res)}")
+    out(f"You: {sentence}")
+    out(f"Corvin: {res.get('reply')}" + (" (already there)" if res.get("repeated") else ""))
+    titles = {str(e.get("title")) for e in (res.get("entries") or []) if isinstance(e, dict)}
+    out("== Step 6 check")
+    code, res = c.call("POST", f"/{name}/sync")
+    if code != 200 or not isinstance(res, dict):
+        raise Fail(1, f"{r['title']} does not answer (HTTP {code}): {_detail(res)}")
+    s = res.get("state") or {}
+    code, chats = c.call("GET", "/chat/sessions")
+    chats = chats.get("sessions", []) if isinstance(chats, dict) else []
+    entries = s.get("entries") or []
+    checks = [
+        (f"panel: the entry from the example sentence is there ({', '.join(sorted(titles)) or '-'})",
+         bool(titles) and any(e.get("title") in titles for e in entries)),
+        (f"panel: marked examples ({s.get('examples')} shown)", bool(s.get("examples_seeded"))),
+        (f"task board: every entry in the knowledge base ({s.get('kb_target')})",
+         s.get("kb_target") is not None and (s.get("kb") or {}).get("ok", 0) == len(entries)),
+        (f"chats: the chat '{r['title']}' exists",
+         any(x.get("sid") == s.get("talk_sid") and x.get("title") == r["title"] for x in chats)),
+        ("chats: welcome video posted", (s.get("video") or {}).get("state") == "posted"),
+        ("nothing left open", s.get("owed") == 0),
+    ]
+    for label, ok in checks:
+        out(("OK      " if ok else "MISSING ") + label)
+    out(f"Panel: {base}/console/app/{name}")
+    out(f"Chat: {base}/console/app/chat/{s.get('talk_sid')}")
+    out(f"Tasks: {base}/console/app/initiatives?scope=project:{r['project_id']}")
+    return 0 if all(ok for _, ok in checks) else 1
+
+
 # ------------------------------------------------------------------------------------- main
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="build_plugin.py", description=__doc__.split("\n\n")[0])
-    ap.add_argument("command", choices=("preview", "build", "project", "plugin", "seed", "set", "verify"))
-    ap.add_argument("spec", nargs="?", help="spec JSON file, or - for stdin")
+    ap.add_argument("command", choices=("preview", "build", "project", "plugin", "seed", "set", "verify",
+                                        "ready-preview", "ready-build"))
+    ap.add_argument("spec", nargs="?", help="spec JSON file, or - for stdin (ready-*: the plugin name)")
+    ap.add_argument("--lang", choices=("de", "en"), default="en", help="ready-*: language of the example sentence")
     ap.add_argument("--plugin", help="set/verify only: the plugin id, instead of a spec")
     ap.add_argument("--consent", action="store_true",
                     help="the user answered 'weiter'/'continue' after the preview: enabling a community plugin is consented")
@@ -484,6 +624,13 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--text")
     a = ap.parse_args(argv)
     try:
+        if a.command.startswith("ready-"):
+            _ready(a.spec or "")
+            if a.command == "ready-build" and not a.consent:
+                raise Fail(5, "refused: this installs and enables a marketplace plugin - only after the user "
+                              "agreed to the preview (then pass --consent)")
+            c = Console()
+            return (cmd_ready_preview if a.command == "ready-preview" else cmd_ready_build)(c, a.spec, a.lang)
         if a.spec:
             s = load_spec(a.spec)
         elif a.plugin and a.command in ("set", "verify"):

@@ -10,6 +10,8 @@ be implied as available).
 """
 from __future__ import annotations
 
+from pathlib import Path
+
 try:
     import capability_registry as _reg  # type: ignore[import-not-found]
 except ImportError:
@@ -20,6 +22,11 @@ except ImportError:
         _sys.path.insert(0, str(_here))
     import capability_registry as _reg  # type: ignore[import-not-found]
 
+
+# <checkout>/corvin_operator/cowork/lib/capability_map.py -> <checkout>. In a wheel
+# install this is the vendored tree, which carries no .claude/ - skill entries then
+# render nothing (see _skill_md).
+_REPO_ROOT = Path(__file__).resolve().parents[3]
 
 _MARKER = "**What CorvinOS can do (generated — see ADR-0190, do not hand-edit)**"
 
@@ -43,6 +50,16 @@ def _server_key_from_tool_names(tool_names: tuple[str, ...]) -> str | None:
             if "__" in rest:
                 return rest.split("__", 1)[0]
     return None
+
+
+def _skill_md(cap) -> Path | None:
+    """Absolute SKILL.md of a capability that IS a shipped skill, or None when the
+    capability is no skill or the file is not on this install."""
+    rel = getattr(cap, "skill", None)
+    if not rel:
+        return None
+    md = (_REPO_ROOT / rel / "SKILL.md")
+    return md if md.is_file() else None
 
 
 def render_capability_map(
@@ -88,6 +105,15 @@ def render_capability_map(
     wired_lines: list[str] = []
     for cap in _reg.capabilities_by_status("wired"):
         if cap.persona_flag is not None and not flags.get(cap.persona_flag, False):
+            continue
+        if getattr(cap, "skill", None):
+            md = _skill_md(cap)
+            if md is None:
+                continue  # never point at a file this install does not have
+            wired_lines.append(
+                f"- **{cap.domain}** — {cap.one_liner} When the user asks for this, "
+                f"read `{md}` with your file tool and follow it exactly (it runs its own "
+                "bundled script; this works with any engine and from any folder).")
             continue
         if cap.persona_flag is None and available_servers is not None:
             key = _server_key_from_tool_names(cap.tool_names)

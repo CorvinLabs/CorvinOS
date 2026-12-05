@@ -72,12 +72,20 @@ class Capability:
     test_file: str | None = None
     """Path (relative to repo root) proving this entry is real."""
 
+    skill: str | None = None
+    """Repo-relative directory of a Claude Code skill that ships with the checkout
+    (``.claude/skills/<name>``) and IS this capability: the map names the absolute
+    path of its SKILL.md, resolved at render time, so any engine - with or without
+    Claude Code's own skill discovery, from any working directory - can read and
+    follow it. Rendered only while that file exists (a wheel install without the
+    checkout's ``.claude/`` shows nothing rather than a dead path)."""
+
     def __post_init__(self) -> None:
         if self.status == "wired":
             if not self.one_liner:
                 raise ValueError(f"Capability {self.id!r}: status='wired' requires one_liner")
-            if not self.tool_names:
-                raise ValueError(f"Capability {self.id!r}: status='wired' requires tool_names")
+            if not self.tool_names and not self.skill:
+                raise ValueError(f"Capability {self.id!r}: status='wired' requires tool_names or a skill")
         else:
             if not self.not_yet_note:
                 raise ValueError(
@@ -191,6 +199,25 @@ CAPABILITIES: tuple[Capability, ...] = (
         persona_flag=None,
         mcp_server="mcp_manager catalog: imagegen-zero-config",
         tool_names=("mcp__imagegen-zero-config__generate_image",),
+    ),
+
+    Capability(
+        # A shipped skill, not an MCP tool: the capability is the instructions plus
+        # the bundled stdlib script they run (Bash), so it needs no MCP server and
+        # no persona flag. The map gives the absolute SKILL.md path - that is what
+        # makes it reachable for engines and working directories where Claude
+        # Code's skill discovery does not find <checkout>/.claude/skills.
+        id="plugins.from_idea",
+        domain="Own plugins",
+        status="wired",
+        one_liner=(
+            "Build the user's own plugin from just an idea - a card with its own sidebar panel "
+            "(e.g. 'build me a card that shows ...', 'I'd like a little helper for ...', also "
+            "without the word plugin) - or set up the ready-made Tagesstart plugin from the "
+            "marketplace. Preview first; nothing changes before the user agrees."
+        ),
+        skill=".claude/skills/corvin-plugin-from-idea",
+        test_file="tests/skills/test_corvin_plugin_from_idea_skill.py",
     ),
 
     # ── Planned (ADR-0190 M7) — not yet chat-reachable. Registered so

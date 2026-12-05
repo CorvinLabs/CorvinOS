@@ -9,7 +9,11 @@ run (CORVIN_HOME = <checkout>/.corvin). These tests pin what makes it loadable a
 * body and description pass the SkillForge linter (prompt injection / secrets / persona boundary,
   16 KiB body cap) - a planted injection line is rejected;
 * the bundled script parses as Python 3.11 and behaves at its CLI boundary (a real subprocess): invalid
-  input exit 2, no console exit 3, a mutating command without --consent exit 5 - none of them writes.
+  input exit 2, no console exit 3, a mutating command without --consent exit 5 - none of them writes;
+  the same for the ready-made mode (``ready-preview``/``ready-build tagesstart``);
+* Corvin's capability map (ADR-0190, capability ``plugins.from_idea``) names the absolute SKILL.md
+  path while the file exists and nothing when it does not - so the skill is used without Claude Code's
+  own discovery (another engine, a working directory outside the checkout).
 """
 from __future__ import annotations
 
@@ -81,8 +85,11 @@ def test_shipped_skill_is_valid():
     fm, body = parse_skill(SKILL_MD.read_text(encoding="utf-8"), SKILL_DIR.name)
     assert fm["name"] == "corvin-plugin-from-idea"
     assert len(body.encode()) <= 16384
-    for marker in ("HALT", "--consent", "weiter", "build_plugin.py"):
+    for marker in ("HALT", "--consent", "weiter", "build_plugin.py", "ready-build tagesstart", "not now"):
         assert marker in body
+    desc = fm["description"]
+    for trigger in ("little helper", "card", "Tagesstart", "Bau mir", "without the word plugin"):
+        assert trigger in desc, trigger
 
 
 @pytest.mark.parametrize("mutate, why", [
@@ -172,3 +179,48 @@ def test_bound_consent_passes_the_gate(tmp_path):
     unreachable console (exit 3), i.e. the gate itself let it through."""
     code, out = _run(tmp_path, "build", "spec.json", "--consent", "--expect", "week_card", spec=GOOD)
     assert code == 3, out
+
+
+@pytest.mark.parametrize("args, code, needle", [
+    (("ready-build", "tagesstart"), 5, "--consent"),
+    (("ready-build", "tagesstart", "--lang", "de"), 5, "--consent"),
+    (("ready-preview", "other"), 2, "unknown ready-made plugin"),
+    (("ready-build", "other", "--consent"), 2, "unknown ready-made plugin"),
+    (("ready-preview", "tagesstart"), 3, "not reachable"),            # gate passed, console absent
+    (("ready-build", "tagesstart", "--consent"), 3, "not reachable"),  # positive control for the consent gate
+])
+def test_ready_made_mode_cli_boundary(tmp_path, args, code, needle):
+    rc, out = _run(tmp_path, *args)
+    assert rc == code and needle in out and out.startswith("ERROR:"), out
+
+
+def _capability_map(monkeypatch, root: Path | None = None) -> str:
+    lib = REPO / "corvin_operator" / "cowork" / "lib"
+    monkeypatch.syspath_prepend(str(lib))
+    for mod in ("capability_map", "capability_registry"):
+        sys.modules.pop(mod, None)
+    import capability_map  # noqa: PLC0415
+    if root is not None:
+        monkeypatch.setattr(capability_map, "_REPO_ROOT", root)
+    return capability_map.render_capability_map(forge_enabled=True, available_servers=set())
+
+
+def test_capability_map_names_the_skill_file(monkeypatch):
+    text = _capability_map(monkeypatch)
+    assert f"`{SKILL_MD}`" in text and "**Own plugins**" in text
+
+
+def test_capability_map_omits_a_skill_this_install_does_not_have(monkeypatch, tmp_path):
+    text = _capability_map(monkeypatch, tmp_path)
+    assert "**Own plugins**" not in text and "SKILL.md" not in text
+    assert "**Forge (Tool Generation)**" in text  # positive control: the rest of the map still renders
+
+
+def test_assistant_persona_carries_the_hint(monkeypatch):
+    lib = REPO / "corvin_operator" / "cowork" / "lib"
+    monkeypatch.syspath_prepend(str(lib))
+    for mod in ("resolver", "capability_map", "capability_registry"):
+        sys.modules.pop(mod, None)
+    import resolver  # noqa: PLC0415
+    merged = resolver.resolve("assistant", overrides={})
+    assert str(SKILL_MD) in (merged.get("append_system") or "")

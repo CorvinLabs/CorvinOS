@@ -1157,18 +1157,37 @@ Private plugins do not appear in the browse list (the index is public); they are
 (`POST /v1/console/api/v1/marketplace/plugins/plugin:<tier>-<category>-<name>/install`).
 Proof: `core/console/tests/test_adr_2331_private_plugin_sources_e2e.py`.
 
-**Skill `corvin-plugin-from-idea` (2026-12-05).** The checkout ships ONE Claude Code skill,
-`.claude/skills/corvin-plugin-from-idea/` (`.gitignore` tracks exactly that directory under `.claude/`). Claude Code
-finds it from every directory below the checkout, which is where the Corvin chat workers run (CORVIN_HOME =
-`<checkout>/.corvin`), so a one-sentence request in the console chat or a Claude Code session inside the checkout
-uses it with no operator step; outside the checkout a prompt names the file path. It builds a data-only private
-plugin exactly as above: `scripts/build_plugin.py` (stdlib only; `preview`, `build --consent --expect <id>`,
-`project`, `plugin`, `seed`, `set`, `verify`; exit 2 input, 3 no console/checkout, 4 collision, 5 consent missing or
-not bound to the previewed id) writes `plugin.yaml` into `../CorvinOS-Apps/plugins/contributor/<category>/<id>/`
-(override `CORVIN_PLUGIN_SOURCE`), installs it by index id, enables it with `consent_granted` only after the user
-answered the preview with "weiter", seeds marked examples and checks `/capabilities/manifest`. It refuses an id a
-trusted plugin or another file already holds, and instruction- or shell-shaped card text. Proof:
-`tests/skills/test_corvin_plugin_from_idea_skill.py` (frontmatter/linter/CLI boundary, with negative controls).
+**Skill `corvin-plugin-from-idea` (2026-12-05, used automatically since 2026-12-05).** The checkout ships ONE
+Claude Code skill, `.claude/skills/corvin-plugin-from-idea/` (`.gitignore` tracks exactly that directory under
+`.claude/`). A user needs no skill name and no file path: a natural request in any language ("build me a card that
+shows ...", "I'd like a little helper for ...", "Set up Tagesstart for me") is enough. Two ways lead to it, both
+from the same files:
+- Claude Code discovers it from every directory below the checkout, which is where the console and bridge chat
+  workers run (CORVIN_HOME = `<checkout>/.corvin`).
+- Corvin's capability map (ADR-0190, `corvin_operator/cowork/lib/capability_map.py`, injected into the `assistant`
+  persona every console and unpinned bridge turn resolves) carries the entry **Own plugins**
+  (`capability_registry.py`, id `plugins.from_idea`, new field `skill`) with the ABSOLUTE path of `SKILL.md`,
+  resolved at render time. That reaches engines without Claude Code's skill discovery and working directories outside
+  the checkout. The entry renders only while the file exists (a wheel install without `.claude/` shows nothing, never
+  a dead path); a chat the operator restricted gets no capability map at all.
+  `test_capability_registry_matches_reality.py` fails when the path or the frontmatter name is wrong.
+
+Mode A builds a data-only private plugin: `scripts/build_plugin.py` (stdlib only; `preview`,
+`build --consent --expect <id>`, `project`, `plugin`, `seed`, `set`, `verify`; exit 2 input, 3 no console/checkout,
+4 collision, 5 consent missing or not bound to the previewed id) writes `plugin.yaml` into
+`../CorvinOS-Apps/plugins/contributor/<category>/<id>/` (override `CORVIN_PLUGIN_SOURCE`), installs it by index id,
+enables it with `consent_granted` only after the user agreed to the preview (an explicit yes in any language;
+"no", "not now", a question or a change request build nothing), seeds marked examples and checks
+`/capabilities/manifest`. Every choice the user did not make is listed as an assumption in the preview. It refuses
+an id a trusted plugin or another file already holds, and instruction- or shell-shaped card text. Mode B sets up the
+ready-made marketplace plugin Tagesstart instead of building a card: `ready-preview tagesstart` (read-only) and
+`ready-build tagesstart --consent [--lang de|en]` - project from the template, install with
+`enable_after_install`, marked examples, the CorvinTV welcome video in the chat "Tagesstart", one example sentence via
+`/tagesstart/command` (fixed `request_id`, so a rerun adds nothing) and a check; the website's Tagesstart prompt is
+one natural sentence since then. Proof: `tests/skills/test_corvin_plugin_from_idea_skill.py`
+(frontmatter/linter/CLI boundary, both modes, capability-map entry present/absent, with negative controls) and
+`corvin_operator/bridges/shared/test_adapter_capability_skill_hint.py` (a bridge turn through `process_one`: the
+system-prompt file names the path; a restricted chat does not).
 
 **Discovery lists every indexed plugin (amendment 2026-09-21).** It used to
 drop every contributor-tier entry unless the `marketplace_rollout_pct` flag was

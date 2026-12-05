@@ -253,6 +253,17 @@ def main() -> int:
         if cap.status != "wired":
             continue
 
+        # ── A shipped skill must be a real, tracked Claude Code skill ────
+        if getattr(cap, "skill", None):
+            md = REPO_ROOT / cap.skill / "SKILL.md"
+            expect(md.is_file(), f"capability {cap.id!r}: skill file {cap.skill}/SKILL.md exists")
+            if md.is_file():
+                head = md.read_text(encoding="utf-8").split("\n---\n", 1)[0]
+                expect(f"\nname: {Path(cap.skill).name}\n" in head + "\n",
+                       f"capability {cap.id!r}: SKILL.md frontmatter name equals its directory")
+            if not cap.tool_names:
+                continue
+
         # ── Tool names must appear in the subsystem's real source ────────
         _matches = [p for p in _SUBSYSTEM_ROOTS if cap.id.startswith(p)]
         matched_prefix = max(_matches, key=len) if _matches else None
