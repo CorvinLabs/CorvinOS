@@ -16,8 +16,13 @@ backtests/
 venv
 *.bak
 
-# Local Claude Code session state (per-checkout, never committed)
-.claude/
+# Local Claude Code session state (per-checkout, never committed) - except the skills that ship
+# with every checkout: Claude Code finds <checkout>/.claude/skills/ from any directory below the
+# checkout, which is where the Corvin chat workers run (CORVIN_HOME = <checkout>/.corvin).
+.claude/*
+!.claude/skills/
+.claude/skills/*
+!.claude/skills/corvin-plugin-from-idea/
 
 # LDD write-probe artifact (transient, written at session start)
 .ldd_probe_tmp.txt
