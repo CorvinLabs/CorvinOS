@@ -1212,6 +1212,20 @@ helper. Three declarative parts, no plugin code:
   records the run (`POST /v1/console/plugins/{id}/agent-runs`); `feedback --plugin <id> --rating 1-5 [--lesson T]`
   keeps the lesson in the card (the consumer: the next run reads it) and sends the rating to
   `POST /v1/console/skills/{skill}/rating`.
+- **A helper's job asked for without its name (2026-12-05).** Measured on a fresh install: a console turn sees
+  neither the helper's SkillForge skill (the CEL skill stage runs only with `vibe_engineering` +
+  `vibe_engineering_active`, both OFF there; the `skill-forge` Claude Code plugin that would discover the
+  `skills/dyn/` mirror is not enabled) nor any list of helpers - the bootstrap grade is not the gap
+  (`n_grades` is 1). So "Draft the commit message ... for this diff summary" was answered directly and the next
+  rating was lost. The skill's description and the capability-map line now name such a request (a task or a
+  question), section 0 sends it through `build_plugin.py helpers` (one `HELPER <id> | <title> | job: ... |
+  ready|not usable: ...` line per agent card in the plugin source, job read from the skill's `## Job`; `HELPERS
+  none` without contacting the console when there is none; exit 3 without console/checkout): exactly one fits ->
+  name it and run it, several -> ask, none -> answer normally. A bare rating right after a helper's run in the
+  chat is that helper's feedback; without a run the chat asks which result it is about. The helper skill's first
+  line - its description - now carries the job. Limit: a request that does not trigger this skill still bypasses
+  the helper (1 of 5 unnamed requests in the fresh-install run); only a per-install list of helpers in the
+  turn's prompt (core) would close that.
 `POST /plugins/{id}/agent-runs` (ADR-2341) writes one `skill_executed` learning event (chain first via
 `event_store.EventStore.write_event`, ids only: `plugin_id`, `run_id`) and answers 201 only for an enabled plugin
 whose declared loop names that `owner_skill` (else 422), a skill present in the tenant's SkillForge registry (else

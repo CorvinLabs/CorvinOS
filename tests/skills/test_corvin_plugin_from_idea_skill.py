@@ -285,3 +285,139 @@ def test_agent_card_manifest_declares_one_loop_owned_by_its_skill(tmp_path, monk
     (d / "plugin.yaml").write_text(text)
     assert mod.agent_of("week_card")["skill"] == "assistant.agent_week_card"
     assert mod.own_cards(s)[0][0] == "week_card"
+
+
+# ---------------------------------------------------------------- a helper asked for by its job, not its name
+# Measured on a fresh install (2026-12-05): a console turn sees neither the helper's SkillForge skill (the CEL
+# skill stage is behind vibe_engineering, OFF there; the skill-forge Claude Code plugin is not enabled) nor
+# any list of helpers - only this skill's description and the capability map. So the description names the
+# unnamed job request, section 0 routes it through `helpers`, and `helpers` lists what exists.
+
+def _bp(name: str):
+    import importlib.util  # noqa: PLC0415
+    spec = importlib.util.spec_from_file_location(name, SCRIPT)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_description_and_body_cover_a_job_asked_without_a_helper_name():
+    fm, body = parse_skill(SKILL_MD.read_text(encoding="utf-8"), SKILL_DIR.name)
+    desc = fm["description"]
+    assert len(desc) <= 1024, len(desc)
+    assert "without naming a helper" in desc and "checks the user's helpers first" in desc
+    assert "as a task or a question" in desc  # a question was missed in the fresh-install run
+    sec0 = body[body.index("## 0."):body.index("## What the user gets")]
+    for needle in ("A helper's job without its name", "is this CI failure", "run `helpers`", "Exactly one",
+                   "Several fit -> ask", "HELPERS none", "general\n  question"):
+        assert needle in sec0, needle
+    sec4b = body[body.index("## 4b."):body.index("## 5.")]
+    for needle in ("build_plugin.py\" helpers", "A bare rating", "never guess"):
+        assert needle in sec4b, needle
+
+
+def _agent_card(tmp_path: Path, mod, pid: str, title: str, job: str) -> None:
+    spec = {**GOOD, "title": title, "plugin_id": pid, "agent": {"job": job, "steps": ["Ask.", "Draft."]}}
+    p = tmp_path / f"{pid}.json"
+    p.write_text(json.dumps(spec), encoding="utf-8")
+    d = tmp_path / "plugins" / "contributor" / "productivity" / pid
+    d.mkdir(parents=True)
+    (d / "plugin.yaml").write_text(mod.manifest(mod.load_spec(str(p))), encoding="utf-8")
+
+
+def test_helpers_without_any_helper_answers_none_without_the_console(tmp_path, monkeypatch):
+    """The common case (no helper built) must stay cheap: no console contact - CORVIN_URL points at a
+    closed port, so any contact would end in exit 3. A plain card and a foreign file are no helpers."""
+    code, out = _run(tmp_path, "helpers")
+    assert code == 0 and out.startswith("HELPERS none"), out
+    mod = _bp("build_plugin_helpers_none")
+    monkeypatch.setenv("CORVIN_PLUGIN_SOURCE", str(tmp_path / "plugins"))
+    d = tmp_path / "plugins" / "contributor" / "productivity" / "week_card"
+    d.mkdir(parents=True)
+    (d / "plugin.yaml").write_text(mod.manifest(mod.load_spec(str((lambda p: (p.write_text(json.dumps(GOOD)), p)[1])(tmp_path / "g.json")))))
+    f = tmp_path / "plugins" / "contributor" / "memory" / "notes"
+    f.mkdir(parents=True)
+    (f / "plugin.yaml").write_text('plugin_id: notes\n    owner_skill: "assistant.agent_notes"\n')
+    code, out = _run(tmp_path, "helpers")
+    assert code == 0 and out.startswith("HELPERS none"), out
+
+
+def test_helpers_with_a_helper_needs_the_console(tmp_path, monkeypatch):
+    mod = _bp("build_plugin_helpers_down")
+    monkeypatch.setenv("CORVIN_PLUGIN_SOURCE", str(tmp_path / "plugins"))
+    _agent_card(tmp_path, mod, "pr_drafter", "PR Drafter", "Draft the PR text from a diff summary.")
+    code, out = _run(tmp_path, "helpers")
+    assert code == 3 and out.startswith("ERROR:") and "not reachable" in out, out
+
+
+def test_helpers_without_a_checkout_exits_3(tmp_path):
+    e = {k: v for k, v in os.environ.items() if not k.startswith("CORVIN_")}
+    e["CORVIN_DIR"] = str(tmp_path / "nowhere")
+    p = subprocess.run([sys.executable, str(SCRIPT), "helpers"], cwd=tmp_path, env=e,
+                       capture_output=True, text=True, timeout=60)
+    assert p.returncode == 3 and "no Corvin checkout" in p.stdout, p.stdout
+
+
+def test_helpers_lists_each_helper_with_its_job_and_state(tmp_path, monkeypatch):
+    """Through the real CLI against a stub console over HTTP: one ready helper, one whose plugin was
+    removed, one disabled, one whose skill is gone - each named with its job and why it cannot run."""
+    import http.server  # noqa: PLC0415
+    import threading  # noqa: PLC0415
+    mod = _bp("build_plugin_helpers_list")
+    monkeypatch.setenv("CORVIN_PLUGIN_SOURCE", str(tmp_path / "plugins"))
+    jobs = {"pr_drafter": "Draft the commit message and PR description from a diff summary.",
+            "ci_triage": "Sort a failed CI run into flaky or real.",
+            "week_note": "Draft the weekly note.", "meal_plan": "Plan the meals."}
+    for pid, job in jobs.items():
+        _agent_card(tmp_path, mod, pid, pid.replace("_", " ").title(), job)
+    plugins = {"pr_drafter": {"enabled": True}, "week_note": {"enabled": False}, "meal_plan": {"enabled": True}}
+    skills = {f"assistant.agent_{p}" for p in ("pr_drafter", "ci_triage", "week_note")}
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_GET(self):  # noqa: N802
+            p = self.path.split("?")[0].removeprefix("/v1/console")
+            code, body = 404, {"detail": "not found"}
+            if p == "/auth/local-login":
+                code, body = 200, {}
+            elif p == "/auth/whoami":
+                code, body = 200, {"csrf_token": "t"}
+            elif p.startswith("/plugins/") and p[9:] in plugins:
+                code, body = 200, plugins[p[9:]]
+            elif p.startswith("/skills/") and p[8:] in skills:
+                pid = p[8:].removeprefix("assistant.agent_")
+                spec = mod.load_spec(str(tmp_path / f"{pid}.json"))
+                code, body = 200, {"body_preview": mod.agent_body(spec)}
+            raw = json.dumps(body).encode()
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        code, out = _run(tmp_path, "helpers", CORVIN_URL=f"http://127.0.0.1:{srv.server_address[1]}")
+    finally:
+        srv.shutdown()
+    lines = {ln.split(" | ")[0]: ln for ln in out.splitlines() if ln.startswith("HELPER ")}
+    assert code == 0, out
+    assert set(lines) == {f"HELPER {p}" for p in jobs}, out
+    assert lines["HELPER pr_drafter"].endswith("| ready") and jobs["pr_drafter"] in lines["HELPER pr_drafter"]
+    assert lines["HELPER ci_triage"].endswith("not usable: not installed"), out
+    assert lines["HELPER week_note"].endswith("not usable: disabled"), out
+    assert lines["HELPER meal_plan"].endswith("its skill is missing - build it again"), out
+    assert "job: (unknown)" in lines["HELPER meal_plan"]
+
+
+def test_helper_skill_description_line_names_the_job(tmp_path, monkeypatch):
+    """The server takes the body's first line as the skill's description - it must say what the helper
+    does, not only its title (it read 'Commit & PR Drafter - helper of the card ...' before)."""
+    mod = _bp("build_plugin_desc")
+    agent = {**GOOD, "agent": {"job": "Draft the weekly note.", "steps": ["Ask.", "Draft."]}}
+    s = mod.load_spec(str((lambda p: (p.write_text(json.dumps(agent)), p)[1])(tmp_path / "a.json")))
+    first = mod.agent_body(s).splitlines()[0]
+    assert first == "# Week Card - helper of the card week_card: Draft the weekly note.", first
