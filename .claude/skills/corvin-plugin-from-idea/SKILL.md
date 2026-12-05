@@ -175,7 +175,10 @@ code; a restart changes nothing. They can ask you to change a field, which you d
 ## 4b. Run or rate an agent card
 
 Only for cards built with an `agent` block (the preview listed them as helpers). Running is not a build:
-no preview, no HALT - the user asked for the job.
+no preview, no HALT - the user asked for the job. Set `PY` exactly as in section 2 and call the script
+only in the form shown here, `"$PY" "<script path>" ...` - never as `python3 build_plugin.py` or with
+the interpreter path written out: Corvin's command gate checks that form as generated code and refuses
+the script (it talks to the console over HTTP). A refusal is reported, never worked around.
 
 ```bash
 "$PY" "<this skill's directory>/scripts/build_plugin.py" run --plugin <plugin_id>; echo "exit=$?"
