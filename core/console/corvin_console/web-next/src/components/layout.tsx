@@ -470,6 +470,30 @@ export function mergeManifestNav(groups: NavGroup[], manifest: ConsoleManifest |
   return out.filter((g) => g.items.length > 0);
 }
 
+/** Generated panels (ADR-2123, `GET /v1/console/panels`) are sidebar entries of the Marketplace group, next to the
+ *  plugin panels, not in a group of their own: the sidebar keeps one place for everything the operator added.
+ *  A generated panel whose route a static or manifest entry already links is left out (no duplicate). The group
+ *  is created when it is missing, so the entries always have a home. Exported for the unit test. */
+export function attachGeneratedPanels(
+  groups: NavGroup[],
+  panels: ReadonlyArray<{ id: string; title: string }> | null | undefined,
+): NavGroup[] {
+  const out = groups.map((g) => ({ ...g, items: [...g.items] }));
+  if (!panels || panels.length === 0) return out;
+  const linked = new Set(out.flatMap((g) => g.items.map((it) => it.to)));
+  const items: NavItem[] = panels
+    .filter((p) => !linked.has(`/app/${p.id}`))
+    .map((p) => ({ to: `/app/${p.id}`, label: p.title, icon: Sparkles }));
+  if (items.length === 0) return out;
+  let target = out.find((g) => g.id === "marketplace");
+  if (!target) {
+    target = { id: "marketplace", label: "Marketplace", collapsible: true, defaultOpen: true, items: [] };
+    out.push(target);
+  }
+  target.items.push(...items);
+  return out;
+}
+
 /** Icon names a backend manifest may carry → the lucide icons this bundle already ships. */
 const MANIFEST_ICONS: Record<string, React.ComponentType<{ className?: string }>> = {
   MessagesSquare,
@@ -505,18 +529,13 @@ export function AppLayout() {
   // to the static sidebar — see mergeManifestNav. It never removes a core entry.
   const { data: consoleManifest } = useConsoleManifest();
   const { data: aiPanels } = useAiPanels();
-  const navGroups = React.useMemo(() => {
-    const gated = mergeManifestNav(gateNavGroups(NAV_GROUPS, capabilityManifest, session?.tier), consoleManifest);
-    // ADR-0366: the operator's AI-generated panels get their own nav group.
-    if (aiPanels && aiPanels.length) {
-      const linked = new Set(gated.flatMap((g) => g.items.map((it) => it.to)));
-      const items = aiPanels
-        .filter((p) => !linked.has(`/app/${p.id}`))
-        .map((p) => ({ to: `/app/${p.id}`, label: p.title, icon: Sparkles }));
-      if (items.length) gated.push({ id: "ai-panels", label: "Your panels", items });
-    }
-    return gated;
-  }, [capabilityManifest, consoleManifest, aiPanels, session?.tier]);
+  const navGroups = React.useMemo(
+    () => attachGeneratedPanels(
+      mergeManifestNav(gateNavGroups(NAV_GROUPS, capabilityManifest, session?.tier), consoleManifest),
+      aiPanels,
+    ),
+    [capabilityManifest, consoleManifest, aiPanels, session?.tier],
+  );
   const [mobileNavOpen, setMobileNavOpen] = React.useState(false);
   useSettingsStream();
   // Closes the third cache layer: an open tab keeps running the bundle it booted
