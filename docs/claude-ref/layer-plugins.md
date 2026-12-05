@@ -1199,6 +1199,25 @@ one natural sentence since then. Proof: `tests/skills/test_corvin_plugin_from_id
 `corvin_operator/bridges/shared/test_adapter_capability_skill_hint.py` (a bridge turn through `process_one`: the
 system-prompt file names the path; a restricted chat does not).
 
+**Agent cards (CONCEPT-0143, ADR-2341 proposed, 2026-12-05).** A spec with an `agent` block (`job`, 2-6 `steps`,
+optional `result_field`) builds a helper instead of a plain card; the triggers are ideas that DO a job when asked
+("an assistant that drafts my weekly summary and gets better as I rate it") and requests to run or rate such a
+helper. Three declarative parts, no plugin code:
+- the manifest declares ONE learning loop (ADR-0906) `<id>:feedback`, `owner_skill: assistant.agent_<id>`; the
+  card gets the fields "Latest result" (unless `result_field` names one) and "What I learned from your feedback";
+- step `2b` (`build_plugin.py skill`) stores the helper's steps as the user's own SkillForge skill
+  `assistant.agent_<id>` through `POST /v1/console/skills/manual` (linter fail-closed, persona namespace, bootstrap
+  grade); an existing skill is kept, never overwritten;
+- `run --plugin <id>` prints the skill body, the card and the lessons for the engine of the current chat turn and
+  records the run (`POST /v1/console/plugins/{id}/agent-runs`); `feedback --plugin <id> --rating 1-5 [--lesson T]`
+  keeps the lesson in the card (the consumer: the next run reads it) and sends the rating to
+  `POST /v1/console/skills/{skill}/rating`.
+Without a host record of the run, the ADR-0534 reality check refuses every rating as
+`no_corresponding_execution`, and a refused rating also lowers the trust weight of later ratings - so `feedback`
+does not send a rating where `POST /plugins/{id}/agent-runs` is absent (`RATING NOT SENT`); the lesson is kept
+and used either way. Proof: `tests/skills/test_corvin_plugin_from_idea_skill.py` (agent spec rules, CLI boundary,
+manifest validated, skill body linted).
+
 **Discovery lists every indexed plugin (amendment 2026-09-21).** It used to
 drop every contributor-tier entry unless the `marketplace_rollout_pct` flag was
 enabled AND the tenant hashed into its canary bucket
