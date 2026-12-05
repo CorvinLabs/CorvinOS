@@ -219,7 +219,9 @@ CAPABILITIES: tuple[Capability, ...] = (
             "Turn ANY idea into the user's own plugin - a card with its own sidebar panel that "
             "keeps the idea's key information at hand (e.g. 'build me a card that shows ...', "
             "'I'd like a little helper for ...', 'a tracker for my ...', also without the word "
-            "plugin, in any language) - or set up the ready-made Tagesstart plugin from the "
+            "plugin, in any language; also ideas that need live data or a recurring job - the "
+            "preview says what the card will not do by itself - and a vague wish, which gets one "
+            "question) - or set up the ready-made Tagesstart plugin from the "
             "marketplace. Preview first; nothing changes before the user agrees."
         ),
         skill=".claude/skills/corvin-plugin-from-idea",
