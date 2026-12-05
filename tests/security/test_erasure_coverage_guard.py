@@ -846,3 +846,24 @@ def test_live_llm_reply_captured_by_cel_anchor_is_erased(home):
                  if p.is_file() and p.suffix in (".json", ".jsonl", ".txt", ".md")
                  and probe in p.read_text(errors="ignore", encoding="utf-8")]
     assert not survivors, f"model-authored text survived the erasure in {survivors}"
+
+
+def test_tagesstart_store_is_reported_not_erasable(home):
+    """The Tagesstart plugin keeps the operator's reminders and notes as free text under
+    ``plugins/data/tagesstart``. The blanket ``plugins`` exemption must not hide it: an Art. 17
+    request has to report it as ``not_erasable`` instead of a silent ``completed``."""
+    from erasure_handlers import UNATTRIBUTABLE_DIRS, UnattributableStoreHandler, _entry_path
+
+    assert "plugins/data/tagesstart" in UNATTRIBUTABLE_DIRS
+    path = _entry_path("_default", "plugins/data/tagesstart")
+    path.mkdir(parents=True, exist_ok=True)
+    (path / "store.json").write_text(
+        json.dumps({"schema": 1, "entries": [{"id": "e1", "kind": "reminder",
+                                               "title": "Zahnarzt"}], "meta": {}}),
+        encoding="utf-8")
+
+    r = UnattributableStoreHandler(tenant_id="_default").purge(SUBJECT, "er-tagesstart")
+    assert r.status.value == "skipped"
+    assert r.code == "not_erasable", r
+    assert "plugins/data/tagesstart" in r.reason
+    assert (path / "store.json").is_file(), "an unattributable store is reported, never guessed at"
