@@ -1171,6 +1171,16 @@ from the same files:
   the checkout. The entry renders only while the file exists (a wheel install without `.claude/` shows nothing, never
   a dead path); a chat the operator restricted gets no capability map at all.
   `test_capability_registry_matches_reality.py` fails when the path or the frontmatter name is wrong.
+- **Quality layer `plugin_from_idea` (2026-12-05).** The Console's Quality page lists the skill as a layer of category
+  `quality`, default ON (`routes/quality_layers.py`, `quality_layers.DEFAULT_CONFIG`). Its consumer is the capability
+  map: `Capability.quality_layer` names the layer, `capability_map._layer_enabled` hides the entry while the layer or
+  the master switch is OFF (fail-open: an unreadable config keeps it advertised). It is deliberately NOT injected into
+  every turn like `adr_gate` - it is advertised and read on demand, so switching it ON costs no tokens in turns that
+  never ask for a plugin. Proof: `core/console/tests/test_quality_layer_plugin_from_idea_e2e.py` (real HTTP PUT,
+  CSRF, audit, production renderer; fails without the gate).
+- **Any idea (2026-12-05).** The skill accepts any idea, whatever the topic, and builds the card for its information
+  side; an idea that needs live data, automation or own screens is not refused - the preview says plainly what the
+  card will not do on its own and what to ask the chat instead.
 
 Mode A builds a data-only private plugin: `scripts/build_plugin.py` (stdlib only; `preview`,
 `build --consent --expect <id>`, `project`, `plugin`, `seed`, `set`, `verify`; exit 2 input, 3 no console/checkout,

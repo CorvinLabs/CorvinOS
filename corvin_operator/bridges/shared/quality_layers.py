@@ -34,6 +34,10 @@ DEFAULT_CONFIG = {
         "docs_as_definition_of_done": True,
         "e2e_driven_iteration": True,
         "usability_first": True,
+        # Switches the capability-map entry of the corvin-plugin-from-idea skill (the Console's
+        # Quality page shows it). It is NOT injected into every turn: it is advertised, and read
+        # on demand, when someone asks for their own plugin.
+        "plugin_from_idea": True,
     },
 }
 

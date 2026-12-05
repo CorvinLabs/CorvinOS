@@ -80,6 +80,11 @@ class Capability:
     follow it. Rendered only while that file exists (a wheel install without the
     checkout's ``.claude/`` shows nothing rather than a dead path)."""
 
+    quality_layer: str | None = None
+    """Name of the operator-facing quality layer (``quality_layers.py``, the Console's Quality
+    page) that switches this capability on and off. Layers default to ON; while the layer is OFF
+    the capability map does not advertise it. None = not switchable there."""
+
     def __post_init__(self) -> None:
         if self.status == "wired":
             if not self.one_liner:
@@ -211,12 +216,14 @@ CAPABILITIES: tuple[Capability, ...] = (
         domain="Own plugins",
         status="wired",
         one_liner=(
-            "Build the user's own plugin from just an idea - a card with its own sidebar panel "
-            "(e.g. 'build me a card that shows ...', 'I'd like a little helper for ...', also "
-            "without the word plugin) - or set up the ready-made Tagesstart plugin from the "
+            "Turn ANY idea into the user's own plugin - a card with its own sidebar panel that "
+            "keeps the idea's key information at hand (e.g. 'build me a card that shows ...', "
+            "'I'd like a little helper for ...', 'a tracker for my ...', also without the word "
+            "plugin, in any language) - or set up the ready-made Tagesstart plugin from the "
             "marketplace. Preview first; nothing changes before the user agrees."
         ),
         skill=".claude/skills/corvin-plugin-from-idea",
+        quality_layer="plugin_from_idea",
         test_file="tests/skills/test_corvin_plugin_from_idea_skill.py",
     ),
 

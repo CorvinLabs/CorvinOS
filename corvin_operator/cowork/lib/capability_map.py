@@ -52,6 +52,24 @@ def _server_key_from_tool_names(tool_names: tuple[str, ...]) -> str | None:
     return None
 
 
+def _layer_enabled(cap) -> bool:
+    """False only when the capability's quality layer was switched OFF (Console -> Quality, or the
+    master switch). Fail-open like ``quality_layers.is_layer_enabled``: a missing module or an
+    unreadable config leaves the capability advertised."""
+    layer = getattr(cap, "quality_layer", None)
+    if not layer:
+        return True
+    try:
+        import sys as _sys
+        shared = Path(__file__).resolve().parents[2] / "bridges" / "shared"
+        if str(shared) not in _sys.path:
+            _sys.path.append(str(shared))
+        import quality_layers as _ql  # type: ignore[import-not-found]
+        return bool(_ql.is_layer_enabled(layer))
+    except Exception:  # noqa: BLE001 - never break a prompt over a switch
+        return True
+
+
 def _skill_md(cap) -> Path | None:
     """Absolute SKILL.md of a capability that IS a shipped skill, or None when the
     capability is no skill or the file is not on this install."""
@@ -105,6 +123,8 @@ def render_capability_map(
     wired_lines: list[str] = []
     for cap in _reg.capabilities_by_status("wired"):
         if cap.persona_flag is not None and not flags.get(cap.persona_flag, False):
+            continue
+        if not _layer_enabled(cap):
             continue
         if getattr(cap, "skill", None):
             md = _skill_md(cap)

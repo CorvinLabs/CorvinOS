@@ -211,6 +211,7 @@ run "Python: bridge settings SSOT (daemon file)" python3 shared/test_bridge_sett
 run "Python: adapter cowork"     python3 shared/test_adapter_cowork.py >/dev/null     || fails=$((fails+1))
 run "Python: adapter skill-inject" python3 shared/test_adapter_skill_inject.py >/dev/null || fails=$((fails+1))
 run "Python: bridge turn names the shipped plugin-from-idea skill (ADR-0190 capability map)" python3 shared/test_adapter_capability_skill_hint.py >/dev/null || fails=$((fails+1))
+run "Python: the Console Quality page switches the plugin-from-idea skill (layer listed under quality, default on, PUT off hides it from the capability map, back on restores it, CSRF)" bash -c 'PYTEST="${PYTEST:-}"; [[ -z "$PYTEST" ]] && { echo "(skip: pytest not found)"; exit 0; }; "$PYTEST" ../../core/console/tests/test_quality_layer_plugin_from_idea_e2e.py -q -p no:cacheprovider >/dev/null 2>&1' || fails=$((fails+1))
 run "Python: session ledger (unit)" python3 shared/test_session_ledger.py >/dev/null || fails=$((fails+1))
 run "Python: session ledger E2E (compaction/reset/new)" python3 shared/test_session_ledger_e2e.py >/dev/null || fails=$((fails+1))
 run "Python: app-bound channels - registry, plugin lifecycle, pre-push term scan (ADR-2333)" bash -c 'PYTEST="${PYTEST:-}"; [[ -z "$PYTEST" ]] && { echo "(skip: pytest not found)"; exit 0; }; "$PYTEST" shared/test_channel_bindings.py ../../core/plugins/tests/test_bridge_channel_lifecycle.py ../../tests/scripts/test_pre_push_terms.py -q -p no:cacheprovider >/dev/null 2>&1' || fails=$((fails+1))

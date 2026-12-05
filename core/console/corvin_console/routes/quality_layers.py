@@ -67,6 +67,7 @@ def _snapshot() -> dict[str, Any]:
         "usability_first",
         "skill_creator",           # Autonomous 6-phase skill builder
         "concept_gate",            # Concept archiving for patterns
+        "plugin_from_idea",        # Turn any idea into the user's own plugin (capability map)
     ]
 
     for layer_name in layer_names:
@@ -76,13 +77,20 @@ def _snapshot() -> dict[str, Any]:
             "configured": config.get("layers", {}).get(layer_name, True),
             "category": "quality",
             "icon": "🧠" if layer_name == "skill_creator" else "📋",  # Skill-Creator icon
-            "description": "Autonomous skill builder (6-phase orchestration)" if layer_name == "skill_creator" else None,
+            "description": _DESCRIPTIONS.get(layer_name),
         })
 
     return {
         "globally_enabled": config.get("enabled", True),
         "layers": layers,
     }
+
+
+_DESCRIPTIONS: dict[str, str] = {
+    "skill_creator": "Autonomous skill builder (6-phase orchestration)",
+    "plugin_from_idea": "Turns any idea into your own plugin with a sidebar panel (preview first, nothing "
+                        "changes before you agree)",
+}
 
 
 @router.get("/quality-layers")
