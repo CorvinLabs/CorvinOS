@@ -91,6 +91,10 @@ it?
   preview. Never overwrite or remove the other plugin.
 - The preview lists "existing fields" from an earlier run: put exactly those field names into the
   spec before building, so nothing is duplicated.
+- The preview lists "Your own cards already here". If one of them already serves the same idea (the
+  user asks again, in a new chat, or in other words), do not invent a second card: say so, and offer
+  to keep that card (rerun with exactly its title, so nothing new is created) or to build another one
+  on purpose. Ask; build nothing until the user chose.
 
 **HALT.** Wait for the user's answer. Continue ONLY on an explicit yes to exactly this preview, in
 any language - "yes", "go ahead", "continue", "do it", "weiter", "ja", "los", "mach es" and the like.

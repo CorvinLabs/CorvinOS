@@ -307,6 +307,23 @@ def collisions(s: dict, st: dict) -> list[str]:
     return bad
 
 
+def own_cards(s: dict) -> list[tuple[str, str, list[str]]]:
+    """Cards this skill built earlier in the same plugin source: (plugin id, title, fields)."""
+    root = source_dir(s).parents[1]
+    found = []
+    for f in sorted(root.glob("*/*/plugin.yaml")):
+        try:
+            txt = f.read_text(encoding="utf-8")
+        except OSError:
+            continue
+        if not txt.startswith(MARKER):
+            continue
+        m = re.search(r'(?m)^display_name: (".*")$', txt)
+        title = json.loads(m.group(1)) if m else f.parent.name
+        found.append((f.parent.name, title, existing_fields(txt)))
+    return found
+
+
 def existing_fields(txt: str) -> list[str]:
     return [json.loads(m) for m in re.findall(r'(?m)^    ("(?:[^"\\]|\\.)*"):\n      type: string', txt)]
 
@@ -325,6 +342,9 @@ def cmd_preview(c: Console, s: dict) -> int:
                            "foreign": "belongs to something else"}[st["file"]])
     if st["file"] == "ours":
         out("  existing fields: " + ", ".join(existing_fields(st["file_text"])))
+    others = [c for c in own_cards(s) if c[0] != s["plugin_id"]]
+    out("Your own cards already here: " + ("; ".join(f"{t} ({i}) - fields: {', '.join(f)}" for i, t, f in others)
+                                         if others else "none"))
     pl = st["plugin"]
     out("Plugin: " + (f"installed, enabled: {pl.get('enabled')}" if pl else "not installed yet"))
     out("Project: " + ("exists" if st["project"] else "not there yet"))

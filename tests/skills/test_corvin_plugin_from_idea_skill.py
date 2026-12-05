@@ -224,3 +224,23 @@ def test_assistant_persona_carries_the_hint(monkeypatch):
     import resolver  # noqa: PLC0415
     merged = resolver.resolve("assistant", overrides={})
     assert str(SKILL_MD) in (merged.get("append_system") or "")
+
+
+def test_own_cards_lists_only_cards_this_skill_wrote(tmp_path, monkeypatch):
+    """A second request for the same idea must see the earlier card (preview line "Your own cards
+    already here"); a foreign plugin.yaml in the same source is never listed."""
+    import importlib.util  # noqa: PLC0415
+    spec = importlib.util.spec_from_file_location("build_plugin_mod", SCRIPT)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    monkeypatch.setenv("CORVIN_PLUGIN_SOURCE", str(tmp_path / "plugins"))
+    s = mod.load_spec(str((lambda p: (p.write_text(json.dumps(GOOD)), p)[1])(tmp_path / "s.json")))
+    assert mod.own_cards(s) == []
+    ours = tmp_path / "plugins" / "contributor" / "productivity" / "site_card"
+    ours.mkdir(parents=True)
+    other = {**GOOD, "title": "Site Card"}
+    (ours / "plugin.yaml").write_text(mod.manifest(mod.load_spec(str((lambda p: (p.write_text(json.dumps(other)), p)[1])(tmp_path / "o.json")))))
+    foreign = tmp_path / "plugins" / "contributor" / "memory" / "notes"
+    foreign.mkdir(parents=True)
+    (foreign / "plugin.yaml").write_text("plugin_id: notes\n")
+    assert mod.own_cards(s) == [("site_card", "Site Card", ["This week", "Shopping"])]
