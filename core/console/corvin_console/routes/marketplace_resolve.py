@@ -116,7 +116,16 @@ def _trusted_plugin_ids() -> set[str]:
     ids: set[str] = set()
     for root in _plugins_roots():
         for d in _bootstrap._builtin_plugin_dirs(root):
-            m = _bootstrap.load_from_manifest_safe(d / "plugin.yaml")
+            # The recursive walk also reaches files that are not load manifests - e.g. the project_templates
+            # plugin ships `src/fragments/.../plugin.yaml` with `{{project.id}}` placeholders, which is not valid
+            # YAML. Such a file declares no plugin id, so it is skipped; raising here turned every private install
+            # on a fresh install into a 500.
+            try:
+                m = _bootstrap.load_from_manifest_safe(d / "plugin.yaml")
+            except Exception as exc:  # noqa: BLE001 - an unreadable file declares no id
+                _log.warning("ignoring unreadable manifest %s while collecting trusted plugin ids: %s",
+                             d / "plugin.yaml", type(exc).__name__)
+                continue
             if isinstance(m, dict) and m.get("plugin_id"):
                 ids.add(str(m["plugin_id"]))
     return ids
