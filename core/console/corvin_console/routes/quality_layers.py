@@ -88,8 +88,8 @@ def _snapshot() -> dict[str, Any]:
 
 _DESCRIPTIONS: dict[str, str] = {
     "skill_creator": "Autonomous skill builder (6-phase orchestration)",
-    "plugin_from_idea": "Turns any idea into your own plugin with a sidebar panel (preview first, nothing "
-                        "changes before you agree)",
+    "plugin_from_idea": "Builds your own plugin with a sidebar panel when you ask \"create me a plugin "
+                        "that ...\" (preview first, nothing changes before you agree)",
 }
 
 

@@ -216,16 +216,14 @@ CAPABILITIES: tuple[Capability, ...] = (
         domain="Own plugins",
         status="wired",
         one_liner=(
-            "Turn ANY idea into the user's own plugin - a card with its own sidebar panel that "
-            "keeps the idea's key information at hand (e.g. 'build me a card that shows ...', "
-            "'I'd like a little helper for ...', 'a tracker for my ...', also without the word "
-            "plugin, in any language; also a helper that does a job when asked and learns from the "
-            "user's corrections ('an assistant that drafts my weekly summary and gets better as I rate "
-            "it'), and running or rating such a helper later - also work a helper may do, asked for without its name "
-            "('draft the PR text for this diff', 'is this CI failure flaky?'): check the user's helpers first; also ideas that need live data or a recurring job - the "
-            "preview says what the card will not do by itself - and a vague wish, which gets one "
-            "question) - or set up the ready-made Tagesstart plugin from the "
-            "marketplace. Preview first; nothing changes before the user agrees."
+            "Build the user's own plugin - a card with its own sidebar panel, or a helper that does a "
+            "job when asked and learns from the user's corrections - ONLY when the user explicitly asks "
+            "for a plugin with a create verb ('create me a plugin that ...', 'build/make me a plugin "
+            "that/for ...', 'erzeuge mir ein Plugin, das ...'); a wish or idea in other words, a coding "
+            "task or a question is answered normally. Also: run or rate a helper the user built with it "
+            "(by name, or asked for exactly its job, e.g. 'draft the PR text for this diff' - check the "
+            "user's helpers first), and set up the ready-made Tagesstart plugin when the user names it. "
+            "Preview first; nothing changes before the user agrees."
         ),
         skill=".claude/skills/corvin-plugin-from-idea",
         quality_layer="plugin_from_idea",

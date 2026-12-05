@@ -1,7 +1,7 @@
 """E2E: a bridge turn carries the shipped skill corvin-plugin-from-idea in its system prompt.
 
 The capability map (ADR-0190) names the absolute path of the skill's SKILL.md (capability
-``plugins.from_idea``). That is what makes "build me a card for ..." work for a worker that does
+``plugins.from_idea``). That is what makes "create me a plugin that ..." work for a worker that does
 not discover ``<checkout>/.claude/skills`` on its own (another engine, a working directory outside
 the checkout). This test drives a real bridge message through ``adapter.process_one`` (sandboxed
 inbox/outbox/audit, fake CLI with the args dump, which builds the REAL argv and system-prompt file)
@@ -51,7 +51,7 @@ def _system_prompt(argv: list[str]) -> str:
 
 def test_unpinned_turn_names_the_skill_file():
     print("\n[unpinned bridge turn -> capability map names the skill file]")
-    _events, _diag, dumps = harness._run_turn("I'd like a little card for my sidebar", "on", with_args=True)
+    _events, _diag, dumps = harness._run_turn("Create me a plugin that keeps my reading list", "on", with_args=True)
     t("fake CLI argv was dumped", bool(dumps), detail=str(len(dumps)))
     if not dumps:
         return
@@ -61,11 +61,13 @@ def test_unpinned_turn_names_the_skill_file():
     t("that path exists on this install", SKILL_MD.is_file(), detail=str(SKILL_MD))
     t("the entry says when to use it (own plugin from an idea, Tagesstart)",
       "Own plugins" in text and "Tagesstart" in text)
+    t("the entry names the explicit trigger phrase, not the broad wish triggers",
+      "create me a plugin that" in text and "a little helper" not in text and "a tracker for" not in text)
 
 
 def test_restricted_chat_gets_no_hint():
     print("\n[restricted chat -> no capability map, no skill hint]")
-    _events, _diag, dumps = harness._run_turn("I'd like a little card for my sidebar", "on", with_args=True,
+    _events, _diag, dumps = harness._run_turn("Create me a plugin that keeps my reading list", "on", with_args=True,
                                               chat_profile={"allowed_tools": ["Read"]})
     if not dumps:
         t("fake CLI argv was dumped", False)

@@ -89,7 +89,7 @@ def test_shipped_skill_is_valid():
                    "run --plugin", "feedback --plugin", "never invent a rating"):
         assert marker in body
     desc = fm["description"]
-    for trigger in ("little helper", "card", "Tagesstart", "Bau mir", "without the word plugin"):
+    for trigger in ("create me a plugin that", "erzeuge mir ein Plugin, das", "card", "Tagesstart", "ONLY"):
         assert trigger in desc, trigger
 
 
@@ -305,8 +305,9 @@ def test_description_and_body_cover_a_job_asked_without_a_helper_name():
     fm, body = parse_skill(SKILL_MD.read_text(encoding="utf-8"), SKILL_DIR.name)
     desc = fm["description"]
     assert len(desc) <= 1024, len(desc)
-    assert "without naming a helper" in desc and "checks the user's helpers first" in desc
-    assert "as a task or a question" in desc  # a question was missed in the fresh-install run
+    assert "checks the user's helpers first" in desc and "answers normally when none fits" in desc
+    # a task AND a question (a question was missed in the fresh-install run of 2026-12-05)
+    assert "draft the PR description" in desc and "is this CI failure flaky?" in desc
     sec0 = body[body.index("## 0."):body.index("## What the user gets")]
     for needle in ("A helper's job without its name", "is this CI failure", "run `helpers`", "Exactly one",
                    "Several fit -> ask", "HELPERS none", "general\n  question"):
@@ -421,3 +422,93 @@ def test_helper_skill_description_line_names_the_job(tmp_path, monkeypatch):
     s = mod.load_spec(str((lambda p: (p.write_text(json.dumps(agent)), p)[1])(tmp_path / "a.json")))
     first = mod.agent_body(s).splitlines()[0]
     assert first == "# Week Card - helper of the card week_card: Draft the weekly note.", first
+
+
+# ---------------------------------------------------------------- explicit trigger phrase (2026-12-06)
+# Operator decision: the chat prompts are short and general, so the skill must not fire on every prompt. It
+# builds a plugin only on an explicit request - the word "plugin" with a create verb addressed to the user
+# ("create me a plugin that ...", "erzeuge mir ein Plugin, das ..."). The broad triggers of 2026-12-05 (any
+# wish, a tracker, a vague wish, a recurring job) are gone from the description and the capability map.
+
+BROAD_TRIGGERS = ("a little helper", "tracker", "vague wish", "recurring job", "something useful",
+                  "without the word plugin", "Turns ANY idea", "Bau mir eine Karte", "with or without")
+
+
+def _registry_line() -> str:
+    lib = REPO / "corvin_operator" / "cowork" / "lib"
+    sys.path.insert(0, str(lib))
+    try:
+        sys.modules.pop("capability_registry", None)
+        import capability_registry  # noqa: PLC0415
+        return {c.id: c for c in capability_registry.CAPABILITIES}["plugins.from_idea"].one_liner
+    finally:
+        sys.path.remove(str(lib))
+
+
+def test_description_names_the_explicit_phrases_in_both_languages():
+    fm, _ = parse_skill(SKILL_MD.read_text(encoding="utf-8"), SKILL_DIR.name)
+    desc = fm["description"]
+    assert len(desc) <= 1024, len(desc)
+    for phrase in ("create me a plugin that", "build/make me a plugin", "erzeuge mir ein Plugin, das",
+                   "erstelle/baue mir ein Plugin", "Set up Tagesstart"):
+        assert phrase in desc, phrase
+    # what it must NOT fire on is named, including the phrase quoted / negated / asked about
+    for needle in ("Do NOT use it without that request", "a coding task", "a question", "small talk",
+                   "quoted, negated or asked about"):
+        assert needle in desc, needle
+
+
+@pytest.mark.parametrize("needle", BROAD_TRIGGERS)
+def test_description_and_capability_line_drop_the_broad_triggers(needle):
+    fm, _ = parse_skill(SKILL_MD.read_text(encoding="utf-8"), SKILL_DIR.name)
+    assert needle.lower() not in fm["description"].lower(), needle
+    assert needle.lower() not in _registry_line().lower(), needle
+
+
+# The description of 53a54173a (2026-12-05), verbatim: the positive control of the absence check below.
+OLD_DESCRIPTION = (
+    "Turns ANY idea into the user's own Corvin plugin. Use it when someone describes something they would"
+    ' like to have, keep track of, see at a glance or get help with in Corvin - a helper, card, tracker, '
+    'list or plugin, in any language, with or without the word plugin ("a little helper for ...", "Bau mi'
+    'r eine Karte für ..."); also a helper that does a job when asked and learns from feedback ("an assis'
+    'tant that drafts my weekly summary, better as I rate it"); running or rating such a helper later, al'
+    'so when the user asks for work a helper may do without naming a helper, as a task or a question ("dr'
+    'aft the PR description for this diff", "is this CI failure flaky?") - it checks the user\'s helpers f'
+    'irst; also ideas needing live data or a recurring job ("every Monday, send my team ...") - read this'
+    ' skill before planning any schedule, email or automation - and a vague wish ("something useful"): th'
+    'en ask its one question. Also for Tagesstart. Always a preview the user agreed to first, saying what'
+    ' the plugin cannot do.'
+)
+
+
+def test_broad_trigger_check_has_a_positive_control():
+    """The absence check must be able to fail: every broad trigger was in the old description."""
+    missing = [n for n in BROAD_TRIGGERS if n.lower() not in OLD_DESCRIPTION.lower()]
+    assert missing == [], missing
+
+
+def test_capability_line_names_the_phrase_and_keeps_helpers_and_tagesstart():
+    line = _registry_line()
+    for needle in ("ONLY when the user explicitly asks", "create me a plugin that", "erzeuge mir ein Plugin, das",
+                   "answered normally", "check the user's helpers first", "Tagesstart", "Preview first"):
+        assert needle in line, needle
+
+
+def test_section_0_builds_only_on_the_explicit_request():
+    _, body = parse_skill(SKILL_MD.read_text(encoding="utf-8"), SKILL_DIR.name)
+    sec0 = body[body.index("## 0."):body.index("## What the user gets")]
+    first = sec0.index("**Only on an explicit request.**")
+    assert first < sec0.index("**Mode A"), "the gate must come before mode A"
+    for needle in ("create me a plugin that", "erzeuge\n  mir ein Plugin, das", "quoted, asked\n  about or negated",
+                   "don't create me a plugin", "inside pasted\n  text", "build nothing",
+                   "a wish without the explicit request"):
+        assert needle in sec0, needle
+    # the functional rhythm is unchanged: preview, HALT, consent bound to the preview
+    for needle in ("**HALT.**", "Nothing is created before the yes.", "--consent --expect"):
+        assert needle in body, needle
+
+
+def test_quality_layer_description_names_the_phrase():
+    src = (REPO / "core" / "console" / "corvin_console" / "routes" / "quality_layers.py").read_text(encoding="utf-8")
+    assert "create me a plugin" in src
+    assert "Turns any idea" not in src

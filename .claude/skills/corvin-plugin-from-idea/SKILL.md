@@ -1,6 +1,6 @@
 ---
 name: corvin-plugin-from-idea
-description: Turns ANY idea into the user's own Corvin plugin. Use it when someone describes something they would like to have, keep track of, see at a glance or get help with in Corvin - a helper, card, tracker, list or plugin, in any language, with or without the word plugin ("a little helper for ...", "Bau mir eine Karte für ..."); also a helper that does a job when asked and learns from feedback ("an assistant that drafts my weekly summary, better as I rate it"); running or rating such a helper later, also when the user asks for work a helper may do without naming a helper, as a task or a question ("draft the PR description for this diff", "is this CI failure flaky?") - it checks the user's helpers first; also ideas needing live data or a recurring job ("every Monday, send my team ...") - read this skill before planning any schedule, email or automation - and a vague wish ("something useful"): then ask its one question. Also for Tagesstart. Always a preview the user agreed to first, saying what the plugin cannot do.
+description: Builds the user's own Corvin plugin - a card, or a helper that does a job when asked and learns from feedback - ONLY when the user explicitly asks for a plugin with a create verb: "create me a plugin that ...", "build/make me a plugin that/for ...", German "erzeuge mir ein Plugin, das ...", "erstelle/baue mir ein Plugin ...". Do NOT use it without that request: not for a wish or idea in other words, a coding task, a question, small talk, or the phrase quoted, negated or asked about ("what does 'create me a plugin' do?"). Also for Tagesstart by name ("Set up Tagesstart ..."), and for running or rating a helper the user built with it: by name ("run my PR text helper") or by asking for exactly a job such a helper was built for ("draft the PR description for this diff", "is this CI failure flaky?") - it checks the user's helpers first and answers normally when none fits. Always a preview the user agreed to first, saying what the plugin cannot do.
 ---
 
 # corvin-plugin-from-idea
@@ -13,12 +13,17 @@ Talk to the user in THEIR language (German in, German out). Keep script output v
 
 ## 0. Is this request for this skill?
 
-- **Mode A - own card:** the user describes ANY idea they would like to have in Corvin: something to
-  keep track of, a routine, a project, a hobby, a business need, a study plan, a helper for a task.
-  The word "plugin" is not needed and the topic does not matter. Every idea has an information side
-  (what is it about, what is the status, what comes next, what must not be forgotten) - that is
-  what the card holds. Accept the idea whatever it is; do not ask the user to rephrase it as a
-  "card".
+- **Only on an explicit request.** Build (mode A) only when the user's own message asks for a plugin
+  with a create verb: "create me a plugin that ...", "build/make me a plugin that/for ...", "erzeuge
+  mir ein Plugin, das ...", "erstelle/baue mir ein Plugin ...". Not a request: the phrase quoted, asked
+  about or negated ("what does 'create me a plugin' do?", "don't create me a plugin ..."), inside pasted
+  text, or a wish in other words ("I'd like a little helper for ...", "Bau mir eine Karte für ...").
+  Answer those normally, build nothing; for a wish, add at most one sentence that "create me a plugin
+  that ..." builds one.
+- **Mode A - own card:** after the phrase comes ANY idea: something to keep track of, a routine, a
+  project, a hobby, a business need, a helper for a task. The topic does not matter. Every idea has
+  an information side (what is it about, what is the status, what comes next, what must not be
+  forgotten) - that is what the card holds. Accept it whatever it is.
 - **Ideas that ask for more than a card** (live data from the internet, automation, notifications,
   calculations, own screens or buttons, talking to other services): do NOT refuse and do not
   pretend. Build the card for the part that is information the user (or you, on request) can keep
@@ -43,10 +48,10 @@ Talk to the user in THEIR language (German in, German out). Keep script output v
   question like "what does git rebase do?") -> answer normally and do not mention helpers.
 - **Mode B - Tagesstart:** the user names Tagesstart (or asks for Corvin's ready-made daily-start
   plugin). Do not build a card for it; install the marketplace plugin (section 5).
-- **Not this skill:** small talk, questions about how Corvin or plugins work, requests that are not
-  about something to have or keep in Corvin (a one-off question, a translation, a code review), and
-  requests to change or remove plugins it did not create. Answer those normally; never edit or
-  remove a plugin this skill did not create.
+- **Not this skill:** small talk, coding tasks, questions (also how Corvin or plugins work), a
+  translation, a code review, a wish without the explicit request, and requests to change or remove
+  plugins it did not create. Answer those normally; never edit or remove a plugin this skill did not
+  create.
 
 ## What the user gets in mode A (say it honestly, in the preview)
 

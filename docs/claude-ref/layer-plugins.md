@@ -1157,10 +1157,18 @@ Private plugins do not appear in the browse list (the index is public); they are
 (`POST /v1/console/api/v1/marketplace/plugins/plugin:<tier>-<category>-<name>/install`).
 Proof: `core/console/tests/test_adr_2331_private_plugin_sources_e2e.py`.
 
-**Skill `corvin-plugin-from-idea` (2026-12-05, used automatically since 2026-12-05).** The checkout ships ONE
+**Skill `corvin-plugin-from-idea` (2026-12-05, explicit trigger phrase since 2026-12-06).** The checkout ships ONE
 Claude Code skill, `.claude/skills/corvin-plugin-from-idea/` (`.gitignore` tracks exactly that directory under
-`.claude/`). A user needs no skill name and no file path: a natural request in any language ("build me a card that
-shows ...", "I'd like a little helper for ...", "Set up Tagesstart for me") is enough. Two ways lead to it, both
+`.claude/`). A user needs no skill name and no file path, but a plugin is built ONLY on an explicit request: the
+word "plugin" with a create verb addressed to the user - "create me a plugin that ...", "build/make me a plugin
+that/for ...", German "erzeuge mir ein Plugin, das ...", "erstelle/baue mir ein Plugin ...". Chat prompts are short
+and general, and the 2026-12-05 description (any wish, "a little helper for ...", a tracker, a recurring job, a
+vague wish) let the skill answer ordinary prompts with a plugin preview. A wish in other words, a coding task, a
+question, small talk, or the phrase quoted, negated or asked about ("what does 'create me a plugin' do?") is
+answered normally; section 0 of `SKILL.md` repeats the gate before mode A. Unchanged: "Set up Tagesstart for me"
+(mode B, named), and running or rating a helper the user built (named, or asked for exactly its job - below).
+Description, section 0, the capability-map line and the Quality-page text say the same; the tests pin the phrases
+and the absence of the broad triggers (with the old description as positive control). Two ways lead to it, both
 from the same files:
 - Claude Code discovers it from every directory below the checkout, which is where the console and bridge chat
   workers run (CORVIN_HOME = `<checkout>/.corvin`).
@@ -1178,9 +1186,10 @@ from the same files:
   every turn like `adr_gate` - it is advertised and read on demand, so switching it ON costs no tokens in turns that
   never ask for a plugin. Proof: `core/console/tests/test_quality_layer_plugin_from_idea_e2e.py` (real HTTP PUT,
   CSRF, audit, production renderer; fails without the gate).
-- **Any idea (2026-12-05).** The skill accepts any idea, whatever the topic, and builds the card for its information
-  side; an idea that needs live data, automation or own screens is not refused - the preview says plainly what the
-  card will not do on its own and what to ask the chat instead.
+- **Any idea after the phrase (2026-12-05, gated 2026-12-06).** Once asked explicitly, the skill accepts any idea,
+  whatever the topic, and builds the card for its information side; an idea that needs live data, automation or own
+  screens is not refused - the preview says plainly what the card will not do on its own and what to ask the chat
+  instead.
 
 Mode A builds a data-only private plugin: `scripts/build_plugin.py` (stdlib only; `preview`,
 `build --consent --expect <id>`, `project`, `plugin`, `seed`, `set`, `verify`; exit 2 input, 3 no console/checkout,
