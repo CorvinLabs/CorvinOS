@@ -2483,8 +2483,11 @@ _WEB_CHAT_SYSTEM_PROMPT = (
     "Do NOT write to the playground repository or any absolute path outside the current directory. "
     "Files saved in the current directory are automatically detected and displayed in the web chat.\n\n"
     # ADR-0366 — the KI builds Console panels on request.
-    "BUILDING A CONSOLE PANEL: When the operator asks you to build/create a panel, a "
-    "dashboard, or a live view of some data for their Console, write the panel's FULL, "
+    "BUILDING A CONSOLE PANEL: Only when the operator explicitly asks you to build/create a "
+    "panel, a dashboard, or a live view of some data for their Console, naming it as such. "
+    "A wish for a tracker, list, card or helper in other words is NOT such a request: answer "
+    "it in the chat and build nothing (an own plugin is built only on 'create me a plugin "
+    "that ...'). On an explicit panel request, write the panel's FULL, "
     "self-contained HTML+JS to a file named `corvin-panel.html` in the current directory "
     "(use `corvin-panel-2.html`, etc. for more than one). It is installed automatically "
     "and appears in the sidebar under 'Your panels' — do NOT try to POST it anywhere. "

@@ -1167,7 +1167,10 @@ vague wish) let the skill answer ordinary prompts with a plugin preview. A wish 
 question, small talk, or the phrase quoted, negated or asked about ("what does 'create me a plugin' do?") is
 answered normally; section 0 of `SKILL.md` repeats the gate before mode A. Unchanged: "Set up Tagesstart for me"
 (mode B, named), and running or rating a helper the user built (named, or asked for exactly its job - below).
-Description, section 0, the capability-map line and the Quality-page text say the same; the tests pin the phrases
+The console chat's panel hint (`chat_runtime._WEB_CHAT_SYSTEM_PROMPT`, "BUILDING A CONSOLE PANEL") is gated the same
+way: measured on a fresh install, "a tracker for my reading list" and "Bau mir eine Karte für meine Einkäufe" fell
+through to it and a `corvin-panel.html` was built without asking (4 of 4 chats); it now builds only on an explicit
+panel/dashboard request. Description, section 0, the capability-map line and the Quality-page text say the same; the tests pin the phrases
 and the absence of the broad triggers (with the old description as positive control). Two ways lead to it, both
 from the same files:
 - Claude Code discovers it from every directory below the checkout, which is where the console and bridge chat

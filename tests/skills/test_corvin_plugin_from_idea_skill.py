@@ -512,3 +512,15 @@ def test_quality_layer_description_names_the_phrase():
     src = (REPO / "core" / "console" / "corvin_console" / "routes" / "quality_layers.py").read_text(encoding="utf-8")
     assert "create me a plugin" in src
     assert "Turns any idea" not in src
+
+
+def test_console_panel_hint_does_not_build_on_a_wish_either():
+    """Measured 2026-12-06 on a fresh install: with the skill gated, "a tracker for my reading list" and "Bau mir
+    eine Karte für meine Einkäufe" fell through to the console's panel hint and a `corvin-panel.html` was built
+    without asking (4 of 4 chats). The hint is now gated the same way: only an explicit panel/dashboard request."""
+    src = (REPO / "core" / "console" / "corvin_console" / "chat_runtime.py").read_text(encoding="utf-8")
+    start = src.index('"BUILDING A CONSOLE PANEL')
+    hint = src[start:src.index("corvin-panel.html", start)]
+    for needle in ("Only when the operator explicitly asks", "naming it as such", "tracker, list, card or helper",
+                   "build nothing", "create me a plugin"):
+        assert needle in hint, needle
