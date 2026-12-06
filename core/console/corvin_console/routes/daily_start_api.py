@@ -667,6 +667,18 @@ def _state(svc, host) -> Dict[str, Any]:
     return st
 
 
+def _pin_floating(tenant_id: str, svc, tz) -> int:
+    """Fix examples seeded without the person's zone (``floating``: a chat build on the server) in the zone the browser
+    sent (R3-B5). Only with a zone the PERSON sent - never the host's own, which is exactly the wrong one. A plugin
+    before 1.2.2 has no floating entries (and no ``pin_floating``): nothing to do."""
+    if tz is None or not hasattr(svc, "pin_floating"):
+        return 0
+    if not int(svc.state().get("floating") or 0):
+        return 0
+    with _audited(tenant_id, "daily_start.entry_changed", to="zone_fixed", via="sync"):
+        return int(svc.pin_floating(tz) or 0)
+
+
 # ── routes ──────────────────────────────────────────────────────────────────
 
 class CommandBody(BaseModel):
@@ -719,6 +731,8 @@ def post_command(body: CommandBody, rec: session_auth.SessionRecord = Depends(_r
         mods["textsafe"].clean_command(body.text)          # refuse before the audit record says "requested"
     except mods["textsafe"].InputError as exc:
         raise _input_error(mods, exc) from None
+    if body.tz:
+        _pin_floating(rec.tenant_id, svc, tz)
     with _audited(rec.tenant_id, "daily_start.entry_created", source=body.source, via="command"):
         try:
             res = svc.command(body.text, tz=tz, source=body.source, request_id=body.request_id, lang=body.lang)
@@ -784,7 +798,9 @@ def _takes_tz(fn) -> bool:
 def post_examples(body: Optional[ExamplesBody] = None,
                   rec: session_auth.SessionRecord = Depends(_require_enabled)) -> Dict[str, Any]:
     """Seed the starter examples in the person's time zone (``tz``, the browser's; R2-B10) - the example reminder is at
-    15:00 there. Without ``tz`` (an older panel or script): the host's own zone, as before."""
+    15:00 there. Without ``tz`` (a chat build runs on the server, which does not know the browser's zone): plugin 1.2.2+
+    keeps the example reminder ``floating`` and out of the knowledge base until the panel sends its zone (``POST /sync
+    {"tz"}`` on its first load) - R3-B5; an older plugin puts it in the host's own zone, as before."""
     svc, host, mods = _service(rec.tenant_id)
     tz = _tz(body.tz) if body and body.tz else None
     with _audited(rec.tenant_id, "daily_start.examples_seeded"):
@@ -792,6 +808,7 @@ def post_examples(body: Optional[ExamplesBody] = None,
             out = svc.seed_examples(tz=tz) if tz is not None and _takes_tz(svc.seed_examples) else svc.seed_examples()
         except mods["textsafe"].InputError as exc:
             raise _input_error(mods, exc) from None
+    _pin_floating(rec.tenant_id, svc, tz)                  # seeded earlier without a zone: fixed now that one is known
     return {**out, "state": _state(svc, host)}
 
 
@@ -803,11 +820,20 @@ def delete_examples(rec: session_auth.SessionRecord = Depends(_require_enabled))
     return {"removed": n, "state": _state(svc, host)}
 
 
+class SyncBody(BaseModel):
+    model_config = {"extra": "forbid"}
+    tz: Optional[str] = Field(None, max_length=64)
+
+
 @router.post("/sync")
-def post_sync(rec: session_auth.SessionRecord = Depends(_require_enabled)) -> Dict[str, Any]:
+def post_sync(body: Optional[SyncBody] = None,
+              rec: session_auth.SessionRecord = Depends(_require_enabled)) -> Dict[str, Any]:
+    """Write what is still owed. With ``tz`` (the panel sends the browser's zone on its first load) the examples a chat
+    build seeded without a zone are fixed in it first - and only then written to the knowledge base (R3-B5)."""
     svc, host, _ = _service(rec.tenant_id)
+    pinned = _pin_floating(rec.tenant_id, svc, _tz(body.tz)) if body and body.tz else 0
     out = svc.sync()
-    return {**out, "state": _state(svc, host)}
+    return {**out, "pinned": pinned, "state": _state(svc, host)}
 
 
 @router.post("/welcome-video", status_code=201)
@@ -833,7 +859,14 @@ def post_welcome_video(body: VideoBody, rec: session_auth.SessionRecord = Depend
             msg = str(exc)
             host.talk("Show the welcome video", f"The welcome video cannot be shown: {msg}")
             svc.record_video("failed", error=msg)
-            invalid = msg.startswith("Invalid") or msg.startswith("No video source") or "too long" in msg
+            # whose fault it is comes from the error's kind, never from its sentence (R3-B7: "The video took too long to
+            # download" matched a search for "too long" and was answered 422). A plugin before 1.2.2 has no kind: only
+            # its exact refusal sentences count as invalid then.
+            kind = getattr(exc, "kind", None)
+            if kind is None:
+                kind = "invalid" if (msg.startswith(("Invalid video source", "No video source"))
+                                     or msg == "The video source is too long.") else "unreachable"
+            invalid = kind == "invalid"
             raise HTTPException(status_code=422 if invalid else 502, detail={"error": "video_source", "message": msg,
                                                                                "sid": sess.sid}) from None
         art = {"kind": "artifact", "name": name, "path": f"outputs/{name}", "mime": "video/mp4", "size": size,

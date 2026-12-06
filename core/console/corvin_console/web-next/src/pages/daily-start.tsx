@@ -11,7 +11,7 @@
  * Mounted only while the plugin is installed AND enabled (capability manifest →
  * manifestPanelRoutes, component "DailyStartPage").
  */
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertCircle, Check, Loader2, MessagesSquare, Mic, RefreshCw, Send, Sparkles, Square, Trash2, Volume2, X } from "lucide-react";
@@ -24,8 +24,8 @@ import { useAuth } from "@/lib/auth";
 import { useVoiceInput } from "@/hooks/use-voice-input";
 import { ttsBlob } from "@/lib/api/memory";
 import {
-  KIND_LABEL, KIND_ORDER, browserTimeZone, deleteEntry, formatDue, getOverview, getState, groupEntries,
-  mirrorNote, removeExamples, replyLang, retryOutcome, seedExamples, sendCommand, setDone, showRetry, syncMirrors, type Entry,
+  KIND_LABEL, KIND_ORDER, browserTimeZone, deleteEntry, entryDue, getOverview, getState, groupEntries,
+  mirrorNote, needsZoneFix, removeExamples, replyLang, retryOutcome, seedExamples, sendCommand, setDone, showRetry, syncMirrors, type Entry,
   type DailyStartState,
 } from "@/lib/api/daily-start";
 
@@ -64,11 +64,20 @@ export function DailyStartPage() {
   const done = useMutation({ mutationFn: (v: { id: string; done: boolean }) => setDone(csrf, v.id, v.done), onSuccess: (r) => put(r.state), onError: (e) => setError(errText(e)) });
   const del = useMutation({ mutationFn: (id: string) => deleteEntry(csrf, id), onSuccess: (r) => put(r.state), onError: (e) => setError(errText(e)) });
   const retry = useMutation({
-    mutationFn: () => syncMirrors(csrf),
+    mutationFn: () => syncMirrors(csrf, tz),
     onMutate: () => setRetryNote(null),
     onSuccess: (r) => { put(r.state); setRetryNote(retryOutcome(r)); },
     onError: (e) => setError(errText(e)),
   });
+
+  // examples a chat build seeded on the server have no zone yet: fix them once in the browser's zone (R3-B5)
+  const zoneFixSent = useRef(false);
+  useEffect(() => {
+    if (!state.data || !csrf || zoneFixSent.current || !needsZoneFix(state.data, tz)) return;
+    zoneFixSent.current = true;
+    syncMirrors(csrf, tz).then((r) => put(r.state)).catch((e) => setError(errText(e)));
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [state.data, csrf, tz]);
 
   const dictatedVia = useRef<"panel" | "voice">("panel");
   const { recording, startRecording, stopRecording } = useVoiceInput({
@@ -225,7 +234,7 @@ export function DailyStartPage() {
 }
 
 function EntryRow({ e, tz, onDone, onDelete }: { e: Entry; tz?: string; onDone: (d: boolean) => void; onDelete: () => void }) {
-  const due = formatDue(e.due, new Date(), tz);
+  const due = entryDue(e, new Date(), tz);
   return (
     <div className="group flex items-center gap-2 rounded-md px-1 py-1 hover:bg-muted/50" data-testid="daily-start-entry" data-kind={e.kind} data-example={e.example ? "1" : "0"}>
       <button type="button" onClick={() => onDone(!e.done)} aria-label={e.done ? "Mark as open" : "Mark as done"}

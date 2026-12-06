@@ -27,6 +27,9 @@ export interface Entry {
   due: string | null;
   done: boolean;
   example: boolean;
+  /** An example seeded without the person's zone (a chat build on the server): its time is a wall-clock hour, fixed
+   *  in the browser's zone by the panel's first load (POST /sync {tz}) - plugin 1.2.2+. */
+  floating?: boolean;
   source: string;
   created_at: string;
   kb?: KbMirror;
@@ -37,6 +40,8 @@ export interface DailyStartState {
   entries: Entry[];
   examples_seeded: boolean;
   examples: number;
+  /** Examples whose time is not fixed in a zone yet (plugin 1.2.2+); the panel fixes them in the browser's zone. */
+  floating?: number;
   talk_sid: string | null;
   video: { state: "none" | "posted" | "failed"; name: string | null; error: string | null; at: string | null } | null;
   kb: Record<string, number>;
@@ -111,6 +116,21 @@ export function formatDue(due: string | null, now: Date = new Date(), timeZone?:
   if (k === tomorrow) return `Tomorrow ${hm}`;
   const day = new Intl.DateTimeFormat("en-US", { timeZone, weekday: "short", month: "short", day: "numeric" }).format(d);
   return `${day} ${hm}`;
+}
+
+/** A reminder's time for the list. A floating example (no zone yet) shows its wall-clock hour as it is meant - "15:00,
+ *  your time" - never that hour converted from the server's zone (R3-B5: "Tomorrow 16:00" for a 15:00 example). */
+export function entryDue(e: Pick<Entry, "due" | "floating">, now: Date = new Date(), timeZone?: string): string {
+  if (e.floating && e.due) {
+    const m = /T(\d{2}):(\d{2})/.exec(e.due);
+    return m ? `${m[1]}:${m[2]}, your time` : "";
+  }
+  return formatDue(e.due, now, timeZone);
+}
+
+/** The panel sends the browser's zone once when examples are still floating, so the host fixes them there (R3-B5). */
+export function needsZoneFix(st: Pick<DailyStartState, "floating">, timeZone?: string): boolean {
+  return (st.floating ?? 0) > 0 && !!timeZone;
 }
 
 type MirrorFields = Pick<DailyStartState, "kb_target" | "kb_unavailable" | "kb" | "talk_sid" | "owed" | "kb_project"
@@ -191,5 +211,6 @@ export const seedExamples = (csrf: string, tz?: string) =>
 export const removeExamples = (csrf: string) =>
   api<{ removed: number; state: DailyStartState }>(`${P}/examples`, { method: "DELETE", csrf, timeoutMs: 120_000 });
 /** Write what is still owed (the panel's "Retry now"). One call does a bounded amount of work; more_owed says there is more. */
-export const syncMirrors = (csrf: string) =>
-  api<{ state: DailyStartState; more_owed?: boolean; busy?: boolean }>(`${P}/sync`, { method: "POST", csrf, timeoutMs: 120_000 });
+export const syncMirrors = (csrf: string, tz?: string) =>
+  api<{ state: DailyStartState; more_owed?: boolean; busy?: boolean; pinned?: number }>(`${P}/sync`,
+    { method: "POST", csrf, timeoutMs: 120_000, ...(tz ? { body: { tz } } : {}) });

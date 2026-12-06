@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { formatDue, groupEntries, mirrorNote, replyLang, retryOutcome, showRetry, type Entry } from "@/lib/api/daily-start";
+import { entryDue, formatDue, groupEntries, mirrorNote, needsZoneFix, replyLang, retryOutcome, showRetry, type Entry } from "@/lib/api/daily-start";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { videoErrorText } from "@/components/chat/ChatVideo";
@@ -29,6 +29,27 @@ describe("Daily Start panel logic", () => {
     expect(formatDue("2026-12-11T09:00+01:00", now, "Europe/Berlin")).toBe("Fri, Dec 11 09:00");
     expect(formatDue(null, now)).toBe("");
     expect(formatDue("not a date", now)).toBe("");
+  });
+
+  it("shows a floating example at its wall-clock hour and asks to fix it in the browser's zone (R3-B5)", () => {
+    const now = new Date("2026-12-05T07:30:00+01:00");
+    // seeded on a UTC server without a zone: "15:00" meant where the person is - never "Today 16:00" in Berlin
+    const floating = e({ kind: "reminder", due: "2026-12-05T15:00+00:00", floating: true });
+    expect(entryDue(floating, now, "Europe/Berlin")).toBe("15:00, your time");
+    expect(entryDue({ ...floating, floating: false }, now, "Europe/Berlin")).toBe("Today 16:00");
+    expect(entryDue(e({ kind: "reminder", due: "2026-12-05T15:00+01:00" }), now, "Europe/Berlin")).toBe("Today 15:00");
+    expect(needsZoneFix({ floating: 1 }, "Europe/Berlin")).toBe(true);
+    expect(needsZoneFix({ floating: 1 }, undefined)).toBe(false);
+    expect(needsZoneFix({ floating: 0 }, "Europe/Berlin")).toBe(false);
+    expect(needsZoneFix({}, "Europe/Berlin")).toBe(false);
+  });
+
+  it("the panel sends the browser's zone when examples float", () => {
+    const page = readFileSync(resolve(__dirname, "../../src/pages/daily-start.tsx"), "utf8");
+    expect(page).toMatch(/needsZoneFix\(state\.data, tz\)/);
+    // the load effect itself (the retry button also passes tz, so the plain call would prove nothing)
+    expect(page).toMatch(/zoneFixSent\.current = true;\s*syncMirrors\(csrf, tz\)\.then\(\(r\) => put\(r\.state\)\)/);
+    expect(page).toMatch(/entryDue\(e, new Date\(\), tz\)/);
   });
 
   it("never claims a mirror that is not there", () => {
