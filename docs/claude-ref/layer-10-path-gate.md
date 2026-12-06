@@ -256,6 +256,19 @@ The pin lives in the hook's source on purpose - changing it is a reviewed commit
 file next to the tool. **Re-pin** after a reviewed change of the tool: `sha256sum kb.py kb_lib.py kb_model.py` in
 `scripts/`, update the three values in the same commit. Stated residual risk: the hash is checked when the hook runs,
 not when python opens the file (an attacker who can already write that directory could swap a file in between).
+**Second pinned tool: `build_plugin.py` (review A1, 2026-12-06).** The corvin-plugin-from-idea skill's script
+(`<checkout>/.claude/skills/corvin-plugin-from-idea/scripts/build_plugin.py`, stdlib, talks to the console over
+`urllib`) is pinned the same way (`_BUILD_PLUGIN_PIN`, one-file bundle, key derived from this hook's checkout). The
+skill had dodged the gate with a variable interpreter (`"$PY" script`), which `_PY_FILE_RE` did not recognise as a
+Python call at all - so ANY generated file run that way was never inspected. `_PY_FILE_RE` now also matches a
+variable in command position (`"$PY"`, `${PY}`, `$PY`, after `;`/`&&`/`|`/`(`/`then`/`do`), `python3.11` and
+`python.exe`; `_extract_python_snippets` strips quotes from the script path before reading it (a quoted path was
+looked up with its quote and skipped). A pinned run of `build_plugin.py` is refused when the command sets, unsets or
+exports `CORVIN_SENDER_ROLE` / `CORVIN_CHANNEL_ID` or uses `env -` (`_PIN_TOOL_REFUSED_RE`): the script decides from
+them whether a bridge sender may drive the operator's console session. Re-pin with
+`sha256sum .claude/skills/corvin-plugin-from-idea/scripts/build_plugin.py` in the same commit as the change.
+Tests: `corvin_operator/voice/hooks/test_path_gate_build_plugin_pin.py` (every allowed form has a refused control).
+
 Tests: `corvin_operator/voice/hooks/test_path_gate_pinned_tools.py` (31, each "allowed" case has an unpinned control;
 five deliberate breakages of the mechanism were each caught).
 

@@ -12,6 +12,8 @@ const ORIGIN: Record<string, string> = {
 
 const CONTAINED: Record<string, string> = {
   not_loaded: "it is not loaded in this process (restart the console or enable it again)",
+  no_code: "it is a data-only plugin - it has no program code, so there is nothing to run",
+  not_installed: "it runs in this process but is not installed for this workspace - install it in the Marketplace",
   healing_unloaded: "self-healing unloaded it",
   breaker_open: "its circuit breaker is open after repeated failures",
 };

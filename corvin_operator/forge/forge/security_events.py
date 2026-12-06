@@ -1845,6 +1845,7 @@ EVENT_SEVERITY: dict[str, str] = {
     "house_rules.allowed_after_lowconf": "WARNING",
     "plugin.security_violation": "ERROR",
     "plugin.consent_granted": "WARNING",
+    "plugin.config_changed": "INFO",  # settings replaced: counts + key digest only, never names or values
     "tenant.path_migrated": "INFO",
     "compliance.crash_recovery": "WARNING",
     # EU AI Act Art. 73 incident lifecycle (incident_tracker.py, SEC-7).
@@ -6113,6 +6114,8 @@ _EVENT_ALLOWLIST: dict[str, frozenset[str]] = {
     # ``op:<12 hex>`` SHA-256 fingerprint (trust.operator_ref). The plugin digest
     # identifies what was trusted.
     "plugin.consent_granted": frozenset({"tenant_id", "plugin_id", "digest", "operator_ref"}),
+    "plugin.config_changed": frozenset({"tenant_id", "plugin_id", "keys_count_before", "keys_count_after",
+                                        "keys_digest_before", "keys_digest_after"}),
     # forge/tenant_migrate.py — fixed directory names, a count, the method.
     "tenant.path_migrated": frozenset({"tenant_id", "method", "subdirs", "subdir_count"}),
     # core/audit/durability.py — counts and the truncation offset; ``errors``

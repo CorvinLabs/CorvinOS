@@ -90,8 +90,9 @@ def _build(sb):
     return bp, s
 
 
-def _rate(sb, n: int = 4):
-    return sb.client.post(f"/v1/console/skills/{SKILL}/rating", json={"rating": n}, headers=sb.csrf_headers)
+def _rate(sb, n: int = 4, run_id: str | None = None):
+    body = {"rating": n} if run_id is None else {"rating": n, "task_id": run_id}
+    return sb.client.post(f"/v1/console/skills/{SKILL}/rating", json=body, headers=sb.csrf_headers)
 
 
 def _run(sb, skill: str = SKILL, pid: str = PID):
@@ -129,8 +130,12 @@ def test_recorded_run_lets_a_rating_count(sb):
     _rows(sb, 43)  # first listing syncs the index
     r = _run(sb)
     assert r.status_code == 201 and r.json()["recorded"] is True, r.text
-    rated = _rate(sb, 5)
+    unnamed = _rate(sb, 5)  # review A4: a rating must name the run it rates
+    assert unnamed.status_code == 422 and unnamed.json()["detail"]["reason"] == "run_not_named", unnamed.text
+    rated = _rate(sb, 5, run_id=r.json()["run_id"])
     assert rated.status_code == 200, rated.text
+    again = _rate(sb, 4, run_id=r.json()["run_id"])  # ... and each run counts once
+    assert again.status_code == 422 and again.json()["detail"]["reason"] == "run_already_rated", again.text
     assert rated.json()["feedback_stats"]["sample_count"] == 1
     kinds = sorted((e["event_type"], e["skill_id"]) for e in sb.events_on_disk() if SKILL in e["skill_id"])
     assert kinds == [("feedback", "skill:" + SKILL), ("skill_executed", SKILL)], kinds

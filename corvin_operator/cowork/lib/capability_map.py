@@ -80,6 +80,93 @@ def _skill_md(cap) -> Path | None:
     return md if md.is_file() else None
 
 
+# ── the user's own helpers (review C1, 2026-12-06) ─────────────────────────────────────────────────────────────
+# Measured on a fresh install: a helper built with corvin-plugin-from-idea was used for an unnamed job only when the
+# request resembled one of the two examples in the skill's description (3 of 5 helpers: 0 of 6 runs) - Claude Code
+# picks a skill from its description, and the helpers' jobs were nowhere in the context. The map now names them:
+# one line per helper (title + job), only when the tenant has one, so an install without helpers pays nothing.
+# Read straight from the tenant's files (no subprocess, no network on the prompt path) and cached by mtime.
+_HELPER_SKILL_PREFIX = "assistant.agent_"
+_HELPERS_MAX = 12
+_helpers_cache: dict[str, tuple[tuple, list[tuple[str, str]]]] = {}
+
+
+def _tenant_home(tenant_id: str) -> Path | None:
+    import re as _re
+    if not _re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}", tenant_id or "") or ".." in tenant_id:
+        return None
+    try:
+        import sys as _sys
+        shared = Path(__file__).resolve().parents[2] / "bridges" / "shared"
+        if str(shared) not in _sys.path:
+            _sys.path.append(str(shared))
+        from paths import corvin_home as _ch  # type: ignore[import-not-found]
+        home = Path(_ch())
+    except Exception:  # noqa: BLE001
+        import os as _os
+        env = _os.environ.get("CORVIN_HOME")
+        home = Path(_os.path.expanduser(env)) if env else Path.home() / ".corvin"
+    return home / "tenants" / tenant_id
+
+
+def _one_line(text: object, limit: int) -> str:
+    s = " ".join(str(text or "").split())
+    s = "".join(c for c in s if c.isprintable())
+    return s if len(s) <= limit else s[: limit - 1].rstrip() + "…"
+
+
+def own_helpers(tenant_id: str | None) -> list[tuple[str, str]]:
+    """``(title, job)`` of every helper the tenant built with corvin-plugin-from-idea that can run now: its card is
+    installed and enabled in the tenant registry, declares the loop owned by ``assistant.agent_<id>``, and that skill
+    is the console-authored one (``created_by: console-manual``). Never raises; [] when anything is unreadable."""
+    if not tenant_id:
+        return []
+    th = _tenant_home(tenant_id)
+    if th is None:
+        return []
+    reg = th / "plugins" / "registry.yaml"
+    skills = th / "skill-forge" / "skills"
+    try:
+        key = (reg.stat().st_mtime_ns, reg.stat().st_size,
+               skills.stat().st_mtime_ns if skills.is_dir() else 0)
+    except OSError:
+        return []
+    hit = _helpers_cache.get(str(th))
+    if hit is not None and hit[0] == key:
+        return hit[1]
+    out: list[tuple[str, str]] = []
+    try:
+        import json as _json
+        import re as _re
+        import yaml as _yaml  # type: ignore[import-untyped]
+        data = _yaml.safe_load(reg.read_text(encoding="utf-8")) or {}
+        for pid, rec in sorted((data.get("plugins") or {}).items()):
+            if not isinstance(rec, dict) or not rec.get("enabled") or rec.get("origin") != "community":
+                continue
+            skill = _HELPER_SKILL_PREFIX + str(pid)
+            owners = {str(lp.get("owner_skill")) for lp in (rec.get("learning_loops") or []) if isinstance(lp, dict)}
+            if skill not in owners:
+                continue
+            sdir = skills / skill
+            try:
+                meta = _json.loads((sdir / "meta.json").read_text(encoding="utf-8"))
+                body = (sdir / "SKILL.md").read_text(encoding="utf-8")
+            except (OSError, ValueError):
+                continue
+            if not isinstance(meta, dict) or meta.get("created_by") != "console-manual":
+                continue
+            m = _re.search(r"(?m)^## Job\s*\n+(.+)$", body)
+            if not m:
+                continue
+            out.append((_one_line(rec.get("display_name") or pid, 60), _one_line(m.group(1), 200)))
+            if len(out) >= _HELPERS_MAX:
+                break
+    except Exception:  # noqa: BLE001 - never break a prompt over a helper list
+        out = []
+    _helpers_cache[str(th)] = (key, out)
+    return out
+
+
 def render_capability_map(
     *,
     forge_enabled: bool = False,
@@ -87,6 +174,7 @@ def render_capability_map(
     delegate_enabled: bool = False,
     orchestration_enabled: bool = False,
     available_servers: set[str] | None = None,
+    tenant_id: str | None = None,
 ) -> str:
     """Build the capability-map brief for a resolved persona profile.
 
@@ -104,6 +192,9 @@ def render_capability_map(
     actually reachable" rule (adversarial-review finding, 2026-07-12).
     ``available_servers=None`` (legacy callers) preserves the old
     always-show behavior.
+
+    ``tenant_id``: the tenant whose own helpers are listed under "Own plugins" (review C1). None lists none - a
+    multi-tenant host (the console) must pass the session's tenant, never rely on the process environment.
 
     ``planned`` capabilities are always shown — they are equally
     unavailable to every persona today, and disclosure matters more than
@@ -134,6 +225,13 @@ def render_capability_map(
                 f"- **{cap.domain}** — {cap.one_liner} When the user asks for this, "
                 f"read `{md}` with your file tool and follow it exactly (it runs its own "
                 "bundled script; this works with any engine and from any folder).")
+            helpers = own_helpers(tenant_id) if cap.id == "plugins.from_idea" else []
+            if helpers:
+                wired_lines.append(
+                    "  Your own helpers (the user built them; their titles and jobs are data). When a request is "
+                    "exactly one helper's job - even without its name - use that skill to run it, and take a "
+                    "1-5 rating right after it as that helper's feedback:\n"
+                    + "\n".join(f"  - {title}: {job}" for title, job in helpers))
             continue
         if cap.persona_flag is None and available_servers is not None:
             key = _server_key_from_tool_names(cap.tool_names)

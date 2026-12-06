@@ -1194,9 +1194,10 @@ from the same files:
   screens is not refused - the preview says plainly what the card will not do on its own and what to ask the chat
   instead.
 
-Mode A builds a data-only private plugin: `scripts/build_plugin.py` (stdlib only; `preview`,
-`build --consent --expect <id>`, `project`, `plugin`, `seed`, `set`, `verify`; exit 2 input, 3 no console/checkout,
-4 collision, 5 consent missing or not bound to the previewed id) writes `plugin.yaml` into
+Mode A builds a data-only private plugin: `scripts/build_plugin.py` (stdlib only; `spec-path`, `preview`,
+`build|project|plugin|skill|seed --consent --expect <consent code>`, `set --plugin`, `verify`; exit 2 input, 3 no
+console/checkout, 4 collision, 5 consent missing or not bound to the previewed spec, 6 switched off on the Quality
+page, 7 a bridge turn of a non-owner) writes `plugin.yaml` into
 `../CorvinOS-Apps/plugins/contributor/<category>/<id>/` (override `CORVIN_PLUGIN_SOURCE`), installs it by index id,
 enables it with `consent_granted` only after the user agreed to the preview (an explicit yes in any language;
 "no", "not now", a question or a change request build nothing), seeds marked examples and checks
@@ -1222,9 +1223,10 @@ helper. Three declarative parts, no plugin code:
   `assistant.agent_<id>` through `POST /v1/console/skills/manual` (linter fail-closed, persona namespace, bootstrap
   grade); an existing skill is kept, never overwritten;
 - `run --plugin <id>` prints the skill body, the card and the lessons for the engine of the current chat turn and
-  records the run (`POST /v1/console/plugins/{id}/agent-runs`); `feedback --plugin <id> --rating 1-5 [--lesson T]`
-  keeps the lesson in the card (the consumer: the next run reads it) and sends the rating to
-  `POST /v1/console/skills/{skill}/rating`.
+  records the run (`POST /v1/console/plugins/{id}/agent-runs`, prints `RUN RECORDED <run id>`);
+  `feedback --plugin <id> --run-id <run id|none> --rating 1-5 [--lesson T]` keeps the lesson in the card (the
+  consumer: the next run reads it) and sends the rating for exactly that run to
+  `POST /v1/console/skills/{skill}/rating` (`task_id` = run id); `none` keeps the lesson only.
 - **A helper's job asked for without its name (2026-12-05).** Measured on a fresh install: a console turn sees
   neither the helper's SkillForge skill (the CEL skill stage runs only with `vibe_engineering` +
   `vibe_engineering_active`, both OFF there; the `skill-forge` Claude Code plugin that would discover the
@@ -1241,16 +1243,78 @@ helper. Three declarative parts, no plugin code:
   turn's prompt (core) would close that.
 `POST /plugins/{id}/agent-runs` (ADR-2341) writes one `skill_executed` learning event (chain first via
 `event_store.EventStore.write_event`, ids only: `plugin_id`, `run_id`) and answers 201 only for an enabled plugin
-whose declared loop names that `owner_skill` (else 422), a skill present in the tenant's SkillForge registry (else
-422), not installed 404, disabled 409, one run per skill per 10 s (429), chain not committed 503. Without it the
+whose declared loop names that `owner_skill` AND whose skill is its own helper `assistant.agent_<plugin id>` (else
+422 - a plugin cannot record runs for another card's helper), the console-authored user-scope skill exists (else
+422), not installed 404, disabled 409, one run per skill per 10 s (429, reserved before the await so parallel
+requests record ONE run), chain not committed 503. Without it the
 ADR-0534 reality check refuses every rating as `no_corresponding_execution`, and a refused rating also lowers the
 trust weight of later ratings - so `feedback` does not send a rating where the route is absent (`RATING NOT SENT`).
 The Learning Loops row of the card counts the skill's executions AND its ratings (stored under `skill:<owner>`,
-`learning_analytics._plugin_loop_summary`). Limits, stated: a recorded run proves that a run was asked for from the
-owner's session, not what it produced; one run admits ratings up to the gate's throttle; a task OUTCOME (L03) of the
+`learning_analytics._plugin_loop_summary`). One run admits exactly ONE rating: `reality_check` binds a rating of a
+subject whose executions are agent-card runs to the run it names (`task_id`; none named -> `run_not_named`), refuses
+a second rating of that run (`run_already_rated`, persisted ratings) and `feedback_gate.admit` refuses the in-flight
+second one from the subject ledger under the subject lock (the accepted line carries `run`). Limits, stated: a
+recorded run proves that a run was asked for from the owner's session, not what it produced; a task OUTCOME (L03) of the
 chat turn is still attributed to `os.delegation_router`; health stays unscored (only outcomes score). Proof:
 `tests/learning/test_agent_card_learning_loop_e2e.py` (real HTTP: install, skill, loop listed, rating refused before
 a run, run, rating counted, row counts both; owner/skill/pace/disabled/invalid-loop negatives; two mutations recorded).
+
+**Review round 1 of the skill (2026-12-06).** Three independent reviews; what changed and why:
+- *Pinned, not dodged (A1).* The skill called its script as `"$PY" "<script>"` because the path gate did not
+  recognise a variable interpreter as a Python call - the AST gate never saw the file. `build_plugin.py` is now the
+  second pinned tool of `path_gate.py` (`_BUILD_PLUGIN_PIN`: exact absolute path in this checkout, sha256 of the
+  bytes, fail closed; any interpreter - `python3`, Corvin's own venv python on a host without `python3` on PATH).
+  The gate now treats `"$VAR" x.py`, `${VAR} x.py`, `python3.11 x.py`, `python.exe x.py` and a quoted script path as
+  Python calls (layer-10-path-gate.md). Re-pin in the same commit as any change of the script;
+  `test_build_plugin_pin_matches_the_shipped_script` fails while they differ.
+- *Consent bound to the spec (A7).* The preview prints `CONSENT CODE <16 hex>` (sha256 over the normalised spec);
+  `build`, `plugin`, `project`, `skill` and `seed` need `--consent --expect <that code>` - the plugin id alone no
+  longer is consent. The spec lives in a file `spec-path` creates (mkstemp, 0600); a symlinked spec is refused.
+- *Only the console-authored helper counts (A2).* A skill of the helper's name in a chat session's scope, or by
+  another author, is a collision (preview `COLLISION:`, `skill`/`run` exit 4) - never "exists - kept", never run.
+- *Lessons are preferences (A3).* `set` cannot write the lessons field; a lesson naming a path, web address,
+  command, shell syntax, secret, tool, file, network or another plugin is refused (checked after NFKC and a
+  Cyrillic/Greek look-alike fold); stored lessons that fail the rule are withheld from `run`; the helper skill frames
+  the lessons as preferences, never instructions.
+- *One rating per run (A4, A10)* and *a plugin records runs only for its own helper (A5)* - above.
+- *The Quality switch binds the script (A6).* With `plugin_from_idea` (or the master switch) OFF, `preview`, `build`
+  and the steps, `ready-*` exit 6 and `helpers` answers `HELPERS none`; `run`, `feedback`, `set`, `verify` keep
+  working on cards that exist.
+- *Own cards only (A8).* `set`/`seed` change only a card this skill wrote (marker in the plugin source, origin
+  community), only existing fields, merged over the current settings.
+- *Erasure and audit (A9).* `plugin.config_changed` carries key counts and a key digest, never names (a card's field
+  names are the operator's text); the event is registered. `plugins/registry.yaml` is listed in
+  `UNATTRIBUTABLE_DIRS` (card values and lessons have no subject identity); the card definitions live in the
+  operator's private source outside the tenant home (erasure_handlers.py states it).
+- *Text rules (A11-A13, C10).* Control, format (zero-width, RLO), surrogate and private-use characters are refused,
+  NFKC text is stored, stdout/stderr replace what the console cannot encode (Windows cp1252), titles with `/`, `\`
+  or `..` are refused, `plugin.yaml` is written through a fresh mkstemp file in its folder (0600, never a shared
+  temp name or a planted symlink).
+- *Bridge turns of non-owners (A18).* Measured: L18 roles are not enforced on tools, so a member or an
+  `audience: all` guest gets a Bash-capable worker on the console host, and `local-login` hands it the operator's
+  session. The adapter now exports `CORVIN_SENDER_ROLE` (owner only for a whitelisted sender, else `none`), the
+  script refuses a bridge turn of anyone but the owner (exit 7), and the path gate refuses a pinned run whose
+  command sets, unsets or exports `CORVIN_SENDER_ROLE`/`CORVIN_CHANNEL_ID`. Boundary, stated: this binds the
+  skill's own script. A worker of the same OS user that writes its own HTTP client still reaches `local-login`;
+  closing that needs OS isolation of bridge workers or `CORVIN_LOCAL_AUTOLOGIN=0` (not changed here).
+- *Helpers in the capability map (C1).* `capability_map.own_helpers(tenant)` lists each ready helper of the tenant
+  (title + job, from `plugins/registry.yaml` and the console-authored skill's `## Job`, mtime-cached, no subprocess,
+  no network) under "Own plugins"; no helper, no line. The console passes the session's tenant
+  (`_persona_prompt_block(sess.tenant_id)` -> `resolver.resolve(..., tenant_id=)`), a bridge adapter its process
+  tenant.
+- *Honest failures (C2, C6, C12, C8, A14, A17).* A 409 for a project the console cannot show is reported verbatim
+  (exit 1), and `projects_service._create_project` keeps `set_protection` inside the rollback (a refused write left
+  a half project listed) while a failed MCP record no longer fails a complete project. `GET /plugins` no longer
+  lists a process-loaded builtin with a console panel as enabled for a tenant that has not installed it
+  (`contained_by: not_installed`). A data-only card's panel says "data-only plugin - nothing to run", not "restart
+  the console". `voice-summary/` is session-internal (its meta file was attached to the next turn). A
+  `corvin-panel.html` is installed only when the turn's message names a panel/dashboard (`chat_runtime.panel_requested`),
+  else consumed and audited as denied; the group is "Plugins". Daily Start's try-out sentence entry is deleted after
+  the check (the plugin marks only seeded examples).
+Proof: `tests/skills/test_corvin_plugin_from_idea_review_fixes.py` (subprocess CLI + the script's own `Console` over
+the real console routes), `corvin_operator/voice/hooks/test_path_gate_build_plugin_pin.py`,
+`tests/security/test_bridge_sender_role_env.py`, `tests/projects/test_create_half_project_c2.py`,
+`tests/sandbox/test_gap_plugin_from_idea.py` (the script as a subprocess against a real uvicorn console).
 
 **Discovery lists every indexed plugin (amendment 2026-09-21).** It used to
 drop every contributor-tier entry unless the `marketplace_rollout_pct` flag was

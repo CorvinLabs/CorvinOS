@@ -17,6 +17,7 @@ import contextlib
 import contextvars
 import errno
 import json
+import logging
 import os
 import re
 import secrets
@@ -856,10 +857,16 @@ def _create_project(tenant_id: str, plan_id: str, rec: "PlanRecord") -> dict[str
                 raise
         finally:
             hloc.close()
-        registry.set_protection(tenant_id, rec.project_id, rec.classification, rec.assistant_access)
         try:
+            # set_protection is part of the same rollback (review C2, 2026-12-06): it ran outside it, so a refused
+            # protection write left a registered project with a manifest and no files - listed, GET 200, audited
+            # outcome=error, and every later create answered "id_taken" for it.
+            registry.set_protection(tenant_id, rec.project_id, rec.classification, rec.assistant_access)
             applied = F.apply_plan(plan, loc, {**ctx, "_root": str(loc)}, _runner(tenant_id, loc))
         except Exception as exc:  # noqa: BLE001 - a half-created project must not stay in the list (release review R4)
+            # the answer names only the error type; the log keeps the cause, so a failed create can be diagnosed (C2)
+            logging.getLogger(__name__).warning("project %s: create failed (%s): %s", rec.project_id,
+                                                type(exc).__name__, str(exc)[:500])
             registry.unregister(tenant_id, rec.project_id)
             # a folder that no longer resolves to itself (a component became a link while the files were written) is named
             # by where it resolves now: that is where the written files are (REVIEW-0065, REVIEW-0063 m4)
@@ -867,7 +874,11 @@ def _create_project(tenant_id: str, plan_id: str, rec: "PlanRecord") -> dict[str
             where = str(loc) if os.path.normcase(now) == os.path.normcase(str(loc)) else f"{loc} (it now resolves to {now})"
             raise Conflict(f"creating the project failed ({type(exc).__name__}); it was taken off the list and its folder "
                            f"{where} was left as it is - remove it or add it again", "create_failed") from None
-        _sync_mcp(tenant_id, rec.project_id, loc, plan.features)
+        try:
+            _sync_mcp(tenant_id, rec.project_id, loc, plan.features)
+        except Exception:  # noqa: BLE001 - the project is complete; without the record a chat loads no project MCP
+            logging.getLogger(__name__).warning("project %s: MCP record not written - its MCP servers stay off",
+                                                rec.project_id)
         outcome = "applied"
     finally:
         try:

@@ -316,8 +316,25 @@ def _runtime_state(plugin_id: str) -> tuple[bool, str | None]:
         return False, None
 
 
+def _has_no_code(record: Any) -> bool:
+    """True for a data-only plugin: no ``class_path`` and no ``corvin.plugins`` entry point of that id - the two
+    ways the loader finds code (corvin_plugins.loader). Entry-point NAMES only, nothing is imported."""
+    if getattr(record, "class_path", None):
+        return False
+    try:
+        import importlib.metadata as _md  # noqa: PLC0415
+
+        return all(ep.name != record.plugin_id for ep in _md.entry_points(group="corvin.plugins"))
+    except Exception:  # noqa: BLE001 - unknown: do not claim "data-only"
+        return False
+
+
 def _to_out(record: Any) -> PluginOut:
     runtime_loaded, contained_by = _runtime_state(record.plugin_id)
+    if not runtime_loaded and contained_by == "not_loaded" and _has_no_code(record):
+        # A data-only plugin (a corvin-plugin-from-idea card) has nothing to load: "restart the console or
+        # enable it again" was a wrong instruction for it (review C12).
+        contained_by = "no_code"
     return PluginOut(
         plugin_id=record.plugin_id,
         version=record.version,
@@ -583,6 +600,15 @@ def _running_builtins(exclude_ids: set[str]) -> list[PluginOut]:
             continue
         seen.add(pid)
         runtime_loaded, contained = _runtime_state(pid)
+        # A builtin with a console panel is a TENANT surface: its routes and panel answer only when the tenant
+        # registry has it installed and enabled (capabilities._plugin_is_enabled - daily_start's routes 404
+        # without that record). Such an entry is never a registry record here (those are excluded above), so
+        # reporting it "enabled" said the opposite of what every other route of the console does (review C6:
+        # daily_start listed active on a fresh install while /plugins/daily_start and /daily-start/state 404).
+        # Process-level builtins without a panel (bridge supervisors) stay as they were: running is enabled.
+        tenant_surface = bool(manifest.get("console_panel"))
+        if tenant_surface:
+            contained = "not_installed"
         out.append(
             PluginOut(
                 plugin_id=pid,
@@ -594,7 +620,7 @@ def _running_builtins(exclude_ids: set[str]) -> list[PluginOut]:
                 locality=str(manifest.get("locality", "local")),
                 network_egress=str(manifest.get("network_egress", "none")),
                 egress_hosts=list(manifest.get("egress_hosts") or []),
-                enabled=True,
+                enabled=not tenant_surface,
                 runtime_loaded=runtime_loaded,
                 contained_by=contained,
                 requires_consent=False,
@@ -786,8 +812,12 @@ class AgentRunIn(BaseModel):
 
 #: Seconds between two recorded runs of one agent skill. A run is a chat turn, not a counter: a
 #: loop that records runs only to make ratings pass the reality check is slowed to the pace of turns.
+#: Each recorded run admits exactly ONE rating (the rating names it by ``task_id`` = ``run_id``; the
+#: learning gate refuses a second one - ``reality_check.RUN_SOURCE``), so this pace bounds the ratings too.
 AGENT_RUN_MIN_INTERVAL_S = 10.0
 _last_agent_run: dict[tuple[str, str], float] = {}
+#: The one skill name an agent card's helper can have (corvin-plugin-from-idea: ``assistant.agent_<plugin id>``).
+AGENT_SKILL_PREFIX = "assistant.agent_"
 
 
 def _write_agent_run(tenant_id: str, plugin_id: str, skill: str, run_id: str) -> str:
@@ -818,9 +848,11 @@ async def record_agent_run(
     last 24 h. The host records those for its own skills (``video_producer_api._record_job_execution``);
     a user's agent card - data plus a SkillForge skill - has no host code, so its ratings were always
     ``no_corresponding_execution``. The record is accepted only for an ENABLED plugin whose declared
-    learning loop names this skill as ``owner_skill`` (ADR-0906) and only while that skill exists in the
-    tenant's SkillForge registry. It proves that the run was asked for from the console session, not
-    what it produced; ratings stay subject to the gate's throttle and trust weight.
+    learning loop names this skill as ``owner_skill`` (ADR-0906), only when that skill is the plugin's own
+    helper (``assistant.agent_<plugin id>``) and only while the console-authored user-scope skill exists.
+    It proves that the run was asked for from the console session, not what it produced. Each run admits
+    exactly ONE rating: the rating names the run (``task_id`` = ``run_id``) and the learning gate refuses
+    a second rating of it (``reality_check``); ratings stay subject to the gate's throttle and trust weight.
     """
     import asyncio  # noqa: PLC0415
     import time  # noqa: PLC0415
@@ -836,9 +868,16 @@ async def record_agent_run(
     if body.skill not in owners:
         raise HTTPException(status_code=http_status.HTTP_422_UNPROCESSABLE_ENTITY,
                             detail="skill is not the owner_skill of a learning loop this plugin declares")
+    # A plugin may record runs only for ITS OWN helper: declaring another card's skill as owner_skill would
+    # otherwise let any installed plugin unlock ratings for someone else's helper (review A5).
+    own = AGENT_SKILL_PREFIX + plugin_id
+    if body.skill != own:
+        raise HTTPException(status_code=http_status.HTTP_422_UNPROCESSABLE_ENTITY,
+                            detail=f"an agent run of plugin {plugin_id!r} can only be for its own helper {own!r}")
     try:
-        from .skills_manual import _registry as _skill_registry  # noqa: PLC0415
-        exists = _skill_registry(rec.tenant_id).get_in_scope(body.skill, "user") is not None
+        from .skills_manual import _manual_spec  # noqa: PLC0415
+        # the console-authored user-scope skill only - a same-named skill elsewhere is not this helper
+        exists = _manual_spec(rec.tenant_id, body.skill) is not None
     except Exception:  # noqa: BLE001 - an unreadable registry proves nothing: refuse
         exists = False
     if not exists:
@@ -846,16 +885,23 @@ async def record_agent_run(
                             detail="skill does not exist in this tenant's skill registry")
     key = (rec.tenant_id, body.skill)
     now = time.monotonic()
-    if now - _last_agent_run.get(key, -1e9) < AGENT_RUN_MIN_INTERVAL_S:
+    prev = _last_agent_run.get(key, -1e9)
+    if now - prev < AGENT_RUN_MIN_INTERVAL_S:
         raise HTTPException(status_code=http_status.HTTP_429_TOO_MANY_REQUESTS,
                             detail="a run of this agent was recorded seconds ago")
+    # Reserve the slot BEFORE the await: a check-then-await-then-set let eight parallel requests all pass
+    # (review A4). The event loop runs this block without a switch, so the reservation is atomic here.
+    _last_agent_run[key] = now
     run_id = uuid.uuid4().hex
     try:
         audit_ref = await asyncio.to_thread(_write_agent_run, rec.tenant_id, plugin_id, body.skill, run_id)
     except RuntimeError as exc:  # the chain did not commit: nothing was recorded
+        _last_agent_run[key] = prev  # release the slot - no run exists
         raise HTTPException(status_code=http_status.HTTP_503_SERVICE_UNAVAILABLE,
                             detail="audit chain unavailable - run not recorded") from exc
-    _last_agent_run[key] = now
+    except BaseException:
+        _last_agent_run[key] = prev
+        raise
     return {"recorded": True, "run_id": run_id, "plugin_id": plugin_id, "skill": body.skill,
             "audit_ref": audit_ref}
 

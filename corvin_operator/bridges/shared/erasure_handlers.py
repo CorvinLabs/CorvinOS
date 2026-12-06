@@ -3214,7 +3214,7 @@ NON_PERSONAL_DIRS: dict[str, str] = {
     "global/a2a_master_key": "A2A instance master key material (random bytes), no subject data",
     "global/erasure":  "erasure trail files (0600) — the record OF erasure",
     "forge":           "generated tools (code), no subject data",
-    "plugins":         "plugin state/config, no subject data (except plugins/data/daily_start and plugins/data/tagesstart, listed in UNATTRIBUTABLE_DIRS)",
+    "plugins":         "plugin state/config, no subject data (except plugins/data/daily_start, plugins/data/tagesstart and plugins/registry.yaml, listed in UNATTRIBUTABLE_DIRS)",
     "global/tenant.corvin.yaml": "operator config",
     "tenant.corvin.yaml": "operator config",
     "global/audit_layers": "ADR-0124 audit-layer configuration, no subject data",
@@ -3316,6 +3316,19 @@ UNATTRIBUTABLE_DIRS: dict[str, str] = {
         "user identity, so no entry names a subject an Art. 17 request could select; the "
         "operator deletes entries in the panel (DELETE /v1/console/daily-start/entries/{id}). "
         "The blanket 'plugins' exemption in NON_PERSONAL_DIRS does NOT hold for this subtree."
+    ),
+    "plugins/registry.yaml": (
+        "The tenant plugin registry (core/plugins/corvin_plugins/state.py) keeps every plugin's "
+        "settings. For a card built with corvin-plugin-from-idea those settings ARE the operator's "
+        "own text: field values (names, dates the operator typed) and the helper's lessons. They "
+        "carry no user identity, so no value names a subject an Art. 17 request could select; the "
+        "operator changes or empties them in the plugin panel or by asking in the chat, and "
+        "uninstalling the card removes its record. The card's definition (title, idea, field "
+        "names) lives OUTSIDE the tenant home, in the operator's private plugin source "
+        "(<checkout>/../CorvinOS-Apps/plugins/contributor/<category>/<plugin id>/plugin.yaml) - "
+        "the operator's own files, deleted by hand. The chain record of a change "
+        "(plugin.config_changed) holds key counts and a digest only, no names or values. "
+        "The blanket 'plugins' exemption in NON_PERSONAL_DIRS does NOT hold for this file."
     ),
     "plugins/data/tagesstart": (
         "The same plugin's store under its name until 1.0.0 (Tagesstart, renamed Daily Start "

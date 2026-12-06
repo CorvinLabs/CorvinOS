@@ -920,9 +920,16 @@ _PY_C_SINGLE_RE = re.compile(
 _PY_C_DOUBLE_RE = re.compile(
     r'\bpython3?\b[^|;&\n]{0,40}-c\s+"([^"]+)"'
 )
-# Detect `python3 /path/to/file.py` (optional flags before the file).
+# Detect `python3 /path/to/file.py` (optional flags before the file). The interpreter may also be written
+# `python3.11`, `python.exe` (a Windows venv) or - review A1, 2026-12-06 - a shell VARIABLE in command position
+# (`"$PY" script.py`, `${PY} script.py`): the corvin-plugin-from-idea skill once spelled its interpreter that way
+# precisely because the variable form was not recognised as a Python call, and so not inspected at all. A
+# variable interpreter is now a Python call like any other: the named file is AST-checked unless it is a pinned
+# tool. (Command position only - `cp "$SRC" dst.py` is not an interpreter call.)
 _PY_FILE_RE = re.compile(
-    r"\bpython3?\s+(?:-[a-zA-Z]+\s+)*([^\s|;&]+\.py\b)"
+    r"(?:\bpython(?:3(?:\.\d+)?)?(?:\.exe)?"
+    r"|(?:^|[;&|(\n]|\b(?:then|do|else|exec|time|nohup))\s*\"?\$\{?[A-Za-z_][A-Za-z0-9_]*\}?\"?)"
+    r"\s+(?:-[a-zA-Z]+\s+)*([^\s|;&]+\.py\b)"
 )
 
 _PY_FILE_SIZE_LIMIT = 256 * 1024  # 256 KiB — refuse to analyse huge files
@@ -1030,8 +1037,38 @@ _KB_ENGINE_PIN: dict[str, str] = {
     "kb_model.py": "0782656cbcac85f4cb97e3ff4331712c20aee4452fd56e051de1a4bd2aa5fcb3",
 }
 
+def _checkout_root() -> Path:
+    """The CorvinOS checkout this hook lives in (<checkout>/corvin_operator/voice/hooks/path_gate.py)."""
+    try:
+        return Path(__file__).resolve().parents[3]
+    except IndexError:
+        return Path("/nonexistent-checkout")
+
+
+#: The corvin-plugin-from-idea skill's script (.claude/skills/corvin-plugin-from-idea/scripts/build_plugin.py) talks
+#: to the console over HTTP (urllib), so the AST gate refuses it like any generated code. Review A1 (2026-12-06):
+#: the skill used to dodge the gate with a variable interpreter (`"$PY" script`); it is pinned here instead, under
+#: the same rules as kb.py (exact absolute path, fresh sha256 of the bytes, fail closed). It imports nothing from
+#: its own directory, so its bundle is the one file. RE-PIN in the same commit as any change of the script:
+#:   sha256sum .claude/skills/corvin-plugin-from-idea/scripts/build_plugin.py
+#: tests/skills/test_corvin_plugin_from_idea_skill.py::test_build_plugin_pin_matches_the_shipped_script fails while
+#: the two differ. Any interpreter may run it (python3, Corvin's own venv python on a host without python3 on the
+#: PATH): the pin is on the SCRIPT path and bytes, not on the interpreter.
+_BUILD_PLUGIN_PIN: dict[str, str] = {
+    "build_plugin.py": "58a8e30008aa2a8f9a0293a1a66efb50002986cf54bac9c6af26754a873b8f25",
+}
+_BUILD_PLUGIN_REL = (".claude", "skills", "corvin-plugin-from-idea", "scripts", "build_plugin.py")
+
 _PINNED_PYTHON_TOOLS: dict[str, dict[str, str]] = {
     str(_pin_root() / "kb.py"): dict(_KB_ENGINE_PIN),
+    str(_checkout_root().joinpath(*_BUILD_PLUGIN_REL)): dict(_BUILD_PLUGIN_PIN),
+}
+
+#: Per-tool extra refusals on top of _PIN_REFUSED_CMD_RE, keyed by the pinned file name. build_plugin.py decides who
+#: may drive the console from CORVIN_CHANNEL_ID / CORVIN_SENDER_ROLE (review A18): a command that sets, unsets or
+#: clears them for the pinned run is refused (syntactic guard - see layer-10-path-gate.md, boundary).
+_PIN_TOOL_REFUSED_RE: dict[str, re.Pattern[str]] = {
+    "build_plugin.py": re.compile(r"\bCORVIN_(?:SENDER_ROLE|CHANNEL_ID)\b\s*=|\bunset\b|\benv\s+-|\bexport\b"),
 }
 
 _TENANT_ID_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$")
@@ -1131,6 +1168,10 @@ def _pinned_tool_gate(cmd: str) -> tuple[frozenset[str], str]:
         if _PIN_REFUSED_CMD_RE.search(cmd):
             return frozenset(), (f"pinned tool {script!r} refused: the command carries an option or environment "
                                  f"that makes it run other code")
+        extra = _PIN_TOOL_REFUSED_RE.get(Path(_pin_key(script)).name)
+        if extra is not None and extra.search(cmd):
+            return frozenset(), (f"pinned tool {script!r} refused: the command changes the environment the tool "
+                                 f"decides with (CORVIN_SENDER_ROLE / CORVIN_CHANNEL_ID, unset, env -, export)")
         base = Path(_pin_key(script)).parent
         for name, want in bundle.items():
             p = base / name
@@ -1172,7 +1213,9 @@ def _extract_python_snippets(cmd: str, exempt: frozenset[str] = frozenset()) -> 
         if pyfile in exempt:
             continue
         try:
-            p = Path(pyfile)
+            # A quoted script path (`python3 "/x/evil.py"`) used to be looked up WITH its quote, found nothing and
+            # was skipped - uninspected. The quote is shell syntax, not part of the file name.
+            p = Path(pyfile.strip("'\""))
             if p.is_file() and p.stat().st_size <= _PY_FILE_SIZE_LIMIT:
                 results.append((p.read_text(encoding="utf-8", errors="replace"),
                                 "file"))

@@ -248,7 +248,6 @@
  "peer_agent.outcome_unknown",
  "peer_agent.refused",
  "plugin.bootstrap_skipped",
- "plugin.config_changed",
  "plugin.config_unreadable",
  "plugin.disable_denied",
  "plugin.discovery_failed",

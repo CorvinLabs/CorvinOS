@@ -431,7 +431,8 @@ def list_available() -> list[dict]:
     return [seen[k] for k in sorted(seen)]
 
 
-def resolve(name: str, overrides: dict | None = None, *, identity: str | None = None) -> dict:
+def resolve(name: str, overrides: dict | None = None, *, identity: str | None = None,
+            tenant_id: str | None = None) -> dict:
     """Persona laden + chat_profile-Overrides reinmergen.
 
     Skalare (permission_mode, append_system, model): overrides gewinnt.
@@ -539,7 +540,7 @@ def resolve(name: str, overrides: dict | None = None, *, identity: str | None = 
     # resolved forge_enabled/skill_forge_enabled/delegate_enabled/
     # orchestration_enabled flags off `out` and describe only what THIS
     # persona actually has, not a one-size-fits-all map.
-    out = _inject_capability_awareness(out, ident, name)
+    out = _inject_capability_awareness(out, ident, name, tenant_id=tenant_id)
 
     # Layer-14 LDD section: persona preset/delta + chat-profile overrides.
     # Result lives directly on the merged profile dict, where the bridge
@@ -932,7 +933,8 @@ def _inject_delegate_capability(merged: dict, persona_name: str, source: str | N
 # ---------------------------------------------------------------------------
 
 
-def _inject_capability_awareness(merged: dict, persona_name: str, source: str | None = None) -> dict:
+def _inject_capability_awareness(merged: dict, persona_name: str, source: str | None = None, *,
+                                 tenant_id: str | None = None) -> dict:
     """ADR-0190 — inject the self-aware capability map when the persona
     opts in via ``capability_aware: true``.
 
@@ -972,6 +974,7 @@ def _inject_capability_awareness(merged: dict, persona_name: str, source: str | 
     # uses this to stop claiming persona-hardcoded capabilities (Playwright)
     # for personas that never attach them.
     available: set[str] = set((out.get("mcp_servers") or {}).keys())
+    _tid = tenant_id or os.environ.get("CORVIN_TENANT_ID") or "_default"
     try:
         try:
             import mcp_manager.activate as _mcp_activate  # type: ignore
@@ -983,7 +986,6 @@ def _inject_capability_awareness(merged: dict, persona_name: str, source: str | 
             if str(_mm_root) not in sys.path and _mm_root.is_dir():
                 sys.path.insert(0, str(_mm_root))
             import mcp_manager.activate as _mcp_activate  # type: ignore
-        _tid = os.environ.get("CORVIN_TENANT_ID") or "_default"
         allowed_plugins = out.get("mcp_plugins_allowed")
         for tool_id in _mcp_activate.get_active_tool_ids(_tid):
             if isinstance(allowed_plugins, list) and tool_id not in allowed_plugins:
@@ -997,6 +999,9 @@ def _inject_capability_awareness(merged: dict, persona_name: str, source: str | 
         delegate_enabled=bool(out.get("delegate_enabled")),
         orchestration_enabled=bool(out.get("orchestration_enabled")),
         available_servers=available,
+        # whose own helpers the map lists (review C1): the caller's tenant when it names one (the console passes the
+        # session's), else this process's tenant - a bridge adapter serves exactly one.
+        tenant_id=_tid,
     )
     _ensure_brief(out, brief)
     return out

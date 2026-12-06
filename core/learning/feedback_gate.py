@@ -358,7 +358,7 @@ class DecisionLedger:
 
     def append(self, *, ts: float, subject: str, decision: str, reason: str,
                source_key: str = "", void_on_failure: bool = False,
-               entry_id: str = "") -> str:
+               entry_id: str = "", run_id: str = "") -> str:
         """Append one decision to decisions.jsonl, then all.jsonl, then the
         producer's file (review c120 r3_s1-6: the per-subject files only after
         the tenant-wide ledger took the line). ``void_on_failure`` (an
@@ -372,8 +372,11 @@ class DecisionLedger:
         entry_id = entry_id or uuid.uuid4().hex[:16]
         def _line(rec: dict) -> bytes:
             return (json.dumps(rec, separators=(",", ":")) + "\n").encode("utf-8")
-        line = _line({"ts": ts, "subject": subject, "source_key": src,
-                      "decision": decision, "reason": reason, "id": entry_id})
+        rec = {"ts": ts, "subject": subject, "source_key": src,
+               "decision": decision, "reason": reason, "id": entry_id}
+        if run_id:  # the agent-card run an accepted rating consumed (one rating per run)
+            rec["run"] = run_id
+        line = _line(rec)
         d = self._subject_dir(subject)
         # The two per-subject files are written under the subject lock
         # (exclusive: a failed write is cut back); the tenant-wide
@@ -794,6 +797,12 @@ def admit(event: LearningEvent, store, *, now: Optional[float] = None,
         if not reality.is_valid:
             name = EV_MISMATCH if reality.reason == "output_hash_mismatch" else EV_REJECTED
             raise reject(name, reality.reason, {"executions_in_window": reality.executions_in_window})
+        # One rating per agent-card run, in flight too: the store check in reality_check sees only ratings
+        # already persisted; an admission that has not reached the store yet is in this subject's ledger,
+        # read under the same lock (review A4: parallel ratings of one run).
+        if reality.run_id and any(d.get("decision") == "accepted" and d.get("run") == reality.run_id
+                                  for d in ledger.subject_history(subject)):
+            raise reject(EV_REJECTED, "run_already_rated", {"executions_in_window": reality.executions_in_window})
 
         trust = adversarial_detector.assess(ledger.source_history(subject, src), subject=subject)
         if trust.alert:
@@ -821,7 +830,8 @@ def admit(event: LearningEvent, store, *, now: Optional[float] = None,
             raise
         try:
             ledger.append(ts=now, subject=subject, decision="accepted", reason="valid",
-                          source_key=src, void_on_failure=True, entry_id=entry.entry_id)
+                          source_key=src, void_on_failure=True, entry_id=entry.entry_id,
+                          run_id=reality.run_id or "")
         except Exception as exc:
             # The chain says "accepted" but the gate's own ledger did not take it: chain the
             # compensation and refuse the feedback (review c120 r2_s1-9a). Only a void that

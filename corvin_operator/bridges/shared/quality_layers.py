@@ -34,9 +34,10 @@ DEFAULT_CONFIG = {
         "docs_as_definition_of_done": True,
         "e2e_driven_iteration": True,
         "usability_first": True,
-        # Switches the capability-map entry of the corvin-plugin-from-idea skill (the Console's
-        # Quality page shows it). It is NOT injected into every turn: it is advertised, and read
-        # on demand, when someone asks for their own plugin.
+        # Switches the corvin-plugin-from-idea skill (the Console's Quality page shows it): OFF hides
+        # its capability-map entry AND its script refuses to preview, build or install (exit 6, it
+        # reads GET /v1/console/quality-layers - Claude Code may still discover the skill file).
+        # It is NOT injected into every turn: it is advertised, and read on demand.
         "plugin_from_idea": True,
     },
 }

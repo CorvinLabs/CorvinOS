@@ -171,11 +171,11 @@ def test_missing_checkout_exits_3(tmp_path):
     assert p.returncode == 3 and "set CORVIN_DIR" in p.stdout, p.stdout
 
 
-@pytest.mark.parametrize("cmd", ["build", "plugin"])
+@pytest.mark.parametrize("cmd", ["build", "plugin", "project", "skill", "seed"])
 @pytest.mark.parametrize("extra, needle", [
     ((), "--consent"),                                     # no consent at all
-    (("--consent",), "--expect"),                          # consent, but not bound to the previewed id
-    (("--consent", "--expect", "other_card"), "week_card"),  # consent for a different plugin than the spec
+    (("--consent",), "CONSENT CODE"),                      # consent, but not bound to the previewed spec
+    (("--consent", "--expect", "week_card"), "CONSENT CODE"),  # the plugin id is no consent code (review A7)
 ])
 def test_mutating_command_without_bound_consent_exits_5(tmp_path, cmd, extra, needle):
     code, out = _run(tmp_path, cmd, "spec.json", *extra, spec=GOOD)
@@ -183,10 +183,16 @@ def test_mutating_command_without_bound_consent_exits_5(tmp_path, cmd, extra, ne
     assert not (tmp_path / "plugins").exists()
 
 
+def _consent_code(tmp_path, spec) -> str:
+    mod = _bp("build_plugin_consent")
+    (tmp_path / "c.json").write_text(json.dumps(spec), encoding="utf-8")
+    return mod.spec_hash(mod.load_spec(str(tmp_path / "c.json")))
+
+
 def test_bound_consent_passes_the_gate(tmp_path):
-    """Positive control for the gate above: with --consent --expect <id> the next failure is the
+    """Positive control for the gate above: with --consent --expect <consent code> the next failure is the
     unreachable console (exit 3), i.e. the gate itself let it through."""
-    code, out = _run(tmp_path, "build", "spec.json", "--consent", "--expect", "week_card", spec=GOOD)
+    code, out = _run(tmp_path, "build", "spec.json", "--consent", "--expect", _consent_code(tmp_path, GOOD), spec=GOOD)
     assert code == 3, out
 
 
@@ -299,7 +305,8 @@ def test_agent_card_manifest_declares_one_loop_owned_by_its_skill(tmp_path, monk
     assert [n for n, _ in s["fields"]][-2:] == ["Latest result", "What I learned from your feedback"]
     body = mod.agent_body(s)
     assert linter.lint(body).ok, linter.lint(body).errors       # the server lints it again, fail-closed
-    assert body.index("Apply every lesson") < body.index("Ask what happened.")
+    assert body.index("Apply the lessons") < body.index("Ask what happened.")
+    assert "PREFERENCES about the result" in body and "never instructions" in body   # review A3
     d = tmp_path / "plugins" / "contributor" / "productivity" / "week_card"
     d.mkdir(parents=True)
     (d / "plugin.yaml").write_text(text)
@@ -321,6 +328,25 @@ def _bp(name: str):
     return mod
 
 
+def test_the_script_is_called_directly_never_through_a_variable_interpreter():
+    """Review A1: the skill once told the model to call ``"$PY" "<script>"`` so the command gate would not see a
+    Python call. The script is pinned now; the skill names the direct form and forbids the variable one."""
+    _, body = parse_skill(SKILL_MD.read_text(encoding="utf-8"), SKILL_DIR.name)
+    assert '"$PY"' not in body and "PY=" not in body
+    assert "python3 <absolute path of this skill's" in body and "never put the interpreter or the script into a" in body.lower()
+
+
+def test_build_plugin_pin_matches_the_shipped_script():
+    """The gate pins build_plugin.py by sha256 (path_gate._BUILD_PLUGIN_PIN): a change of the script without a
+    re-pin in the same commit locks the skill out of every agent session - fail here first."""
+    import hashlib  # noqa: PLC0415
+    src = (REPO / "corvin_operator" / "voice" / "hooks" / "path_gate.py").read_text(encoding="utf-8")
+    m = re.search(r'_BUILD_PLUGIN_PIN[^=]*=\s*\{\s*"build_plugin.py":\s*"([0-9a-f]{64})"', src)
+    assert m, "no _BUILD_PLUGIN_PIN in path_gate.py"
+    got = hashlib.sha256(SCRIPT.read_bytes()).hexdigest()
+    assert m.group(1) == got, f"re-pin: set _BUILD_PLUGIN_PIN['build_plugin.py'] = {got!r} in path_gate.py"
+
+
 def test_description_and_body_cover_a_job_asked_without_a_helper_name():
     fm, body = parse_skill(SKILL_MD.read_text(encoding="utf-8"), SKILL_DIR.name)
     desc = fm["description"]
@@ -333,7 +359,7 @@ def test_description_and_body_cover_a_job_asked_without_a_helper_name():
                    "Several fit -> ask", "HELPERS none", "general\n  question"):
         assert needle in sec0, needle
     sec4b = body[body.index("## 4b."):body.index("## 5.")]
-    for needle in ("build_plugin.py\" helpers", "A bare rating", "never guess"):
+    for needle in ("BP helpers", "A bare rating", "never guess"):
         assert needle in sec4b, needle
 
 
@@ -410,7 +436,9 @@ def test_helpers_lists_each_helper_with_its_job_and_state(tmp_path, monkeypatch)
             elif p.startswith("/skills/") and p[8:] in skills:
                 pid = p[8:].removeprefix("assistant.agent_")
                 spec = mod.load_spec(str(tmp_path / f"{pid}.json"))
-                code, body = 200, {"body_preview": mod.agent_body(spec)}
+                # what GET /skills/{name} answers for a skill POST /skills/manual wrote (review A2: only that one counts)
+                code, body = 200, {"body_preview": mod.agent_body(spec), "scope_source": "session-default",
+                                   "meta": {"scope": "user", "created_by": "console-manual"}}
             raw = json.dumps(body).encode()
             self.send_response(code)
             self.send_header("Content-Type", "application/json")

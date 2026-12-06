@@ -45,6 +45,12 @@ describe("the plugin panel logic", () => {
     const why = Object.fromEntries(pluginDetails(rec({ runtime_loaded: false, contained_by: "not_loaded" })).map((x) => [x.label, x.value]));
     expect(why.State).toBe("Enabled, not running right now");
     expect(why["Not running because"]).toMatch(/not loaded in this process/);                 // words, never the raw token
+    // a data-only plugin (a card) has nothing to run - never "restart the console" (review C12)
+    const card = Object.fromEntries(pluginDetails(rec({ runtime_loaded: false, contained_by: "no_code" })).map((x) => [x.label, x.value]));
+    expect(card["Not running because"]).toMatch(/data-only plugin/);
+    expect(card["Not running because"]).not.toMatch(/restart/);
+    const notHere = Object.fromEntries(pluginDetails(rec({ enabled: false, contained_by: "not_installed" })).map((x) => [x.label, x.value]));
+    expect(notHere["Not running because"]).toMatch(/not installed for this workspace/);
     expect(Object.fromEntries(pluginDetails(rec({ contained_by: "some_new_reason" })).map((x) => [x.label, x.value]))["Not running because"]).toBe("some new reason");
     expect(Object.fromEntries(pluginDetails(rec({ network_egress: "allowlist", egress_hosts: ["api.example.com"] })).map((x) => [x.label, x.value])).Network)
       .toBe("allowlist: api.example.com");

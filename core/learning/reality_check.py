@@ -14,6 +14,16 @@ operator rates minutes or hours later.
 ``claimed_output_hash`` is optional. When present it must equal
 ``execution_output_hash`` of at least one execution in the window, otherwise
 the signal describes an output the skill never produced.
+
+Agent-card runs (``signal.source == RUN_SOURCE``, written by the console's
+``POST /plugins/{id}/agent-runs``) are rated ONE AT A TIME: such a run admits a
+rating only when the rating names it (``signal.task_id == run_id``), and only
+once - a second rating of the same run is ``run_already_rated``. Without this a
+single recorded run opened the whole 24 h window to every rating the throttle
+let through (review A4, 2026-12-06). A subject whose executions in the window
+are only such runs answers ``run_not_named`` to a rating that names none of
+them. The in-flight half (two ratings of one run admitted in parallel) is
+closed by the gate's ledger under the subject lock (``feedback_gate.admit``).
 """
 
 from __future__ import annotations
@@ -30,6 +40,9 @@ LOOKBACK_SEC = 24 * 3600
 SKEW_SEC = 5
 
 SKILL_PREFIX = "skill:"
+
+#: ``signal.source`` of a run the console recorded for an agent card (routes/plugins.py:_write_agent_run).
+RUN_SOURCE = "plugin_agent_run"
 
 
 def execution_output_hash(signal: Optional[dict[str, Any]]) -> Optional[str]:
@@ -65,8 +78,11 @@ def _parse_ts(ts: str) -> datetime:
 @dataclass(frozen=True)
 class RealityResult:
     is_valid: bool
-    reason: str  # valid | subject_not_verifiable | no_corresponding_execution | output_hash_mismatch
+    # valid | subject_not_verifiable | no_corresponding_execution | output_hash_mismatch
+    # | run_not_named | run_already_rated
+    reason: str
     executions_in_window: int = 0
+    run_id: Optional[str] = None  # the agent-card run this feedback rates (one rating per run)
 
 
 def validate(feedback: LearningEvent, store, *, lookback_sec: int = LOOKBACK_SEC,
@@ -85,6 +101,22 @@ def validate(feedback: LearningEvent, store, *, lookback_sec: int = LOOKBACK_SEC
     ]
     if not executions:
         return RealityResult(False, "no_corresponding_execution")
+    runs = {str((e.signal or {}).get("run_id")) for e in executions
+            if (e.signal or {}).get("source") == RUN_SOURCE and (e.signal or {}).get("run_id")}
+    named = (feedback.signal or {}).get("task_id")
+    if runs and isinstance(named, str) and named in runs:
+        already = [
+            e for e in store.query_events(
+                feedback.tenant_id, event_type=EventType.FEEDBACK, skill_id=feedback.skill_id,
+                since=lo.strftime("%Y-%m-%d"), until=hi.strftime("%Y-%m-%d"), limit=10000,
+            )
+            if (e.signal or {}).get("task_id") == named and e.event_id != feedback.event_id
+        ]
+        if already:
+            return RealityResult(False, "run_already_rated", len(executions), run_id=named)
+        return RealityResult(True, "valid", len(executions), run_id=named)
+    if runs and all((e.signal or {}).get("source") == RUN_SOURCE for e in executions):
+        return RealityResult(False, "run_not_named", len(executions))
     claimed = (feedback.signal or {}).get("claimed_output_hash")
     if claimed is not None and not any(execution_output_hash(e.signal) == claimed for e in executions):
         return RealityResult(False, "output_hash_mismatch", len(executions))

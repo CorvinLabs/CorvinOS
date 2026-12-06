@@ -617,11 +617,15 @@ systems:
     callers:
       - core/console/corvin_console/routes/capabilities.py:677:_get_learning_loops
       - core/console/corvin_console/routes/marketplace_resolve.py:288:_declared_learning_loops
+      # the writer of an agent card's loop (corvin-plugin-from-idea, ADR-2341): one skill_executed event per run the
+      # user asked for, chain first; each run admits exactly ONE rating (reality_check.RUN_SOURCE, review A4)
+      - core/console/corvin_console/routes/plugins.py:840:record_agent_run
     readers:
       # the Learning Loops panel list (GET /v1/console/learning-loops/list)
       - core/console/corvin_console/routes/learning_analytics.py:433:_get_learning_loops
     tests:
       - tests/learning/test_adr_0906_plugin_loop_declaration_e2e.py
+      - tests/learning/test_agent_card_learning_loop_e2e.py
     # Live proof 2026-10-26 (read-only against the live tenant): the enabled `video_producer` record is 1.7.1 and
     # carries `scene_feedback`; `_get_learning_loops("_default")` lists `video_producer:scene_feedback` with owner
     # skill `os.video_producer`, which has 78 learning events (4 in the last 7 days) and no outcome, so the panel

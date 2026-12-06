@@ -218,14 +218,24 @@ def test_write_target_protection_still_applies_to_a_pinned_command(bundle, tmp_p
 
 
 # ---------------------------------------------------------------------------------- the shipped table itself
-def test_the_shipped_pin_table_is_one_exact_absolute_path_with_no_wildcards():
+def test_the_shipped_pin_table_is_exact_absolute_paths_with_no_wildcards():
+    """Two pinned tools: Corvin-Knowledge's kb.py and (review A1, 2026-12-06) the corvin-plugin-from-idea
+    script build_plugin.py of this checkout (test_path_gate_build_plugin_pin.py pins its bytes)."""
     table = pg._PINNED_PYTHON_TOOLS        # this test uses no fixture: monkeypatches of other tests are undone
-    assert len(table) == 1
-    (script, bundle), = table.items()
-    assert Path(script).is_absolute() and Path(script).as_posix().endswith("/Corvin-Knowledge/scripts/kb.py")
-    assert not any(c in script for c in "*?[]$~") and ".." not in script
-    assert set(bundle) == {"kb.py", "kb_lib.py", "kb_model.py"}
-    assert all(len(h) == 64 and set(h) <= set("0123456789abcdef") for h in bundle.values())
+    assert len(table) == 2
+    by_name = {Path(s).name: (s, b) for s, b in table.items()}
+    assert set(by_name) == {"kb.py", "build_plugin.py"}
+    kb, kb_bundle = by_name["kb.py"]
+    bp, bp_bundle = by_name["build_plugin.py"]
+    assert Path(kb).as_posix().endswith("/Corvin-Knowledge/scripts/kb.py")
+    assert Path(bp).as_posix().endswith("/.claude/skills/corvin-plugin-from-idea/scripts/build_plugin.py")
+    for script in (kb, bp):
+        assert Path(script).is_absolute()
+        assert not any(c in script for c in "*?[]$~") and ".." not in script
+    assert set(kb_bundle) == {"kb.py", "kb_lib.py", "kb_model.py"}
+    assert set(bp_bundle) == {"build_plugin.py"}
+    assert all(len(h) == 64 and set(h) <= set("0123456789abcdef")
+               for h in [*kb_bundle.values(), *bp_bundle.values()])
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows separator spellings")

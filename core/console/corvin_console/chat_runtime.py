@@ -2136,13 +2136,27 @@ def _console_base_url() -> str:
     return f"http://127.0.0.1:{port}"
 
 
-def _install_generated_panels(tenant_id: str, workdir: "Path") -> list[dict]:
+#: The operator's own message names a panel / dashboard / live view (EN + DE). The system prompt tells the worker
+#: to build a panel only on such a request; this is the same rule in CODE, so a ``corvin-panel.html`` the worker
+#: wrote for any other reason (a prompt injection in a document, a misread wish) is never installed (review A14).
+_PANEL_REQUEST_RE = re.compile(
+    r"\b(?:panels?|dashboards?|live[ -]?(?:view|ansicht)|konsolen-?panel|übersichtsseite)\b", re.IGNORECASE)
+
+
+def panel_requested(prompt: str) -> bool:
+    """True when the operator's message of this turn asks for a panel (named as such)."""
+    return bool(_PANEL_REQUEST_RE.search(prompt or ""))
+
+
+def _install_generated_panels(tenant_id: str, workdir: "Path", *, requested: bool = True) -> list[dict]:
     """Install any AI-generated Console panels the worker wrote to its workdir
     (ADR-0366). The system prompt tells the worker: to build a panel, write its full
     HTML to ``corvin-panel*.html``. This is the transfer of those files into the
     panel store, done IN the console process (no HTTP, no auth dance). The consumed
     file is removed so it is not re-installed on a later turn. Never raises — a panel
-    install must not break a chat turn."""
+    install must not break a chat turn. ``requested=False`` (the operator's message
+    named no panel): every such file is consumed and audited as denied, nothing is
+    installed."""
     try:
         from .routes.panels import store_panel, slugify, extract_title  # lazy
     except Exception:  # noqa: BLE001
@@ -2177,6 +2191,8 @@ def _install_generated_panels(tenant_id: str, workdir: "Path") -> list[dict]:
         gate_ok = False
         deny_reason = "forge-create-denied"
         _ = exc
+    if not requested:
+        gate_ok, deny_reason = False, "panel-not-requested"
     for f in files:
         try:
             if not gate_ok:
@@ -2490,7 +2506,8 @@ _WEB_CHAT_SYSTEM_PROMPT = (
     "that ...'). On an explicit panel request, write the panel's FULL, "
     "self-contained HTML+JS to a file named `corvin-panel.html` in the current directory "
     "(use `corvin-panel-2.html`, etc. for more than one). It is installed automatically "
-    "and appears in the sidebar under 'Your panels' — do NOT try to POST it anywhere. "
+    "and appears in the sidebar under 'Plugins' — do NOT try to POST it anywhere. A panel file "
+    "written in a turn whose message did not ask for a panel is discarded, never installed. "
     "The panel runs sandboxed inside the Console and talks to it via postMessage: on load "
     "it must `parent.postMessage({type:'corvin:panel:ready',protocolVersion:'1'},'*')`, then "
     "listen for a `corvin:host:hello` message whose `ctx.baseUrl` is the Console API base and "
@@ -2621,7 +2638,7 @@ def _attachment_manifest(sess: WebChatSession) -> str:
 _WEB_CHAT_PERSONA = "assistant"
 
 
-def _persona_prompt_block() -> str:
+def _persona_prompt_block(tenant_id: str | None = None) -> str:
     """Resolve the OS-turn persona via cowork and return its system-prompt text
     (``append_system``, with ``system_prompt`` as fallback) as an appendable
     block. Empty string when cowork is unavailable or the persona has no prompt.
@@ -2630,7 +2647,9 @@ def _persona_prompt_block() -> str:
     if _cowork is None:
         return ""
     try:
-        merged = _cowork.resolve(_WEB_CHAT_PERSONA, overrides={})
+        # the SESSION's tenant: the capability map lists that tenant's own helpers (review C1); the console
+        # serves several tenants, so the process environment is never the answer here
+        merged = _cowork.resolve(_WEB_CHAT_PERSONA, overrides={}, tenant_id=tenant_id)
         if not isinstance(merged, dict):
             return ""
         text = (merged.get("append_system")
@@ -2743,7 +2762,9 @@ def _persona_mcp_config(tenant_id: str = "_default", workdir: "Path | None" = No
     if _cowork is None:
         return None
     try:
-        merged = _cowork.resolve(_WEB_CHAT_PERSONA, overrides={})
+        # the SESSION's tenant: the capability map lists that tenant's own helpers (review C1); the console
+        # serves several tenants, so the process environment is never the answer here
+        merged = _cowork.resolve(_WEB_CHAT_PERSONA, overrides={}, tenant_id=tenant_id)
         if not isinstance(merged, dict):
             return None
         mcp = merged.get("mcp_servers")
@@ -3180,7 +3201,7 @@ def _turn_system_prompt(sess: WebChatSession, task_text: str = "",
         _WEB_CHAT_SYSTEM_PROMPT.replace(_LANGUAGE_RULE_AUTODETECT, _language_rule())
         + _status_marker_block()
         + _attachment_manifest(sess)
-        + _persona_prompt_block()
+        + _persona_prompt_block(sess.tenant_id)
         + _user_profile_block()
         + _memory_index_block()
         + _knowledge_base_block(sess)
@@ -3914,6 +3935,10 @@ _SESSION_INTERNAL_DIRS = frozenset({
     "tde",      # TDE run records
     "voice",    # STT/TTS scratch
     ".corvin",  # nested runtime state
+    # the session voice summary (session-summary.meta.json + history audio): written by a detached job that
+    # runs DURING the next turn, so its files were attached to that turn as if the turn had made them
+    # (review C8: "session-summary.meta.json" as a chat attachment). The Voice summary panel owns them.
+    _VOICE_SUMMARY_SUBDIR,
 })
 # How many artifact chips one turn may emit. A backstop independent of the
 # skip-list above: a future subsystem that writes hundreds of renderable files
@@ -9522,13 +9547,14 @@ async def _stream_turn_impl(
     # them to corvin-panel*.html per the system prompt). Done here, in-console, so the
     # panel lands in the store with the tenant's own authority. Best-effort.
     try:
-        _installed_panels = _install_generated_panels(sess.tenant_id, sess.workdir)
+        _installed_panels = _install_generated_panels(sess.tenant_id, sess.workdir,
+                                                      requested=panel_requested(prompt))
     except Exception:  # noqa: BLE001 — never let a panel install break the turn
         _installed_panels = []
     for _p in _installed_panels:
         yield {"type": "delta",
                "text": f"\n\n✨ I built a panel — **{_p.get('title', 'Panel')}** — "
-                       "you'll find it in the sidebar under **Your panels**."}
+                       "you'll find it in the sidebar under **Plugins**."}
 
     # Persist the assistant turn (combined text-delta-runs + any
     # tool-use cards). The frontend's `<MessageBubble>` consumes the

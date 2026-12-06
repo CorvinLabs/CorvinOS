@@ -4759,6 +4759,18 @@ def _build_spawn_env(*, bridge: str, chat_key: str,
         env["CORVIN_ORIGIN_SENDER"] = str(sender)
     else:
         env.pop("CORVIN_ORIGIN_SENDER", None)
+    # The sender's L18 role in this chat (owner = on the channel whitelist), for tools that act with the
+    # OPERATOR's authority: the corvin-plugin-from-idea script logs into the console (local-login is the
+    # operator's session) and refuses a bridge turn of anyone but the owner (review A18). Always set on a
+    # bridge turn - "none" when unknown or unresolvable - so a stale value can never leak in from the parent.
+    role = "none"
+    if sender:
+        try:
+            import roles as _roles  # noqa: PLC0415
+            role = str(_roles.effective_role(bridge, str(chat_key), str(sender)) or "none")
+        except Exception:  # noqa: BLE001 - unresolvable: the least privilege
+            role = "none"
+    env["CORVIN_SENDER_ROLE"] = role
     if profile:
         caller = (
             profile.get("_auto_routed")
