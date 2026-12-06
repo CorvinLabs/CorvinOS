@@ -3,7 +3,7 @@
  * plugins/buildin/knowledge_management/daily_start (routes/daily_start_api.py).
  *
  * Goals for today, a shopping list, reminders and notes. One field takes a typed or
- * dictated sentence ("Erinnere mich morgen um neun an den Zahnarzt"); dictation uses the
+ * dictated sentence ("Remind me tomorrow at nine about the dentist"); dictation uses the
  * console's own speech path (useVoiceInput: Web Speech API, else /voice/transcribe), and
  * "Read my day aloud" the console's own text-to-speech (/voice/tts). Without a microphone
  * — or when speech fails — everything works by typing, and the overview is shown as text.
@@ -14,7 +14,7 @@
 import { useCallback, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { AlertCircle, Check, Loader2, MessagesSquare, Mic, Send, Sparkles, Square, Trash2, Volume2, X } from "lucide-react";
+import { AlertCircle, Check, Loader2, MessagesSquare, Mic, RefreshCw, Send, Sparkles, Square, Trash2, Volume2, X } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -25,7 +25,8 @@ import { useVoiceInput } from "@/hooks/use-voice-input";
 import { ttsBlob } from "@/lib/api/memory";
 import {
   KIND_LABEL, KIND_ORDER, browserTimeZone, deleteEntry, formatDue, getOverview, getState, groupEntries,
-  mirrorNote, removeExamples, replyLang, seedExamples, sendCommand, setDone, type Entry, type DailyStartState,
+  mirrorNote, removeExamples, replyLang, seedExamples, sendCommand, setDone, showRetry, syncMirrors, type Entry,
+  type DailyStartState,
 } from "@/lib/api/daily-start";
 
 const QK = ["daily-start", "state"] as const;
@@ -61,6 +62,7 @@ export function DailyStartPage() {
   const unseed = useMutation({ mutationFn: () => removeExamples(csrf), onSuccess: (r) => put(r.state), onError: (e) => setError(errText(e)) });
   const done = useMutation({ mutationFn: (v: { id: string; done: boolean }) => setDone(csrf, v.id, v.done), onSuccess: (r) => put(r.state), onError: (e) => setError(errText(e)) });
   const del = useMutation({ mutationFn: (id: string) => deleteEntry(csrf, id), onSuccess: (r) => put(r.state), onError: (e) => setError(errText(e)) });
+  const retry = useMutation({ mutationFn: () => syncMirrors(csrf), onSuccess: (r) => put(r.state), onError: (e) => setError(errText(e)) });
 
   const dictatedVia = useRef<"panel" | "voice">("panel");
   const { recording, startRecording, stopRecording } = useVoiceInput({
@@ -73,7 +75,7 @@ export function DailyStartPage() {
 
   const submit = useCallback(() => {
     const t = text.trim();
-    if (!t) { setError("Type a sentence first, e.g. “Erinnere mich morgen um neun an den Zahnarzt”."); return; }
+    if (!t) { setError("Type a sentence first, e.g. “Remind me tomorrow at nine about the dentist”."); return; }
     command.mutate({ t, via: dictatedVia.current });
     dictatedVia.current = "panel";
   }, [text, command]);
@@ -151,7 +153,7 @@ export function DailyStartPage() {
             <Input
               value={text}
               onChange={(e) => { dictatedVia.current = "panel"; setText(e.target.value); }}
-              placeholder="Type or dictate — e.g. Erinnere mich morgen um neun an den Zahnarzt"
+              placeholder="Type or dictate — e.g. Remind me tomorrow at nine about the dentist"
               maxLength={500}
               aria-label="Daily Start command"
               data-testid="daily-start-input"
@@ -196,6 +198,12 @@ export function DailyStartPage() {
 
       <p className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground" data-testid="daily-start-mirrors">
         <span>{mirrorNote(st)}</span>
+        {showRetry(st) && (
+          <button type="button" onClick={() => retry.mutate()} disabled={retry.isPending}
+            className="inline-flex items-center gap-1 underline disabled:opacity-50" data-testid="daily-start-retry">
+            <RefreshCw className={`h-3 w-3 ${retry.isPending ? "animate-spin" : ""}`} /> Retry now
+          </button>
+        )}
         {st.talk_sid && (
           <Link to={`/app/chat/${st.talk_sid}`} className="inline-flex items-center gap-1 underline" data-testid="daily-start-open-chat">
             <MessagesSquare className="h-3 w-3" /> Open conversation

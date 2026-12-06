@@ -56,6 +56,10 @@ dependencies = [
     "cryptography >= 42",
     "anthropic >= 0.25",
     "python-multipart >= 0.0.6",
+    # IANA time zones on EVERY platform. A fresh Ubuntu container has no /usr/share/zoneinfo, and zoneinfo then knows no
+    # zone at all: Daily Start's "remind me at nine" (browser zone Europe/Berlin) could not be resolved. tzdata was only
+    # pulled in transitively on Windows/emscripten (pandas, tzlocal). Review round 1, C3.
+    "tzdata >= 2024.1",
     # Voice subsystem (ADR-0185): zero-config STT+TTS on every platform, no API
     # key required. TTS Tier 0 = edge-tts (free, no key, needs internet); TTS
     # Tier 0b = piper-tts, an automatic offline fallback when edge-tts is

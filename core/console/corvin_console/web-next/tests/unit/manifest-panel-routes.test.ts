@@ -134,6 +134,21 @@ describe("manifestPanelRoutes", () => {
     expect(el.props.auditEvents).toBeUndefined();
   });
 
+  it("a left-over panel of a renamed plugin (Tagesstart -> Daily Start) leads to the plugin inspector, not a dead page", () => {
+    // An install from before the rename can still hold the registry record `tagesstart` and the panel entry
+    // `plugin-tagesstart` (component TagesstartPage, no longer in this bundle). The manifest lists it only while that
+    // record is enabled; the route then shows the record's state with Disable - never "Page not found".
+    const panels = [{
+      id: "plugin-tagesstart", title: "Tagesstart", route: "tagesstart", icon: "Sparkles", kind: "plugin",
+      source: "installed", nav_group: "marketplace", requiredFlag: null, requiredCapability: null,
+      element: { kind: "react-component", component: "TagesstartPage" },
+      version: "1.0.0", audit_events: [], tenant_scoped: true,
+    }] as unknown as PanelDescriptor[];
+    const route = manifestPanelRoutes(panels)[0];
+    expect(route?.props.path).toBe("tagesstart");
+    expect(route?.props.element.props.panelId).toBe("plugin-tagesstart");
+  });
+
   it("filters out null routes", () => {
     const panels: PanelDescriptor[] = [
       {

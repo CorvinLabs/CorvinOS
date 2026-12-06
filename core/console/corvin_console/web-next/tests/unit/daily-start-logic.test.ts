@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { formatDue, groupEntries, mirrorNote, replyLang, type Entry } from "@/lib/api/daily-start";
+import { formatDue, groupEntries, mirrorNote, replyLang, showRetry, type Entry } from "@/lib/api/daily-start";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { videoErrorText } from "@/components/chat/ChatVideo";
 
 const e = (over: Partial<Entry>): Entry => ({
@@ -30,10 +32,37 @@ describe("Daily Start panel logic", () => {
   });
 
   it("never claims a mirror that is not there", () => {
-    expect(mirrorNote({ kb_target: null, kb: {}, talk_sid: null })).toContain("not set up here");
-    expect(mirrorNote({ kb_target: "project:daily-start", kb: { ok: 3 }, talk_sid: "s" })).toBe(
+    const base = { kb_project: "daily-start", owed: 0 };
+    expect(mirrorNote({ ...base, kb_target: null, kb: {}, talk_sid: null })).toContain("no Daily Start project yet");
+    expect(mirrorNote({ ...base, kb_target: "project:daily-start", kb: { ok: 3 }, talk_sid: "s" })).toBe(
       "Tasks board: mirrored to project “daily-start” · Chats: conversation “Daily Start”");
-    expect(mirrorNote({ kb_target: "tenant", kb: { ok: 1, failed: 2 }, talk_sid: null })).toContain("2 entries still to be written");
+    expect(mirrorNote({ ...base, kb_target: "project:daily-start", kb: { ok: 1, failed: 2 }, owed: 2, talk_sid: null }))
+      .toContain("2 entries still to be written");
+  });
+
+  it("counts entries kept without a project and says how to get one (B5, B7)", () => {
+    const note = mirrorNote({ kb_project: "daily-start", kb_target: null, kb: { unavailable: 2 }, owed: 2, talk_sid: null });
+    expect(note).toContain("2 entries are kept in Daily Start only");
+    expect(note).toContain("Set up Daily Start for me");
+    expect(note).not.toContain("mirrored");
+    // the target appeared, the kept ones are not written yet: never "mirrored"
+    const after = mirrorNote({ kb_project: "daily-start", kb_target: "project:daily-start", kb: { ok: 1, unavailable: 2 },
+      owed: 2, talk_sid: "s" });
+    expect(after).toContain("2 entries still to be written");
+    expect(after).not.toContain("Tasks board: mirrored");
+  });
+
+  it("offers Retry only when something is owed and a target exists (B14)", () => {
+    expect(showRetry({ owed: 0, kb_target: "project:daily-start" })).toBe(false);
+    expect(showRetry({ owed: 2, kb_target: "project:daily-start" })).toBe(true);
+    expect(showRetry({ owed: 2, kb_target: null })).toBe(false);
+  });
+
+  it("the panel's visible text is English (C5)", () => {
+    const page = readFileSync(resolve(__dirname, "../../src/pages/daily-start.tsx"), "utf8");
+    for (const german of ["Erinnere", "morgen um", "Zahnarzt", "Einkauf", "Notiz"]) {
+      expect(page.includes(german), german).toBe(false);
+    }
   });
 
   it("picks the reply language from the browser", () => {

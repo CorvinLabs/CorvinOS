@@ -11,9 +11,13 @@ import { api } from "@/lib/api/client";
 export type EntryKind = "goal" | "shopping" | "reminder" | "note";
 
 export interface KbMirror {
-  state: "pending" | "ok" | "failed" | "unavailable" | "cancel_pending" | "cancelled" | "gone";
+  state: "pending" | "ok" | "failed" | "unavailable" | "cancel_pending" | "cancelled" | "gone" | "detached";
   ref: string | null;
   error: string | null;
+  /** The knowledge base the task was written to ("project:<id>"); status changes happen only there. */
+  where?: string | null;
+  uid?: string | null;
+  done_state?: "pending" | "done" | "failed" | "detached";
 }
 
 export interface Entry {
@@ -38,7 +42,10 @@ export interface DailyStartState {
   kb: Record<string, number>;
   kb_target: string | null;
   kb_unavailable?: string;
+  /** The project whose knowledge base receives entries (setting kb_project, default "daily-start"). */
+  kb_project?: string;
   owed: number;
+  kb_errors?: number;
 }
 
 export interface CommandResponse {
@@ -58,7 +65,7 @@ export const KIND_LABEL: Record<EntryKind, string> = {
   note: "Notes",
 };
 
-/** The browser's IANA zone — the server resolves "morgen um neun" in the person's own time. */
+/** The browser's IANA zone — the server resolves "tomorrow at nine" in the person's own time. */
 export function browserTimeZone(): string | undefined {
   try {
     const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
@@ -99,18 +106,32 @@ export function formatDue(due: string | null, now: Date = new Date(), timeZone?:
   return `${day} ${hm}`;
 }
 
-/** One line about where the entries are mirrored — never claims a mirror that is not there. */
-export function mirrorNote(st: Pick<DailyStartState, "kb_target" | "kb_unavailable" | "kb" | "talk_sid">): string {
+type MirrorFields = Pick<DailyStartState, "kb_target" | "kb_unavailable" | "kb" | "talk_sid" | "owed" | "kb_project">;
+
+const entries = (n: number) => `${n} entr${n === 1 ? "y" : "ies"}`;
+
+/** One line about where the entries are mirrored — never claims a mirror that is not there. Without the project
+ *  "daily-start" nothing goes to any knowledge base (entries stay in Daily Start); the line says how to get it. */
+export function mirrorNote(st: MirrorFields): string {
   const parts: string[] = [];
+  const project = st.kb_project || "daily-start";
+  const kept = st.kb.unavailable ?? 0;
   if (st.kb_target === null) {
-    parts.push("Knowledge base: not set up here — entries stay in Daily Start only");
+    const what = kept > 0 ? `${entries(kept)} ${kept === 1 ? "is" : "are"} kept in Daily Start only` : "entries stay in Daily Start only";
+    parts.push(`Tasks board: no Daily Start project yet — ${what}. To put them on the Tasks board, ask in the chat “Set up Daily Start for me”, or create the project “${project}” from the “Plugin and panel” template`);
   } else {
     const where = st.kb_target.startsWith("project:") ? `project “${st.kb_target.slice(8)}”` : "your knowledge base";
-    const failed = (st.kb.failed ?? 0) + (st.kb.pending ?? 0);
-    parts.push(failed > 0 ? `Tasks board: ${failed} entr${failed === 1 ? "y" : "ies"} still to be written to ${where}` : `Tasks board: mirrored to ${where}`);
+    const waiting = (st.kb.failed ?? 0) + (st.kb.pending ?? 0) + kept;
+    const owed = Math.max(waiting, st.owed ?? 0);
+    parts.push(owed > 0 ? `Tasks board: ${entries(owed)} still to be written to ${where}` : `Tasks board: mirrored to ${where}`);
   }
   parts.push(st.talk_sid ? "Chats: conversation “Daily Start”" : "Chats: appears with the first entry");
   return parts.join(" · ");
+}
+
+/** "Retry now" is offered when something is owed AND there is a knowledge base to write it to. */
+export function showRetry(st: Pick<DailyStartState, "owed" | "kb_target">): boolean {
+  return (st.owed ?? 0) > 0 && st.kb_target !== null;
 }
 
 const P = "/daily-start";
@@ -128,5 +149,6 @@ export const seedExamples = (csrf: string) =>
   api<{ created: number; state: DailyStartState }>(`${P}/examples`, { method: "POST", csrf, timeoutMs: 120_000 });
 export const removeExamples = (csrf: string) =>
   api<{ removed: number; state: DailyStartState }>(`${P}/examples`, { method: "DELETE", csrf, timeoutMs: 120_000 });
+/** Write what is still owed (the panel's "Retry now"). One call does a bounded amount of work; more_owed says there is more. */
 export const syncMirrors = (csrf: string) =>
-  api<{ state: DailyStartState }>(`${P}/sync`, { method: "POST", csrf, timeoutMs: 120_000 });
+  api<{ state: DailyStartState; more_owed?: boolean; busy?: boolean }>(`${P}/sync`, { method: "POST", csrf, timeoutMs: 120_000 });

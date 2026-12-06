@@ -859,6 +859,7 @@ dependencies = [
     { name = "scikit-learn" },
     { name = "semver" },
     { name = "truststore" },
+    { name = "tzdata" },
     { name = "uvicorn", extra = ["standard"] },
 ]
 
@@ -985,6 +986,7 @@ requires-dist = [
     { name = "slack-bolt", marker = "extra == 'all'", specifier = ">=1.18" },
     { name = "slack-bolt", marker = "extra == 'bridges'", specifier = ">=1.18" },
     { name = "truststore", specifier = ">=0.9" },
+    { name = "tzdata", specifier = ">=2024.1" },
     { name = "uvicorn", extras = ["standard"], specifier = ">=0.27" },
     { name = "whatsapp-web-py", marker = "extra == 'all'", specifier = ">=0.1" },
     { name = "whatsapp-web-py", marker = "extra == 'bridges'", specifier = ">=0.1" },

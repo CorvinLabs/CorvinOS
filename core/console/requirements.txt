@@ -4,6 +4,8 @@ httpx
 uvicorn[standard]
 itsdangerous
 python-multipart
+# IANA time zones where the OS has none (fresh containers, Windows): Daily Start resolves the browser's zone.
+tzdata
 pyyaml
 PyJWT[crypto]
 cryptography
