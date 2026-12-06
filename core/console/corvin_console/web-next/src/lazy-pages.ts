@@ -204,12 +204,12 @@ export const VideoProducerPage = React.lazy(() =>
   import("@/pages/video-producer").then((m) => ({ default: m.VideoProducerPage }))
 );
 
-// Tagesstart — the console panel of the marketplace plugin
-// plugins/buildin/knowledge_management/tagesstart. Not a static panel: it mounts
+// Daily Start — the console panel of the marketplace plugin
+// plugins/buildin/knowledge_management/daily_start. Not a static panel: it mounts
 // only while the plugin is installed AND enabled (capability manifest →
 // manifestPanelRoutes), like VideoProducerPage.
-export const TagesstartPage = React.lazy(() =>
-  import("@/pages/tagesstart").then((m) => ({ default: m.TagesstartPage }))
+export const DailyStartPage = React.lazy(() =>
+  import("@/pages/daily-start").then((m) => ({ default: m.DailyStartPage }))
 );
 
 export const DataHubUnifiedPage = React.lazy(() =>

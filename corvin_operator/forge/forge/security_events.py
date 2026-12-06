@@ -827,7 +827,16 @@ EVENT_SEVERITY: dict[str, str] = {
     # ADR-2315 projects: audit-first; fields in _EVENT_ALLOWLIST (ids and enums, never a path or free text)
     "project.plan_created":         "INFO",
     "project.created":              "INFO",
-    # Tagesstart plugin routes (core/console/corvin_console/routes/tagesstart_api.py): kinds and counts, never an entry's text
+    # Daily Start plugin routes (core/console/corvin_console/routes/daily_start_api.py): kinds and counts, never an entry's text
+    "daily_start.entry_created":    "INFO",
+    "daily_start.entry_changed":    "INFO",
+    "daily_start.entry_deleted":    "INFO",
+    "daily_start.examples_seeded":  "INFO",
+    "daily_start.examples_removed": "INFO",
+    "daily_start.welcome_video":    "INFO",
+    "daily_start.store_migrated":   "INFO",
+    # Legacy: the same plugin's events under its name until 1.0.0 (Tagesstart, renamed 2026-12-06). Nothing emits them any
+    # more; they stay registered because existing audit chains hold them and readers resolve their severity and fields.
     "tagesstart.entry_created":     "INFO",
     "tagesstart.entry_changed":     "INFO",
     "tagesstart.entry_deleted":     "INFO",
@@ -4028,12 +4037,17 @@ _EVENT_ALLOWLIST: dict[str, frozenset[str]] = {
                                   "role", "classification", "access", "storage", "coalesced"}),
     # ADR-2321 Decision 14: never a path, never a workspace key
     "project.storage_changed": frozenset({"to", "outcome", "tenant_id"}),
-    # Tagesstart: the entry's kind, where it came from and a count - its title is personal and never recorded
+    # Daily Start: the entry's kind, where it came from and a count - its title is personal and never recorded. The
+    # tagesstart.* names are the same events under the plugin's name until 1.0.0 (legacy, kept for existing chains).
     **{
         _et: frozenset({"outcome", "kind", "source", "via", "count", "to", "tenant_id"})
-        for _et in ("tagesstart.entry_created", "tagesstart.entry_changed", "tagesstart.entry_deleted",
+        for _et in ("daily_start.entry_created", "daily_start.entry_changed", "daily_start.entry_deleted",
+                    "daily_start.examples_seeded", "daily_start.examples_removed", "daily_start.welcome_video",
+                    "tagesstart.entry_created", "tagesstart.entry_changed", "tagesstart.entry_deleted",
                     "tagesstart.examples_seeded", "tagesstart.examples_removed", "tagesstart.welcome_video")
     },
+    # the earlier Tagesstart store carried over once: how many entries and which KB their task ids live in (an enum)
+    "daily_start.store_migrated": frozenset({"outcome", "count", "kb", "tenant_id"}),
     "project.relocated": frozenset({"project_id", "outcome", "tenant_id"}),
     "project.deleted": frozenset({"project_id", "outcome", "tenant_id"}),
     "project.trash_quarantined": frozenset({"entries", "outcome", "tenant_id"}),

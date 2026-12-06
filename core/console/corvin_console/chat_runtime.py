@@ -4864,7 +4864,7 @@ def record_side_turn(sess: "WebChatSession", prompt: str, reply: str, *,
                      artifacts: list[dict[str, Any]] | None = None) -> None:
     """Persist a turn the OS session never ran — a console slash command the
     dispatcher answered deterministically (/plugin-builder, /help, …) or a
-    plugin's entry (Tagesstart, ``routes/tagesstart_api.py``) — so the
+    plugin's entry (Daily Start, ``routes/daily_start_api.py``) — so the
     session ledger (ADR-2102) still knows it: ``cli_spawned=False``, never live.
 
     ``artifacts``: extra assistant parts of the shape ``_scan_turn_artifacts``

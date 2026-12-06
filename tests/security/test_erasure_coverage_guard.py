@@ -848,22 +848,25 @@ def test_live_llm_reply_captured_by_cel_anchor_is_erased(home):
     assert not survivors, f"model-authored text survived the erasure in {survivors}"
 
 
-def test_tagesstart_store_is_reported_not_erasable(home):
-    """The Tagesstart plugin keeps the operator's reminders and notes as free text under
-    ``plugins/data/tagesstart``. The blanket ``plugins`` exemption must not hide it: an Art. 17
-    request has to report it as ``not_erasable`` instead of a silent ``completed``."""
+@pytest.mark.parametrize("subdir", ["plugins/data/daily_start", "plugins/data/tagesstart"])
+def test_daily_start_store_is_reported_not_erasable(home, subdir):
+    """The Daily Start plugin keeps the operator's reminders and notes as free text under
+    ``plugins/data/daily_start`` - and, on an install that had it under its earlier name,
+    under ``plugins/data/tagesstart`` (copied, never deleted). The blanket ``plugins``
+    exemption must not hide either: an Art. 17 request has to report it as
+    ``not_erasable`` instead of a silent ``completed``."""
     from erasure_handlers import UNATTRIBUTABLE_DIRS, UnattributableStoreHandler, _entry_path
 
-    assert "plugins/data/tagesstart" in UNATTRIBUTABLE_DIRS
-    path = _entry_path("_default", "plugins/data/tagesstart")
+    assert subdir in UNATTRIBUTABLE_DIRS
+    path = _entry_path("_default", subdir)
     path.mkdir(parents=True, exist_ok=True)
     (path / "store.json").write_text(
         json.dumps({"schema": 1, "entries": [{"id": "e1", "kind": "reminder",
                                                "title": "Zahnarzt"}], "meta": {}}),
         encoding="utf-8")
 
-    r = UnattributableStoreHandler(tenant_id="_default").purge(SUBJECT, "er-tagesstart")
+    r = UnattributableStoreHandler(tenant_id="_default").purge(SUBJECT, "er-daily-start")
     assert r.status.value == "skipped"
     assert r.code == "not_erasable", r
-    assert "plugins/data/tagesstart" in r.reason
+    assert subdir in r.reason
     assert (path / "store.json").is_file(), "an unattributable store is reported, never guessed at"

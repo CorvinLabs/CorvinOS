@@ -1165,8 +1165,8 @@ that/for ...", German "erzeuge mir ein Plugin, das ...", "erstelle/baue mir ein 
 and general, and the 2026-12-05 description (any wish, "a little helper for ...", a tracker, a recurring job, a
 vague wish) let the skill answer ordinary prompts with a plugin preview. A wish in other words, a coding task, a
 question, small talk, or the phrase quoted, negated or asked about ("what does 'create me a plugin' do?") is
-answered normally; section 0 of `SKILL.md` repeats the gate before mode A. Unchanged: "Set up Tagesstart for me"
-(mode B, named), and running or rating a helper the user built (named, or asked for exactly its job - below).
+answered normally; section 0 of `SKILL.md` repeats the gate before mode A. Unchanged: "Set up Daily Start for me"
+(mode B, named; the former name "Set up Tagesstart for me" is an alias), and running or rating a helper the user built (named, or asked for exactly its job - below).
 The console chat's panel hint (`chat_runtime._WEB_CHAT_SYSTEM_PROMPT`, "BUILDING A CONSOLE PANEL") is gated the same
 way: measured on a fresh install, "a tracker for my reading list" and "Bau mir eine Karte für meine Einkäufe" fell
 through to it and a `corvin-panel.html` was built without asking (4 of 4 chats); it now builds only on an explicit
@@ -1202,10 +1202,11 @@ enables it with `consent_granted` only after the user agreed to the preview (an 
 "no", "not now", a question or a change request build nothing), seeds marked examples and checks
 `/capabilities/manifest`. Every choice the user did not make is listed as an assumption in the preview. It refuses
 an id a trusted plugin or another file already holds, and instruction- or shell-shaped card text. Mode B sets up the
-ready-made marketplace plugin Tagesstart instead of building a card: `ready-preview tagesstart` (read-only) and
-`ready-build tagesstart --consent [--lang de|en]` - project from the template, install with
-`enable_after_install`, marked examples, the CorvinTV welcome video in the chat "Tagesstart", one example sentence via
-`/tagesstart/command` (fixed `request_id`, so a rerun adds nothing) and a check; the website's Tagesstart prompt is
+ready-made marketplace plugin Daily Start (Tagesstart until 1.0.0; `tagesstart` is an alias of the name) instead of
+building a card: `ready-preview daily-start` (read-only) and
+`ready-build daily-start --consent [--lang de|en]` - project from the template, install with
+`enable_after_install`, marked examples, the CorvinTV welcome video in the chat "Daily Start", one example sentence via
+`/daily-start/command` (fixed `request_id`, so a rerun adds nothing) and a check; the website's Daily Start prompt is
 one natural sentence since then. Proof: `tests/skills/test_corvin_plugin_from_idea_skill.py`
 (frontmatter/linter/CLI boundary, both modes, capability-map entry present/absent, with negative controls) and
 `corvin_operator/bridges/shared/test_adapter_capability_skill_hint.py` (a bridge turn through `process_one`: the
@@ -2554,34 +2555,40 @@ the selection in component state instead of the URL.
 
 ---
 
-## Tagesstart — a marketplace plugin with a console host (ADR-2339)
+## Daily Start — a marketplace plugin with a console host (ADR-2339)
 
-The marketplace plugin `plugin:buildin-knowledge_management-tagesstart` (Corvin-Marketplace
-`plugins/buildin/knowledge_management/tagesstart`, plugin decision `tagesstart-ADR-0001`) is a daily helper: goals,
+The marketplace plugin `plugin:buildin-knowledge_management-daily_start` (Corvin-Marketplace
+`plugins/buildin/knowledge_management/daily_start`, plugin decision `daily_start-ADR-0001`) is a daily helper: goals,
 a shopping list, reminders and notes, typed or dictated. Not a default plugin — the website prompt
-(corvin-labs.com `journey/try-tagesstart/`) installs it. Same host pattern as CorvinTV (ADR-2267): the behaviour is the
-plugin's `src/tagesstart_core`, loaded by file path from the resolved marketplace directory; CorvinOS supplies the host.
+(corvin-labs.com `journey/try-daily-start/`) installs it. Same host pattern as CorvinTV (ADR-2267): the behaviour is the
+plugin's `src/daily_start_core`, loaded by file path from the resolved marketplace directory; CorvinOS supplies the host.
+
+**Renamed 2026-12-06:** until 1.0.0 the plugin was "Tagesstart" (`tagesstart`, `/v1/console/tagesstart/*`,
+`tagesstart.*`, `routes/tagesstart_api.py`, `pages/tagesstart.tsx`). The old routes are gone (404); the old index entry
+is gone; the skill and the website still accept the old name and install Daily Start.
 
 | Piece | Where |
 |---|---|
-| Routes `/v1/console/tagesstart/{state,overview,command,entries[/{id}],examples,sync,welcome-video}` | `core/console/corvin_console/routes/tagesstart_api.py` — session + CSRF on mutations, 404 unless installed AND enabled for the tenant, sync handlers (KB subprocesses run in the threadpool) |
-| Store | `<tenant_home>/plugins/data/tagesstart/store.json` (0600) — the plugin's truth |
-| Art. 17 | the store is listed in `erasure_handlers.UNATTRIBUTABLE_DIRS` (`plugins/data/tagesstart`): console sessions carry no user identity, so an erasure request reports it `not_erasable` instead of a silent `completed`; the operator deletes entries in the panel. The blanket `plugins` exemption does not cover it. Proof: `tests/security/test_erasure_coverage_guard.py::test_tagesstart_store_is_reported_not_erasable`; routes: `core/console/tests/test_tagesstart_api_e2e.py` |
-| KB mirror | one task per entry in the project `tagesstart` (template "Plugin and panel", ADR-2318; bound engine, ADR-2316 D8), else the tenant KB; a registered project with an unusable KB is a retried failure, never a switch to the tenant KB; delete = `kb task … cancelled`, done = `in_progress` → `done` |
-| Chat mirror ("Talks") | the chat "Tagesstart": `chat_runtime.record_side_turn(sess, prompt, reply, *, artifacts=None)` + `touch` — passes the pre-spawn gate like every side turn |
-| Welcome video | the plugin's `assets/tagesstart-intro.mp4` (CorvinTV renderer, voice onyx / tts-1-hd) copied into the chat workdir `outputs/` and posted as a video artifact; a bad source posts the reason instead (422 invalid, 502 unreachable / not an MP4) |
-| Panel | `web-next/src/pages/tagesstart.tsx` (`TagesstartPage` in `COMPONENTS_BY_NAME` + `lazy-pages.ts`); sidebar entry from the manifest (`console_panel`, icon `Sparkles`); dictation = `useVoiceInput` (Web Speech, else `/voice/transcribe`), read-aloud = `/voice/tts`; no microphone → the mic button is hidden and everything works by typing |
+| Routes `/v1/console/daily-start/{state,overview,command,entries[/{id}],examples,sync,welcome-video}` | `core/console/corvin_console/routes/daily_start_api.py` — session + CSRF on mutations, 404 unless installed AND enabled for the tenant, sync handlers (KB subprocesses run in the threadpool) |
+| Store | `<tenant_home>/plugins/data/daily_start/store.json` (0600) — the plugin's truth |
+| Carry-over from Tagesstart | the first open on a tenant with `plugins/data/tagesstart/store.json` and no new store COPIES it (read-only, `O_NOFOLLOW`, never moved or deleted), audited `daily_start.store_migrated` (count + KB enum); `migrated-from-tagesstart.json` pins the KB the entries' task ids belong to (the old project when registered, else the tenant KB `""`), because a task id means nothing in another KB; the chat starts fresh as "Daily Start"; done once (a removed new store is not refilled). The old registry record, project `tagesstart` and chat "Tagesstart" stay as they are |
+| Art. 17 | both stores are listed in `erasure_handlers.UNATTRIBUTABLE_DIRS` (`plugins/data/daily_start`, legacy `plugins/data/tagesstart`): console sessions carry no user identity, so an erasure request reports them `not_erasable` instead of a silent `completed`; the operator deletes entries in the panel. The blanket `plugins` exemption does not cover them. Proof: `tests/security/test_erasure_coverage_guard.py::test_daily_start_store_is_reported_not_erasable`; routes + carry-over: `core/console/tests/test_daily_start_api_e2e.py` |
+| KB mirror | one task per entry in the project `daily-start` (template "Plugin and panel", ADR-2318; bound engine, ADR-2316 D8), else the tenant KB; a registered project with an unusable KB is a retried failure, never a switch to the tenant KB; delete = `kb task … cancelled`, done = `in_progress` → `done` |
+| Chat mirror ("Talks") | the chat "Daily Start": `chat_runtime.record_side_turn(sess, prompt, reply, *, artifacts=None)` + `touch` — passes the pre-spawn gate like every side turn |
+| Welcome video | the plugin's `assets/daily-start-intro.mp4` (CorvinTV renderer, voice onyx / tts-1-hd; rendered before the rename, its German narration still says "Tagesstart") copied into the chat workdir `outputs/` and posted as a video artifact; a bad source posts the reason instead (422 invalid, 502 unreachable / not an MP4) |
+| Panel | `web-next/src/pages/daily-start.tsx` (`DailyStartPage` in `COMPONENTS_BY_NAME` + `lazy-pages.ts`); sidebar entry from the manifest (`console_panel`, icon `Sparkles`); dictation = `useVoiceInput` (Web Speech, else `/voice/transcribe`), read-aloud = `/voice/tts`; no microphone → the mic button is hidden and everything works by typing |
 | Chat video | `web-next/src/components/chat/ChatVideo.tsx` — every chat video shows a sentence instead of an empty player when the browser cannot play it |
-| Audit | `tagesstart.{entry_created,entry_changed,entry_deleted,examples_seeded,examples_removed,welcome_video}` — `requested` before, `applied`/`error` after, fail-closed (503); kind/source/count/outcome only, never an entry's text |
-| Proof | `web-next/tests/e2e-fresh/tagesstart-website-prompt.spec.ts` (+ `.voice.spec.ts`, fake microphone) on a fresh install, opt-in via `TAGESSTART_PROMPT_PAGE` (the website page) |
+| Audit | `daily_start.{entry_created,entry_changed,entry_deleted,examples_seeded,examples_removed,welcome_video,store_migrated}` — `requested` before, `applied`/`error` after, fail-closed (503); kind/source/count/outcome only, never an entry's text. The `tagesstart.*` names stay registered (legacy) because existing chains hold them |
+| Proof | `web-next/tests/e2e-fresh/daily-start-website-prompt.spec.ts` (+ `.voice.spec.ts`, fake microphone) on a fresh install, opt-in via `DAILY_START_PROMPT_PAGE` (the website page) |
 
 Every step is resumable and idempotent: an entry is saved before its mirrors; an owed mirror is written by the next
 `sync` (every seed/command/delete and `POST …/sync`); `request_id` makes a repeated command return its first result;
 the examples are seeded once (stable keys).
 
-**Must NOT do:** move Tagesstart behaviour into CorvinOS (it stays in `tagesstart_core`) · write the chat's
+**Must NOT do:** move Daily Start behaviour into CorvinOS (it stays in `daily_start_core`) · write the chat's
 `turns.jsonl` from anywhere but the console process · let an unusable project KB fall back silently to the tenant KB ·
-put an entry's text into an audit record · post a video artifact for a source that failed its checks.
+put an entry's text into an audit record · post a video artifact for a source that failed its checks · delete, move or
+rewrite a store kept under the earlier name · drop the legacy `tagesstart.*` audit registrations.
 
 ## Agent Conversations — no standalone page (CONCEPT-0001, ADR-2258)
 

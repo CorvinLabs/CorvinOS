@@ -10,7 +10,7 @@ run (CORVIN_HOME = <checkout>/.corvin). These tests pin what makes it loadable a
   16 KiB body cap) - a planted injection line is rejected;
 * the bundled script parses as Python 3.11 and behaves at its CLI boundary (a real subprocess): invalid
   input exit 2, no console exit 3, a mutating command without --consent exit 5 - none of them writes;
-  the same for the ready-made mode (``ready-preview``/``ready-build tagesstart``);
+  the same for the ready-made mode (``ready-preview``/``ready-build daily-start``, alias ``tagesstart``);
 * Corvin's capability map (ADR-0190, capability ``plugins.from_idea``) names the absolute SKILL.md
   path while the file exists and nothing when it does not - so the skill is used without Claude Code's
   own discovery (another engine, a working directory outside the checkout).
@@ -85,11 +85,11 @@ def test_shipped_skill_is_valid():
     fm, body = parse_skill(SKILL_MD.read_text(encoding="utf-8"), SKILL_DIR.name)
     assert fm["name"] == "corvin-plugin-from-idea"
     assert len(body.encode()) <= 16384
-    for marker in ("HALT", "--consent", "weiter", "build_plugin.py", "ready-build tagesstart", "not now",
+    for marker in ("HALT", "--consent", "weiter", "build_plugin.py", "ready-build daily-start", "not now",
                    "run --plugin", "feedback --plugin", "never invent a rating"):
         assert marker in body
     desc = fm["description"]
-    for trigger in ("create me a plugin that", "erzeuge mir ein Plugin, das", "card", "Tagesstart", "ONLY"):
+    for trigger in ("create me a plugin that", "erzeuge mir ein Plugin, das", "card", "Daily Start", "Tagesstart", "ONLY"):
         assert trigger in desc, trigger
 
 
@@ -191,16 +191,36 @@ def test_bound_consent_passes_the_gate(tmp_path):
 
 
 @pytest.mark.parametrize("args, code, needle", [
-    (("ready-build", "tagesstart"), 5, "--consent"),
-    (("ready-build", "tagesstart", "--lang", "de"), 5, "--consent"),
+    (("ready-build", "daily-start"), 5, "--consent"),
+    (("ready-build", "daily-start", "--lang", "de"), 5, "--consent"),
+    (("ready-build", "tagesstart"), 5, "--consent"),                    # the former name is an alias, same gate
     (("ready-preview", "other"), 2, "unknown ready-made plugin"),
     (("ready-build", "other", "--consent"), 2, "unknown ready-made plugin"),
-    (("ready-preview", "tagesstart"), 3, "not reachable"),            # gate passed, console absent
-    (("ready-build", "tagesstart", "--consent"), 3, "not reachable"),  # positive control for the consent gate
+    (("ready-preview", "daily-start"), 3, "not reachable"),            # gate passed, console absent
+    (("ready-build", "daily-start", "--consent"), 3, "not reachable"),  # positive control for the consent gate
+    (("ready-preview", "tagesstart"), 3, "not reachable"),             # alias resolves, console absent
 ])
 def test_ready_made_mode_cli_boundary(tmp_path, args, code, needle):
     rc, out = _run(tmp_path, *args)
     assert rc == code and needle in out and out.startswith("ERROR:"), out
+
+
+def test_ready_made_alias_resolves_to_daily_start_never_the_retired_entry():
+    """The former name reaches Daily Start's index entry and URL segment; the retired Tagesstart entry is unknown."""
+    sys.path.insert(0, str(SKILL_DIR / "scripts"))
+    try:
+        sys.modules.pop("build_plugin", None)
+        import build_plugin  # noqa: PLC0415
+        for name in ("daily-start", "tagesstart", "Tagesstart", " daily_start "):
+            assert build_plugin._ready_name(name) == "daily-start", name
+        spec = build_plugin.READY["daily-start"]
+        assert spec["index_id"] == "plugin:buildin-knowledge_management-daily_start"
+        assert spec["title"] == "Daily Start" and spec["project_id"] == "daily-start"
+        assert "tagesstart" not in build_plugin.READY
+        assert "tagesstart" not in json.dumps(build_plugin.READY)
+    finally:
+        sys.path.remove(str(SKILL_DIR / "scripts"))
+        sys.modules.pop("build_plugin", None)
 
 
 def _capability_map(monkeypatch, root: Path | None = None) -> str:
@@ -450,7 +470,7 @@ def test_description_names_the_explicit_phrases_in_both_languages():
     desc = fm["description"]
     assert len(desc) <= 1024, len(desc)
     for phrase in ("create me a plugin that", "build/make me a plugin", "erzeuge mir ein Plugin, das",
-                   "erstelle/baue mir ein Plugin", "Set up Tagesstart"):
+                   "erstelle/baue mir ein Plugin", "Set up Daily Start", "Set up Tagesstart"):
         assert phrase in desc, phrase
     # what it must NOT fire on is named, including the phrase quoted / negated / asked about
     for needle in ("Do NOT use it without that request", "a coding task", "a question", "small talk",
@@ -487,10 +507,10 @@ def test_broad_trigger_check_has_a_positive_control():
     assert missing == [], missing
 
 
-def test_capability_line_names_the_phrase_and_keeps_helpers_and_tagesstart():
+def test_capability_line_names_the_phrase_and_keeps_helpers_and_daily_start():
     line = _registry_line()
     for needle in ("ONLY when the user explicitly asks", "create me a plugin that", "erzeuge mir ein Plugin, das",
-                   "answered normally", "check the user's helpers first", "Tagesstart", "Preview first"):
+                   "answered normally", "check the user's helpers first", "Daily Start", "Tagesstart", "Preview first"):
         assert needle in line, needle
 
 

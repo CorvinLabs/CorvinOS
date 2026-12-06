@@ -1,6 +1,6 @@
 /**
- * Tagesstart — the console panel of the marketplace plugin
- * plugins/buildin/knowledge_management/tagesstart (routes/tagesstart_api.py).
+ * Daily Start — the console panel of the marketplace plugin
+ * plugins/buildin/knowledge_management/daily_start (routes/daily_start_api.py).
  *
  * Goals for today, a shopping list, reminders and notes. One field takes a typed or
  * dictated sentence ("Erinnere mich morgen um neun an den Zahnarzt"); dictation uses the
@@ -9,7 +9,7 @@
  * — or when speech fails — everything works by typing, and the overview is shown as text.
  *
  * Mounted only while the plugin is installed AND enabled (capability manifest →
- * manifestPanelRoutes, component "TagesstartPage").
+ * manifestPanelRoutes, component "DailyStartPage").
  */
 import { useCallback, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
@@ -25,17 +25,17 @@ import { useVoiceInput } from "@/hooks/use-voice-input";
 import { ttsBlob } from "@/lib/api/memory";
 import {
   KIND_LABEL, KIND_ORDER, browserTimeZone, deleteEntry, formatDue, getOverview, getState, groupEntries,
-  mirrorNote, removeExamples, replyLang, seedExamples, sendCommand, setDone, type Entry, type TagesstartState,
-} from "@/lib/api/tagesstart";
+  mirrorNote, removeExamples, replyLang, seedExamples, sendCommand, setDone, type Entry, type DailyStartState,
+} from "@/lib/api/daily-start";
 
-const QK = ["tagesstart", "state"] as const;
+const QK = ["daily-start", "state"] as const;
 
 function errText(e: unknown): string {
   if (e instanceof ApiError) return e.message || `HTTP ${e.status}`;
   return e instanceof Error ? e.message : String(e);
 }
 
-export function TagesstartPage() {
+export function DailyStartPage() {
   const { session } = useAuth();
   const csrf = session?.csrf_token ?? "";
   const qc = useQueryClient();
@@ -50,7 +50,7 @@ export function TagesstartPage() {
   const hasMic = typeof navigator !== "undefined" && !!navigator.mediaDevices?.getUserMedia;
 
   const state = useQuery({ queryKey: QK, queryFn: getState, refetchInterval: 20_000 });
-  const put = (st: TagesstartState) => qc.setQueryData(QK, st);
+  const put = (st: DailyStartState) => qc.setQueryData(QK, st);
 
   const command = useMutation({
     mutationFn: (vars: { t: string; via: "panel" | "voice" }) => sendCommand(csrf, vars.t, vars.via, lang, tz),
@@ -106,13 +106,13 @@ export function TagesstartPage() {
   }, [csrf, lang, tz]);
 
   if (state.isLoading) {
-    return <div className="flex items-center gap-2 p-6 text-sm text-muted-foreground"><Loader2 className="h-4 w-4 animate-spin" /> Loading Tagesstart…</div>;
+    return <div className="flex items-center gap-2 p-6 text-sm text-muted-foreground"><Loader2 className="h-4 w-4 animate-spin" /> Loading Daily Start…</div>;
   }
   if (state.isError || !state.data) {
     return (
-      <div className="p-6" data-testid="tagesstart-panel">
+      <div className="p-6" data-testid="daily-start-panel">
         <Card><CardContent className="flex items-center gap-2 p-4 text-sm text-destructive">
-          <AlertCircle className="h-4 w-4" /> Tagesstart could not be loaded: {errText(state.error)}
+          <AlertCircle className="h-4 w-4" /> Daily Start could not be loaded: {errText(state.error)}
         </CardContent></Card>
       </div>
     );
@@ -122,23 +122,23 @@ export function TagesstartPage() {
   const busy = command.isPending;
 
   return (
-    <div className="mx-auto flex max-w-4xl flex-col gap-4 p-4 md:p-6" data-testid="tagesstart-panel" data-marker="tagesstart-panel-v1">
+    <div className="mx-auto flex max-w-4xl flex-col gap-4 p-4 md:p-6" data-testid="daily-start-panel" data-marker="daily-start-panel-v1">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <h1 className="flex items-center gap-2 text-2xl font-semibold"><Sparkles className="h-6 w-6 text-primary" /> Tagesstart</h1>
+          <h1 className="flex items-center gap-2 text-2xl font-semibold"><Sparkles className="h-6 w-6 text-primary" /> Daily Start</h1>
           <p className="text-sm text-muted-foreground">Goals for today, your shopping list, reminders and notes — typed or dictated.</p>
         </div>
         <div className="flex flex-wrap gap-2">
-          <Button variant="outline" onClick={readAloud} disabled={speaking} data-testid="tagesstart-read-aloud">
+          <Button variant="outline" onClick={readAloud} disabled={speaking} data-testid="daily-start-read-aloud">
             {speaking ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Volume2 className="mr-2 h-4 w-4" />} Read my day aloud
           </Button>
           {!st.examples_seeded && (
-            <Button variant="outline" onClick={() => seed.mutate()} disabled={seed.isPending} data-testid="tagesstart-seed">
+            <Button variant="outline" onClick={() => seed.mutate()} disabled={seed.isPending} data-testid="daily-start-seed">
               {seed.isPending && <Loader2 className="mr-2 h-4 w-4 animate-spin" />} Add examples
             </Button>
           )}
           {st.examples > 0 && (
-            <Button variant="outline" onClick={() => unseed.mutate()} disabled={unseed.isPending} data-testid="tagesstart-remove-examples">
+            <Button variant="outline" onClick={() => unseed.mutate()} disabled={unseed.isPending} data-testid="daily-start-remove-examples">
               {unseed.isPending ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <X className="mr-2 h-4 w-4" />} Remove examples ({st.examples})
             </Button>
           )}
@@ -153,32 +153,32 @@ export function TagesstartPage() {
               onChange={(e) => { dictatedVia.current = "panel"; setText(e.target.value); }}
               placeholder="Type or dictate — e.g. Erinnere mich morgen um neun an den Zahnarzt"
               maxLength={500}
-              aria-label="Tagesstart command"
-              data-testid="tagesstart-input"
+              aria-label="Daily Start command"
+              data-testid="daily-start-input"
             />
             {hasMic && (
               <Button type="button" variant={recording ? "destructive" : "outline"} size="icon"
                 onClick={() => (recording ? stopRecording() : void startRecording())}
-                aria-label={recording ? "Stop dictation" : "Dictate"} data-testid="tagesstart-mic">
+                aria-label={recording ? "Stop dictation" : "Dictate"} data-testid="daily-start-mic">
                 {recording ? <Square className="h-4 w-4" /> : <Mic className="h-4 w-4" />}
               </Button>
             )}
-            <Button type="submit" disabled={busy} data-testid="tagesstart-send">
+            <Button type="submit" disabled={busy} data-testid="daily-start-send">
               {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}<span className="ml-2">Add</span>
             </Button>
           </form>
-          {!hasMic && <p className="text-xs text-muted-foreground" data-testid="tagesstart-no-mic">No microphone available — type your sentence instead.</p>}
-          {reply && <p className="text-sm text-emerald-700 dark:text-emerald-400" data-testid="tagesstart-reply">{reply}</p>}
-          {error && <p className="text-sm text-destructive" role="alert" data-testid="tagesstart-error">{error}</p>}
+          {!hasMic && <p className="text-xs text-muted-foreground" data-testid="daily-start-no-mic">No microphone available — type your sentence instead.</p>}
+          {reply && <p className="text-sm text-emerald-700 dark:text-emerald-400" data-testid="daily-start-reply">{reply}</p>}
+          {error && <p className="text-sm text-destructive" role="alert" data-testid="daily-start-error">{error}</p>}
           {overview && (
-            <div className="rounded-md bg-muted p-3 text-sm" data-testid="tagesstart-overview">{overview}</div>
+            <div className="rounded-md bg-muted p-3 text-sm" data-testid="daily-start-overview">{overview}</div>
           )}
         </CardContent>
       </Card>
 
       <div className="grid gap-4 md:grid-cols-2">
         {KIND_ORDER.map((kind) => (
-          <Card key={kind} data-testid={`tagesstart-section-${kind}`}>
+          <Card key={kind} data-testid={`daily-start-section-${kind}`}>
             <CardHeader className="pb-2">
               <CardTitle className="text-base">{KIND_LABEL[kind]}</CardTitle>
               <CardDescription>{groups[kind].length === 0 ? "Nothing here yet." : `${groups[kind].length} item${groups[kind].length === 1 ? "" : "s"}`}</CardDescription>
@@ -194,10 +194,10 @@ export function TagesstartPage() {
         ))}
       </div>
 
-      <p className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground" data-testid="tagesstart-mirrors">
+      <p className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground" data-testid="daily-start-mirrors">
         <span>{mirrorNote(st)}</span>
         {st.talk_sid && (
-          <Link to={`/app/chat/${st.talk_sid}`} className="inline-flex items-center gap-1 underline" data-testid="tagesstart-open-chat">
+          <Link to={`/app/chat/${st.talk_sid}`} className="inline-flex items-center gap-1 underline" data-testid="daily-start-open-chat">
             <MessagesSquare className="h-3 w-3" /> Open conversation
           </Link>
         )}
@@ -212,19 +212,19 @@ export function TagesstartPage() {
 function EntryRow({ e, tz, onDone, onDelete }: { e: Entry; tz?: string; onDone: (d: boolean) => void; onDelete: () => void }) {
   const due = formatDue(e.due, new Date(), tz);
   return (
-    <div className="group flex items-center gap-2 rounded-md px-1 py-1 hover:bg-muted/50" data-testid="tagesstart-entry" data-kind={e.kind} data-example={e.example ? "1" : "0"}>
+    <div className="group flex items-center gap-2 rounded-md px-1 py-1 hover:bg-muted/50" data-testid="daily-start-entry" data-kind={e.kind} data-example={e.example ? "1" : "0"}>
       <button type="button" onClick={() => onDone(!e.done)} aria-label={e.done ? "Mark as open" : "Mark as done"}
         className={`flex h-4 w-4 shrink-0 items-center justify-center rounded border ${e.done ? "bg-primary text-primary-foreground" : ""}`}>
         {e.done && <Check className="h-3 w-3" />}
       </button>
-      <span className={`flex-1 break-words text-sm ${e.done ? "text-muted-foreground line-through" : ""}`} data-testid="tagesstart-entry-title">{e.title}</span>
-      {due && <span className="shrink-0 text-xs text-muted-foreground" data-testid="tagesstart-entry-due">{due}</span>}
+      <span className={`flex-1 break-words text-sm ${e.done ? "text-muted-foreground line-through" : ""}`} data-testid="daily-start-entry-title">{e.title}</span>
+      {due && <span className="shrink-0 text-xs text-muted-foreground" data-testid="daily-start-entry-due">{due}</span>}
       {e.example && <Badge variant="secondary" className="shrink-0">Example</Badge>}
-      <button type="button" onClick={onDelete} aria-label={`Delete ${e.title}`} className="shrink-0 text-muted-foreground hover:text-destructive" data-testid="tagesstart-delete">
+      <button type="button" onClick={onDelete} aria-label={`Delete ${e.title}`} className="shrink-0 text-muted-foreground hover:text-destructive" data-testid="daily-start-delete">
         <Trash2 className="h-4 w-4" />
       </button>
     </div>
   );
 }
 
-export default TagesstartPage;
+export default DailyStartPage;

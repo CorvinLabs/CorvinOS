@@ -1,6 +1,6 @@
 ---
 name: corvin-plugin-from-idea
-description: Builds the user's own Corvin plugin - a card, or a helper that does a job when asked and learns from feedback - ONLY when the user explicitly asks for a plugin with a create verb: "create me a plugin that ...", "build/make me a plugin that/for ...", German "erzeuge mir ein Plugin, das ...", "erstelle/baue mir ein Plugin ...". Do NOT use it without that request: not for a wish or idea in other words, a coding task, a question, small talk, or the phrase quoted, negated or asked about ("what does 'create me a plugin' do?"). Also for Tagesstart by name ("Set up Tagesstart ..."), and for running or rating a helper the user built with it: by name ("run my PR text helper") or by asking for exactly a job such a helper was built for ("draft the PR description for this diff", "is this CI failure flaky?") - it checks the user's helpers first and answers normally when none fits. Always a preview the user agreed to first, saying what the plugin cannot do.
+description: Builds the user's own Corvin plugin - a card, or a helper that does a job when asked and learns from feedback - ONLY when the user explicitly asks for a plugin with a create verb: "create me a plugin that ...", "build/make me a plugin that/for ...", German "erzeuge mir ein Plugin, das ...", "erstelle/baue mir ein Plugin ...". Do NOT use it without that request: not for a wish or idea in other words, a coding task, a question, small talk, or the phrase quoted, negated or asked about ("what does 'create me a plugin' do?"). Also for Daily Start by name, formerly Tagesstart ("Set up Daily Start ...", "Set up Tagesstart ..."), and for running or rating a helper the user built with it: by name ("run my PR text helper") or by asking for exactly a job such a helper was built for ("draft the PR description for this diff", "is this CI failure flaky?") - it checks the user's helpers first and answers normally when none fits. Always a preview the user agreed to first, saying what the plugin cannot do.
 ---
 
 # corvin-plugin-from-idea
@@ -46,8 +46,8 @@ Talk to the user in THEIR language (German in, German out). Keep script output v
   flaky?"): run `helpers` (section 4b) first. Exactly one helper's job fits -> say which helper you use,
   then run it (4b). Several fit -> ask which one. None (`HELPERS none`, or no job fits - e.g. a general
   question like "what does git rebase do?") -> answer normally and do not mention helpers.
-- **Mode B - Tagesstart:** the user names Tagesstart (or asks for Corvin's ready-made daily-start
-  plugin). Do not build a card for it; install the marketplace plugin (section 5).
+- **Mode B - Daily Start:** the user names Daily Start or its former name Tagesstart (or asks for
+  Corvin's ready-made daily-start plugin). Do not build a card for it; install the marketplace plugin (section 5).
 - **Not this skill:** small talk, coding tasks, questions (also how Corvin or plugins work), a
   translation, a code review, a wish without the explicit request, and requests to change or remove
   plugins it did not create. Answer those normally; never edit or remove a plugin this skill did not
@@ -212,30 +212,31 @@ rate on the user's behalf, never invent a rating, never send a rating without th
 A bare rating ("4 - shorter subject") right after a helper's run in this chat is that helper's feedback;
 send it as above. With no helper run before it in this chat, ask which result it is about; never guess.
 
-## 5. Mode B - Tagesstart (a ready-made marketplace plugin)
+## 5. Mode B - Daily Start (a ready-made marketplace plugin)
 
-Tagesstart is Corvin's daily-start plugin: goals, shopping list, reminders and notes, typed or
-dictated, with its own panel, a chat "Tagesstart" and a CorvinTV welcome video. Same rhythm as
+Daily Start (called Tagesstart until 1.0.0; the old name means the same plugin) is Corvin's
+daily-start plugin: goals, shopping list, reminders and notes, typed or dictated, with its own
+panel, a chat "Daily Start" and a CorvinTV welcome video. Same rhythm as
 above - preview, HALT, then everything in one command. `--lang` is `de` for a German-speaking user,
 else `en` (it picks the language of the example sentence).
 
 ```bash
-"$PY" "<this skill's directory>/scripts/build_plugin.py" ready-preview tagesstart --lang en; echo "exit=$?"
+"$PY" "<this skill's directory>/scripts/build_plugin.py" ready-preview daily-start --lang en; echo "exit=$?"
 ```
 
 Show the preview (invented example, what exists, the six-step plan) and HALT exactly as in
 section 2. After an explicit yes:
 
 ```bash
-"$PY" "<this skill's directory>/scripts/build_plugin.py" ready-build tagesstart --lang en --consent; echo "exit=$?"
+"$PY" "<this skill's directory>/scripts/build_plugin.py" ready-build daily-start --lang en --consent; echo "exit=$?"
 ```
 
-It creates the project from the template, installs and enables Tagesstart, adds marked examples,
-posts the CorvinTV welcome video into the chat "Tagesstart", tries one example sentence and checks
+It creates the project from the template, installs and enables Daily Start, adds marked examples,
+posts the CorvinTV welcome video into the chat "Daily Start", tries one example sentence and checks
 everything; repeating it skips finished work. Report each step in a sentence, quote the `OK` lines,
-and give the links. Then tell the user: sidebar -> "Tagesstart"; type or dictate a sentence there
+and give the links. Then tell the user: sidebar -> "Daily Start"; type or dictate a sentence there
 (for example the one the script tried); "Read my day aloud" reads the day out; "Remove examples"
-deletes the examples; the video is in the chat "Tagesstart". Any `ERROR:`/`MISSING` line: quote it
+deletes the examples; the video is in the chat "Daily Start". Any `ERROR:`/`MISSING` line: quote it
 verbatim and do not work around it.
 
 ## Do not

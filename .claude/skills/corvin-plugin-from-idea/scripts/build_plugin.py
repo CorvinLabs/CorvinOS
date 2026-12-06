@@ -33,7 +33,8 @@ Agent cards (a spec with an "agent" block, ADR-0906 learning loop + a SkillForge
                                     keep the lesson in the card (read before the next run) and send
                                     the 1-5 rating to the learning store (ADR-0534 gate decides)
 
-Ready-made marketplace plugins (NAME: tagesstart) - install instead of building a card:
+Ready-made marketplace plugins (NAME: daily-start; its former name tagesstart is an alias) - install instead of
+building a card:
     ready-preview NAME [--lang L]           read-only: what exists, the invented example, the plan
     ready-build   NAME --consent [--lang L] project + install/enable + examples + welcome video +
                                             one example sentence + check, in that order
@@ -775,12 +776,12 @@ def cmd_verify(c: Console, s: dict) -> int:
 
 
 # ------------------------------------------------------------------------------------- ready-made
-# Marketplace plugins the skill sets up instead of building a card. Only Tagesstart today; its console
-# routes live in core/console/corvin_console/routes/tagesstart_api.py.
+# Marketplace plugins the skill sets up instead of building a card. Only Daily Start today; its console
+# routes live in core/console/corvin_console/routes/daily_start_api.py (URL segment = the READY key).
 READY = {
-    "tagesstart": {
-        "index_id": "plugin:buildin-knowledge_management-tagesstart",
-        "title": "Tagesstart", "project_id": "tagesstart",
+    "daily-start": {
+        "index_id": "plugin:buildin-knowledge_management-daily_start",
+        "title": "Daily Start", "project_id": "daily-start",
         "sentence": {"de": "Erinnere mich morgen um neun an den Zahnarzt",
                      "en": "Remind me tomorrow at 9 to call the dentist"},
         "invented": {"de": "Erinnere mich am Montag um acht an die Mülltonne",
@@ -789,10 +790,25 @@ READY = {
 }
 
 
-def _ready(name: str) -> dict:
-    if name not in READY:
+# Earlier names of a ready-made plugin: "tagesstart" was Daily Start's name until 1.0.0 (renamed 2026-12-06), so an old
+# website prompt or a user who types the old name gets Daily Start - never the retired index entry.
+READY_ALIASES = {"tagesstart": "daily-start", "daily_start": "daily-start", "dailystart": "daily-start"}
+
+
+def _ready_name(name: str) -> str:
+    key = (name or "").strip().lower()
+    key = READY_ALIASES.get(key, key)
+    if key not in READY:
         raise Fail(2, f"unknown ready-made plugin {name!r} - known: {', '.join(READY)}")
-    return READY[name]
+    return key
+
+
+def _ready(name: str) -> tuple:
+    """``(canonical name, spec)``; says so when an earlier name was given."""
+    key = _ready_name(name)
+    if key != (name or "").strip().lower():
+        out(f"'{name}' is the former name of {READY[key]['title']} - setting up {READY[key]['title']}.")
+    return key, READY[key]
 
 
 def _ensure_project(c: Console, project_id: str, title: str) -> None:
@@ -820,7 +836,7 @@ def _ensure_project(c: Console, project_id: str, title: str) -> None:
 
 
 def cmd_ready_preview(c: Console, name: str, lang: str) -> int:
-    r = _ready(name)
+    name, r = _ready(name)
     out("PREVIEW - nothing is changed.")
     out(f"Ready-made plugin: {r['title']} from the Corvin marketplace ({r['index_id']}) - not built by you, "
         "installed from the marketplace (a first-party Corvin plugin).")
@@ -839,7 +855,7 @@ def cmd_ready_preview(c: Console, name: str, lang: str) -> int:
 
 
 def cmd_ready_build(c: Console, name: str, lang: str) -> int:
-    r = _ready(name)
+    name, r = _ready(name)
     base = c.base
     out("== Step 1 project")
     _ensure_project(c, r["project_id"], r["title"])
@@ -926,7 +942,7 @@ def main(argv: list[str] | None = None) -> int:
     a = ap.parse_args(argv)
     try:
         if a.command.startswith("ready-"):
-            _ready(a.spec or "")
+            _ready_name(a.spec or "")
             if a.command == "ready-build" and not a.consent:
                 raise Fail(5, "refused: this installs and enables a marketplace plugin - only after the user "
                               "agreed to the preview (then pass --consent)")

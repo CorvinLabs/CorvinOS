@@ -1,10 +1,10 @@
 /**
- * Tagesstart — client of /v1/console/tagesstart (routes/tagesstart_api.py) and the
- * pure helpers the panel renders with (tested in tests/unit/tagesstart-logic.test.ts).
+ * Daily Start — client of /v1/console/daily-start (routes/daily_start_api.py) and the
+ * pure helpers the panel renders with (tested in tests/unit/daily-start-logic.test.ts).
  *
- * The plugin (Corvin-Marketplace plugins/buildin/knowledge_management/tagesstart) keeps
+ * The plugin (Corvin-Marketplace plugins/buildin/knowledge_management/daily_start) keeps
  * one record per tenant; every entry is mirrored into a knowledge-base task and into the
- * chat "Tagesstart". The routes answer 404 while the plugin is not installed + enabled.
+ * chat "Daily Start". The routes answer 404 while the plugin is not installed + enabled.
  */
 import { api } from "@/lib/api/client";
 
@@ -29,7 +29,7 @@ export interface Entry {
   talk?: { state: string };
 }
 
-export interface TagesstartState {
+export interface DailyStartState {
   entries: Entry[];
   examples_seeded: boolean;
   examples: number;
@@ -46,7 +46,7 @@ export interface CommandResponse {
   reply: string;
   understood: boolean;
   repeated: boolean;
-  state: TagesstartState;
+  state: DailyStartState;
 }
 
 export const KIND_ORDER: EntryKind[] = ["goal", "reminder", "shopping", "note"];
@@ -68,7 +68,7 @@ export function browserTimeZone(): string | undefined {
   }
 }
 
-/** Tagesstart answers in English whatever the browser language: replies, the read-aloud overview and the panel. */
+/** Daily Start answers in English whatever the browser language: replies, the read-aloud overview and the panel. */
 // eslint-disable-next-line @typescript-eslint/no-unused-vars
 export function replyLang(_navLang?: string | undefined): "de" | "en" {
   return "en";
@@ -100,33 +100,33 @@ export function formatDue(due: string | null, now: Date = new Date(), timeZone?:
 }
 
 /** One line about where the entries are mirrored — never claims a mirror that is not there. */
-export function mirrorNote(st: Pick<TagesstartState, "kb_target" | "kb_unavailable" | "kb" | "talk_sid">): string {
+export function mirrorNote(st: Pick<DailyStartState, "kb_target" | "kb_unavailable" | "kb" | "talk_sid">): string {
   const parts: string[] = [];
   if (st.kb_target === null) {
-    parts.push("Knowledge base: not set up here — entries stay in Tagesstart only");
+    parts.push("Knowledge base: not set up here — entries stay in Daily Start only");
   } else {
     const where = st.kb_target.startsWith("project:") ? `project “${st.kb_target.slice(8)}”` : "your knowledge base";
     const failed = (st.kb.failed ?? 0) + (st.kb.pending ?? 0);
     parts.push(failed > 0 ? `Tasks board: ${failed} entr${failed === 1 ? "y" : "ies"} still to be written to ${where}` : `Tasks board: mirrored to ${where}`);
   }
-  parts.push(st.talk_sid ? "Chats: conversation “Tagesstart”" : "Chats: appears with the first entry");
+  parts.push(st.talk_sid ? "Chats: conversation “Daily Start”" : "Chats: appears with the first entry");
   return parts.join(" · ");
 }
 
-const P = "/tagesstart";
+const P = "/daily-start";
 
-export const getState = () => api<TagesstartState>(`${P}/state`);
+export const getState = () => api<DailyStartState>(`${P}/state`);
 export const getOverview = (lang: "de" | "en", tz?: string) =>
   api<{ text: string; lang: string }>(`${P}/overview?lang=${lang}${tz ? `&tz=${encodeURIComponent(tz)}` : ""}`);
 export const sendCommand = (csrf: string, text: string, source: "panel" | "voice", lang: "de" | "en", tz?: string) =>
   api<CommandResponse>(`${P}/command`, { method: "POST", csrf, body: { text, source, lang, ...(tz ? { tz } : {}) } });
 export const setDone = (csrf: string, id: string, done: boolean) =>
-  api<{ entry: Entry; state: TagesstartState }>(`${P}/entries/${encodeURIComponent(id)}`, { method: "PATCH", csrf, body: { done } });
+  api<{ entry: Entry; state: DailyStartState }>(`${P}/entries/${encodeURIComponent(id)}`, { method: "PATCH", csrf, body: { done } });
 export const deleteEntry = (csrf: string, id: string) =>
-  api<{ deleted: boolean; state: TagesstartState }>(`${P}/entries/${encodeURIComponent(id)}`, { method: "DELETE", csrf });
+  api<{ deleted: boolean; state: DailyStartState }>(`${P}/entries/${encodeURIComponent(id)}`, { method: "DELETE", csrf });
 export const seedExamples = (csrf: string) =>
-  api<{ created: number; state: TagesstartState }>(`${P}/examples`, { method: "POST", csrf, timeoutMs: 120_000 });
+  api<{ created: number; state: DailyStartState }>(`${P}/examples`, { method: "POST", csrf, timeoutMs: 120_000 });
 export const removeExamples = (csrf: string) =>
-  api<{ removed: number; state: TagesstartState }>(`${P}/examples`, { method: "DELETE", csrf, timeoutMs: 120_000 });
+  api<{ removed: number; state: DailyStartState }>(`${P}/examples`, { method: "DELETE", csrf, timeoutMs: 120_000 });
 export const syncMirrors = (csrf: string) =>
-  api<{ state: TagesstartState }>(`${P}/sync`, { method: "POST", csrf, timeoutMs: 120_000 });
+  api<{ state: DailyStartState }>(`${P}/sync`, { method: "POST", csrf, timeoutMs: 120_000 });

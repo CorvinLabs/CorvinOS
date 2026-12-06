@@ -59,8 +59,8 @@ def test_unpinned_turn_names_the_skill_file():
     t("system prompt carries the capability map", "What CorvinOS can do" in text, detail=f"{len(text)} chars")
     t("capability map names the absolute SKILL.md path", f"`{SKILL_MD}`" in text)
     t("that path exists on this install", SKILL_MD.is_file(), detail=str(SKILL_MD))
-    t("the entry says when to use it (own plugin from an idea, Tagesstart)",
-      "Own plugins" in text and "Tagesstart" in text)
+    t("the entry says when to use it (own plugin from an idea, Daily Start)",
+      "Own plugins" in text and "Daily Start" in text)
     t("the entry names the explicit trigger phrase, not the broad wish triggers",
       "create me a plugin that" in text and "a little helper" not in text and "a tracker for" not in text)
 

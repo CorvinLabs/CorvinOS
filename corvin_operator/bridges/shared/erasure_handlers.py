@@ -3214,7 +3214,7 @@ NON_PERSONAL_DIRS: dict[str, str] = {
     "global/a2a_master_key": "A2A instance master key material (random bytes), no subject data",
     "global/erasure":  "erasure trail files (0600) — the record OF erasure",
     "forge":           "generated tools (code), no subject data",
-    "plugins":         "plugin state/config, no subject data (except plugins/data/tagesstart, listed in UNATTRIBUTABLE_DIRS)",
+    "plugins":         "plugin state/config, no subject data (except plugins/data/daily_start and plugins/data/tagesstart, listed in UNATTRIBUTABLE_DIRS)",
     "global/tenant.corvin.yaml": "operator config",
     "tenant.corvin.yaml": "operator config",
     "global/audit_layers": "ADR-0124 audit-layer configuration, no subject data",
@@ -3310,11 +3310,19 @@ UNATTRIBUTABLE_DIRS: dict[str, str] = {
         "skill_grades.jsonl: {skill_id, score, timestamp, notes} — free-text notes with no "
         "identity field — fix: record the grading principal at the writer."
     ),
-    "plugins/data/tagesstart": (
-        "Tagesstart plugin store (routes/tagesstart_api.py, store.json): the operator's own "
+    "plugins/data/daily_start": (
+        "Daily Start plugin store (routes/daily_start_api.py, store.json): the operator's own "
         "goals, shopping items, reminders and notes as free text. Console sessions carry no "
         "user identity, so no entry names a subject an Art. 17 request could select; the "
-        "operator deletes entries in the panel (DELETE /v1/console/tagesstart/entries/{id}). "
+        "operator deletes entries in the panel (DELETE /v1/console/daily-start/entries/{id}). "
+        "The blanket 'plugins' exemption in NON_PERSONAL_DIRS does NOT hold for this subtree."
+    ),
+    "plugins/data/tagesstart": (
+        "The same plugin's store under its name until 1.0.0 (Tagesstart, renamed Daily Start "
+        "2026-12-06): free-text goals, shopping items, reminders and notes of the operator with "
+        "no user identity. Nothing writes it any more; Daily Start copies it once into "
+        "plugins/data/daily_start and never deletes it, so an install that had Tagesstart "
+        "still holds it. Remove the folder by hand once Daily Start shows the entries. "
         "The blanket 'plugins' exemption in NON_PERSONAL_DIRS does NOT hold for this subtree."
     ),
 }

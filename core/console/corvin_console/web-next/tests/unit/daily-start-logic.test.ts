@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { formatDue, groupEntries, mirrorNote, replyLang, type Entry } from "@/lib/api/tagesstart";
+import { formatDue, groupEntries, mirrorNote, replyLang, type Entry } from "@/lib/api/daily-start";
 import { videoErrorText } from "@/components/chat/ChatVideo";
 
 const e = (over: Partial<Entry>): Entry => ({
@@ -7,7 +7,7 @@ const e = (over: Partial<Entry>): Entry => ({
   created_at: "2026-12-05T07:00+01:00", ...over,
 });
 
-describe("Tagesstart panel logic", () => {
+describe("Daily Start panel logic", () => {
   it("groups by kind and sorts reminders by due time, undated last", () => {
     const g = groupEntries([
       e({ id: "a", kind: "reminder", due: "2026-12-06T09:00+01:00" }),
@@ -31,8 +31,8 @@ describe("Tagesstart panel logic", () => {
 
   it("never claims a mirror that is not there", () => {
     expect(mirrorNote({ kb_target: null, kb: {}, talk_sid: null })).toContain("not set up here");
-    expect(mirrorNote({ kb_target: "project:tagesstart", kb: { ok: 3 }, talk_sid: "s" })).toBe(
-      "Tasks board: mirrored to project “tagesstart” · Chats: conversation “Tagesstart”");
+    expect(mirrorNote({ kb_target: "project:daily-start", kb: { ok: 3 }, talk_sid: "s" })).toBe(
+      "Tasks board: mirrored to project “daily-start” · Chats: conversation “Daily Start”");
     expect(mirrorNote({ kb_target: "tenant", kb: { ok: 1, failed: 2 }, talk_sid: null })).toContain("2 entries still to be written");
   });
 
