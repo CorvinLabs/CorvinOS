@@ -130,7 +130,7 @@ test.describe.serial("Tagesstart from the website prompt on a fresh install", ()
     for (const n of [1, 2, 3, 4, 5, 6]) {
       const { code, out } = runStep(n);
       expect(code, `Schritt ${n}:\n${out}`).toBe(0);
-      if (n === 5) expect(out).toContain("Erinnerung angelegt: Zahnarzt – morgen um 9:00 Uhr.");
+      if (n === 5) expect(out).toContain("Reminder added: Zahnarzt – tomorrow at 9:00.");
       if (n === 6) expect(out.match(/^OK /gm)?.length).toBe(6);
     }
     await login(page);
@@ -148,7 +148,7 @@ test.describe.serial("Tagesstart from the website prompt on a fresh install", ()
     const titles = tasks.map((t) => t.title);
     expect(titles).toContain("Name the plugin and the one job it does");          // the template's seed task
     expect(titles).toContain("Zahnarzt");
-    expect(titles.filter((t) => t.startsWith("Beispiel: ")).length).toBe(6);
+    expect(titles.filter((t) => t.startsWith("Example: ")).length).toBe(6);
     const epics = fs.readdirSync(path.join(projectDir, "docs", "kb", "epics")).join(" ");
     for (const e of ["setup", "erinnerungen", "tagesziele", "einkaufsliste", "notizen"]) expect(epics).toContain(e);
     expect(fs.readdirSync(path.join(projectDir, "docs", "kb", "initiatives")).length).toBe(1);
@@ -160,7 +160,7 @@ test.describe.serial("Tagesstart from the website prompt on a fresh install", ()
       const r = await page.request.get(`${API}/task-tracking/items?scope=project:tagesstart`);
       const items = (await r.json()).items as { title: string }[] | undefined;
       // board titles carry the KB id: "T-0013 · Zahnarzt"
-      return (items ?? []).map((i) => i.title.replace(/^[A-Z]+-\d+ · /, "")).filter((t) => t === "Zahnarzt" || t.startsWith("Beispiel: ")).length;
+      return (items ?? []).map((i) => i.title.replace(/^[A-Z]+-\d+ · /, "")).filter((t) => t === "Zahnarzt" || t.startsWith("Example: ")).length;
     }, { timeout: 60_000, intervals: [2_000] }).toBe(7);
   });
 
@@ -237,7 +237,7 @@ test.describe.serial("Tagesstart from the website prompt on a fresh install", ()
     await expect.poll(() => page.locator(':text-is("Tagesstart"):visible').count(), { timeout: 45_000 }).toBeGreaterThanOrEqual(3);
     const chats = (await (await page.request.get(`${API}/chat/sessions`)).json()).sessions as { sid: string; title: string }[];
     expect(chats.find((c) => c.sid === talkSid)?.title).toBe("Tagesstart");
-    await expect(page.getByText("Erinnerung angelegt: Zahnarzt", { exact: false }).first()).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByText("Reminder added: Zahnarzt", { exact: false }).first()).toBeVisible({ timeout: 30_000 });
     const video = page.getByTestId("chat-video").first();
     await expect(video).toBeVisible({ timeout: 30_000 });
     await expect.poll(() => video.evaluate((v: HTMLVideoElement) => v.readyState), { timeout: 30_000 }).toBeGreaterThanOrEqual(2);
@@ -365,7 +365,7 @@ test.describe.serial("Tagesstart from the website prompt on a fresh install", ()
     const n0 = (await turns(page, talkSid)).length;
     let r = await video({ source: "file:///etc/passwd", force: true });
     expect(r.status()).toBe(422);
-    expect(JSON.stringify(await r.json())).toContain("Ungültige Videoquelle");
+    expect(JSON.stringify(await r.json())).toContain("Invalid video source");
     // unreachable: an allowed host answers 404
     r = await video({ source: "https://raw.githubusercontent.com/CorvinLabs/__tagesstart-e2e-missing__/main/x.mp4", force: true });
     expect(r.status()).toBe(502);
@@ -416,7 +416,7 @@ test.describe.serial("Tagesstart from the website prompt on a fresh install", ()
     await page.goto("/console/app/tagesstart", { waitUntil: "domcontentloaded" });
     await page.getByTestId("tagesstart-remove-examples").click();
     await expect(page.locator('[data-testid="tagesstart-entry"][data-example="1"]')).toHaveCount(0, { timeout: 60_000 });
-    const ex = kbTasks(projectDir).filter((t) => t.title.startsWith("Beispiel: "));
+    const ex = kbTasks(projectDir).filter((t) => t.title.startsWith("Example: "));
     expect(ex.length).toBe(6);
     expect(ex.every((t) => t.status === "cancelled")).toBe(true);
     expect((await state(page)).entries.some((e: { title: string }) => e.title === "Zahnarzt")).toBe(true);

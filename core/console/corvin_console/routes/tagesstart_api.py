@@ -327,7 +327,7 @@ class CommandBody(BaseModel):
     tz: Optional[str] = Field(None, max_length=64)
     request_id: Optional[str] = Field(None, max_length=80)
     source: str = Field("panel", pattern="^(panel|voice|chat|prompt)$")
-    lang: str = Field("de", pattern="^(de|en)$")
+    lang: str = Field("en", pattern="^(de|en)$")
 
 
 class EntryBody(BaseModel):
@@ -356,10 +356,11 @@ def get_state(rec: session_auth.SessionRecord = Depends(_require_enabled)) -> Di
 
 
 @router.get("/overview")
-def get_overview(tz: Optional[str] = None, lang: str = "de",
+def get_overview(tz: Optional[str] = None, lang: str = "en",
                  rec: session_auth.SessionRecord = Depends(_require_enabled)) -> Dict[str, Any]:
     svc, _host, _ = _service(rec.tenant_id)
-    return {"text": svc.overview(_tz(tz), "en" if lang == "en" else "de"), "lang": "en" if lang == "en" else "de"}
+    chosen = "de" if lang == "de" else "en"
+    return {"text": svc.overview(_tz(tz), chosen), "lang": chosen}
 
 
 @router.post("/command", status_code=201)
@@ -465,15 +466,15 @@ def post_welcome_video(body: VideoBody, rec: session_auth.SessionRecord = Depend
             size = video.fetch_to(source, plugin_dir(), dest)
         except video.VideoSourceError as exc:
             msg = str(exc)
-            host.talk("Begrüßungsvideo anzeigen", f"Das Begrüßungsvideo kann nicht angezeigt werden: {msg}")
+            host.talk("Show the welcome video", f"The welcome video cannot be shown: {msg}")
             svc.record_video("failed", error=msg)
-            invalid = msg.startswith("Ungültige") or msg.startswith("Keine") or "zu lang" in msg
+            invalid = msg.startswith("Invalid") or msg.startswith("No video source") or "too long" in msg
             raise HTTPException(status_code=422 if invalid else 502, detail={"error": "video_source", "message": msg,
                                                                                "sid": sess.sid}) from None
         art = {"kind": "artifact", "name": name, "path": f"outputs/{name}", "mime": "video/mp4", "size": size,
-               "label": "CorvinTV: Willkommen bei Tagesstart"}
-        sid = host.talk("Begrüßungsvideo anzeigen",
-                        "Willkommen bei Tagesstart! Hier ist ein kurzes CorvinTV-Video, das zeigt, was du hier tun kannst.",
+               "label": "CorvinTV: Welcome to Tagesstart"}
+        sid = host.talk("Show the welcome video",
+                        "Welcome to Tagesstart! Here is a short CorvinTV video that shows what you can do here.",
                         artifacts=[art])
         v = svc.record_video("posted", name=name)
     return {"repeated": False, "sid": sid, "video": v, "artifact": art}

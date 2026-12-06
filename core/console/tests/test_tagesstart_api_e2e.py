@@ -94,7 +94,7 @@ class TagesstartRoutesThroughHttp(unittest.TestCase):
             st = r.json()["state"]
             examples = [e for e in st["entries"] if e.get("example")]
             self.assertGreaterEqual(len(examples), 1)
-            self.assertTrue(all(e["title"].startswith("Beispiel:") for e in examples), examples)
+            self.assertTrue(all(e["title"].startswith("Example:") for e in examples), examples)
             again = client.post("/v1/console/tagesstart/examples", headers=h).json()["state"]
             self.assertEqual(len(again["entries"]), len(st["entries"]), "seeding twice adds nothing")
             r = client.delete("/v1/console/tagesstart/examples", headers=h)

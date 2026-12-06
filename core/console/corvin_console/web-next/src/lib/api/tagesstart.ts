@@ -68,9 +68,10 @@ export function browserTimeZone(): string | undefined {
   }
 }
 
-/** "de" for a German browser, else "en" — the language of replies and of the read-aloud overview. */
-export function replyLang(navLang: string | undefined): "de" | "en" {
-  return (navLang ?? "").toLowerCase().startsWith("de") ? "de" : "en";
+/** Tagesstart answers in English whatever the browser language: replies, the read-aloud overview and the panel. */
+// eslint-disable-next-line @typescript-eslint/no-unused-vars
+export function replyLang(_navLang?: string | undefined): "de" | "en" {
+  return "en";
 }
 
 export function groupEntries(entries: Entry[]): Record<EntryKind, Entry[]> {

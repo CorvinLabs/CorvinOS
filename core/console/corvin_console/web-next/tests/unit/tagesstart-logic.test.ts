@@ -37,7 +37,7 @@ describe("Tagesstart panel logic", () => {
   });
 
   it("picks the reply language from the browser", () => {
-    expect(replyLang("de-DE")).toBe("de");
+    expect(replyLang("de-DE")).toBe("en");
     expect(replyLang("en-US")).toBe("en");
     expect(replyLang(undefined)).toBe("en");
   });
