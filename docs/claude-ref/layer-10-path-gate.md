@@ -267,6 +267,10 @@ looked up with its quote and skipped). A pinned run of `build_plugin.py` is refu
 exports `CORVIN_SENDER_ROLE` / `CORVIN_CHANNEL_ID` or uses `env -` (`_PIN_TOOL_REFUSED_RE`): the script decides from
 them whether a bridge sender may drive the operator's console session. Re-pin with
 `sha256sum .claude/skills/corvin-plugin-from-idea/scripts/build_plugin.py` in the same commit as the change.
+Where the pinned file is: the checkout this hook sits in, and - because Claude Code may run the hook from its plugin
+cache (`~/.claude/plugins/cache/...`), where the hook's parents are not the checkout - the checkout behind
+CORVIN_HOME (`<checkout>/.corvin`, proven by `.corvin_repo`; `_session_build_plugin_pins`). Measured on a fresh
+install: the cached hook copy refused the script (rc 2) until this second location was pinned.
 Tests: `corvin_operator/voice/hooks/test_path_gate_build_plugin_pin.py` (every allowed form has a refused control).
 
 Tests: `corvin_operator/voice/hooks/test_path_gate_pinned_tools.py` (31, each "allowed" case has an unpinned control;

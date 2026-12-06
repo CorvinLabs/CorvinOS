@@ -111,3 +111,22 @@ def test_a_modified_copy_at_the_pinned_path_is_refused(tmp_path, monkeypatch):
 def test_the_sender_environment_cannot_be_rewritten_for_the_pinned_run(prefix):
     ok, reason = _check(f"{prefix}python3 {SCRIPT} preview /tmp/x.json")
     assert not ok and "CORVIN_SENDER_ROLE" in reason, (prefix, reason)
+
+
+def test_a_hook_running_from_the_plugin_cache_pins_the_checkout_of_corvin_home(tmp_path, monkeypatch):
+    """Measured on a fresh install: Claude Code may run the hook from ~/.claude/plugins/cache/..., where the hook's own
+    parents are not the checkout. The checkout behind CORVIN_HOME (<checkout>/.corvin, marker .corvin_repo) is pinned
+    too - same bytes rule; without the marker nothing is."""
+    co = tmp_path / "CorvinOS"
+    d = co.joinpath(*pg._BUILD_PLUGIN_REL).parent
+    d.mkdir(parents=True)
+    (d / "build_plugin.py").write_bytes(SCRIPT.read_bytes())
+    (co / ".corvin").mkdir()
+    monkeypatch.setenv("CORVIN_HOME", str(co / ".corvin"))
+    monkeypatch.setattr(pg, "_PINNED_PYTHON_TOOLS", {})
+    monkeypatch.setattr(pg, "_session_kb_pins", lambda: {})
+    ok, reason = _check(f"python3 {d / 'build_plugin.py'} helpers")
+    assert not ok and "urllib" in reason, "control: no .corvin_repo marker, no pin"
+    (co / ".corvin_repo").write_text("")
+    ok, reason = _check(f"python3 {d / 'build_plugin.py'} helpers")
+    assert ok, reason

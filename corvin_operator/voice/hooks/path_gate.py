@@ -1100,9 +1100,25 @@ def _session_kb_pins() -> dict[str, dict[str, str]]:
     return out
 
 
+def _session_build_plugin_pins() -> dict[str, dict[str, str]]:
+    """build_plugin.py of the checkout this session's Corvin runs from, when the hook itself does not sit in it.
+
+    Claude Code may run this hook from its plugin cache (``~/.claude/plugins/cache/<marketplace>/voice/<v>/hooks``),
+    where ``_checkout_root()`` is not the checkout. The checkout is then the parent of CORVIN_HOME (an install keeps
+    its runtime root at ``<checkout>/.corvin``), proven by its ``.corvin_repo`` marker. Same sha256, same exact-path
+    rule; nothing is pinned when the marker is missing."""
+    try:
+        root = _corvin_home().parent
+        if (root / ".corvin_repo").is_file():
+            return {str(root.joinpath(*_BUILD_PLUGIN_REL)): dict(_BUILD_PLUGIN_PIN)}
+    except Exception:  # noqa: BLE001 -- an unresolvable home pins nothing
+        pass
+    return {}
+
+
 def _pinned_tools() -> dict[str, dict[str, str]]:
-    """Static table + this session's KB locations (the static table wins on a collision)."""
-    return {**_session_kb_pins(), **_PINNED_PYTHON_TOOLS}
+    """Static table + this session's KB and checkout locations (the static table wins on a collision)."""
+    return {**_session_kb_pins(), **_session_build_plugin_pins(), **_PINNED_PYTHON_TOOLS}
 
 # PYTHON*= re-routes interpreter start-up (PYTHONPATH, PYTHONSTARTUP, PYTHONHOME, ...) and stays refused. The four
 # variables below only change stream encoding / buffering / bytecode caching, load no code, and are what a session
