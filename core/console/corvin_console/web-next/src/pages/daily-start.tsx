@@ -25,7 +25,7 @@ import { useVoiceInput } from "@/hooks/use-voice-input";
 import { ttsBlob } from "@/lib/api/memory";
 import {
   KIND_LABEL, KIND_ORDER, browserTimeZone, deleteEntry, formatDue, getOverview, getState, groupEntries,
-  mirrorNote, removeExamples, replyLang, seedExamples, sendCommand, setDone, showRetry, syncMirrors, type Entry,
+  mirrorNote, removeExamples, replyLang, retryOutcome, seedExamples, sendCommand, setDone, showRetry, syncMirrors, type Entry,
   type DailyStartState,
 } from "@/lib/api/daily-start";
 
@@ -46,6 +46,7 @@ export function DailyStartPage() {
   const [reply, setReply] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [overview, setOverview] = useState<string | null>(null);
+  const [retryNote, setRetryNote] = useState<string | null>(null);
   const [speaking, setSpeaking] = useState(false);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const hasMic = typeof navigator !== "undefined" && !!navigator.mediaDevices?.getUserMedia;
@@ -58,11 +59,16 @@ export function DailyStartPage() {
     onSuccess: (r) => { put(r.state); setReply(r.reply); setError(null); setText(""); },
     onError: (e) => { setReply(null); setError(errText(e)); },
   });
-  const seed = useMutation({ mutationFn: () => seedExamples(csrf), onSuccess: (r) => put(r.state), onError: (e) => setError(errText(e)) });
+  const seed = useMutation({ mutationFn: () => seedExamples(csrf, tz), onSuccess: (r) => put(r.state), onError: (e) => setError(errText(e)) });
   const unseed = useMutation({ mutationFn: () => removeExamples(csrf), onSuccess: (r) => put(r.state), onError: (e) => setError(errText(e)) });
   const done = useMutation({ mutationFn: (v: { id: string; done: boolean }) => setDone(csrf, v.id, v.done), onSuccess: (r) => put(r.state), onError: (e) => setError(errText(e)) });
   const del = useMutation({ mutationFn: (id: string) => deleteEntry(csrf, id), onSuccess: (r) => put(r.state), onError: (e) => setError(errText(e)) });
-  const retry = useMutation({ mutationFn: () => syncMirrors(csrf), onSuccess: (r) => put(r.state), onError: (e) => setError(errText(e)) });
+  const retry = useMutation({
+    mutationFn: () => syncMirrors(csrf),
+    onMutate: () => setRetryNote(null),
+    onSuccess: (r) => { put(r.state); setRetryNote(retryOutcome(r)); },
+    onError: (e) => setError(errText(e)),
+  });
 
   const dictatedVia = useRef<"panel" | "voice">("panel");
   const { recording, startRecording, stopRecording } = useVoiceInput({
@@ -213,6 +219,7 @@ export function DailyStartPage() {
           <Link to={`/app/initiatives?scope=${encodeURIComponent(st.kb_target)}`} className="underline">Open tasks</Link>
         )}
       </p>
+      {retryNote && <p className="text-xs text-muted-foreground" role="status" data-testid="daily-start-retry-note">{retryNote}</p>}
     </div>
   );
 }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { formatDue, groupEntries, mirrorNote, replyLang, showRetry, type Entry } from "@/lib/api/daily-start";
+import { formatDue, groupEntries, mirrorNote, replyLang, retryOutcome, showRetry, type Entry } from "@/lib/api/daily-start";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { videoErrorText } from "@/components/chat/ChatVideo";
@@ -56,6 +56,39 @@ describe("Daily Start panel logic", () => {
     expect(showRetry({ owed: 0, kb_target: "project:daily-start" })).toBe(false);
     expect(showRetry({ owed: 2, kb_target: "project:daily-start" })).toBe(true);
     expect(showRetry({ owed: 2, kb_target: null })).toBe(false);
+    expect(showRetry({ owed: 1, kb_target: null, owed_status: 1 })).toBe(true);    // a change owed in an earlier project
+  });
+
+  it("tells entries still to write apart from status changes in an earlier project (R2-B3)", () => {
+    const base = { kb_project: "daily-start", kb_target: "project:daily-start", talk_sid: "s" };
+    const st = mirrorNote({ ...base, kb: { ok: 2 }, owed: 1, owed_new: 0, owed_status: 1, owed_status_where: ["project:old"] });
+    expect(st).toContain("1 status change still to be made in project “old”");
+    expect(st).not.toContain("still to be written");
+    const both = mirrorNote({ ...base, kb: { ok: 1, failed: 1 }, owed: 3, owed_new: 1, owed_status: 2,
+      owed_status_where: ["project:daily-start"] });
+    expect(both).toContain("1 entry still to be written to project “daily-start”");
+    expect(both).toContain("2 status changes still to be made in project “daily-start”");
+    const gone = mirrorNote({ ...base, kb: { ok: 1 }, owed: 0, owed_new: 0, owed_status: 0, status_detached: 1 });
+    expect(gone).toContain("1 entry marked done here could not be marked done on the Tasks board");
+    expect(gone).not.toContain("still to be");
+    // without a target the kept entries and an earlier project's pending changes are both named
+    const none = mirrorNote({ kb_project: "daily-start", kb_target: null, kb: { unavailable: 1, ok: 1 }, owed: 2, owed_new: 1,
+      owed_status: 1, owed_status_where: ["project:old"], talk_sid: null });
+    expect(none).toContain("no Daily Start project yet");
+    expect(none).toContain("1 status change still to be made in project “old”");
+  });
+
+  it("says what a Retry did when the server was busy or has more to do (R2-12)", () => {
+    expect(retryOutcome({ busy: true, more_owed: false })).toMatch(/busy, try again in a moment/);
+    expect(retryOutcome({ busy: false, more_owed: true })).toMatch(/more is still to be written/);
+    expect(retryOutcome({ busy: false, more_owed: false })).toBeNull();
+    expect(retryOutcome({})).toBeNull();
+  });
+
+  it("the panel shows the Retry outcome and seeds examples in the browser's zone (R2-12, R2-B10)", () => {
+    const page = readFileSync(resolve(__dirname, "../../src/pages/daily-start.tsx"), "utf8");
+    expect(page).toContain("retryOutcome(");
+    expect(page).toContain("seedExamples(csrf, tz)");
   });
 
   it("the panel's visible text is English (C5)", () => {

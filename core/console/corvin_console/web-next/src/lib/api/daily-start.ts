@@ -46,6 +46,13 @@ export interface DailyStartState {
   kb_project?: string;
   owed: number;
   kb_errors?: number;
+  /** Tasks still to WRITE to the current project (plugin 1.2.1+). */
+  owed_new?: number;
+  /** Status changes (cancel / done) still to make where the task lives - possibly an earlier project (R2-B3). */
+  owed_status?: number;
+  owed_status_where?: string[];
+  /** Finished entries whose task could not be marked done for good (its project or the task is gone). */
+  status_detached?: number;
 }
 
 export interface CommandResponse {
@@ -106,12 +113,32 @@ export function formatDue(due: string | null, now: Date = new Date(), timeZone?:
   return `${day} ${hm}`;
 }
 
-type MirrorFields = Pick<DailyStartState, "kb_target" | "kb_unavailable" | "kb" | "talk_sid" | "owed" | "kb_project">;
+type MirrorFields = Pick<DailyStartState, "kb_target" | "kb_unavailable" | "kb" | "talk_sid" | "owed" | "kb_project"
+  | "owed_new" | "owed_status" | "owed_status_where" | "status_detached">;
 
 const entries = (n: number) => `${n} entr${n === 1 ? "y" : "ies"}`;
+const scopeName = (scope: string) => (scope.startsWith("project:") ? `project “${scope.slice(8)}”` : "your knowledge base");
+
+/** The status-change parts of the line: changes still to make where the task lives (maybe an earlier project), and
+ *  finished entries whose task can no longer be marked done (R2-B3). */
+function statusParts(st: MirrorFields): string[] {
+  const out: string[] = [];
+  const n = st.owed_status ?? 0;
+  if (n > 0) {
+    const where = st.owed_status_where ?? [];
+    const place = where.length === 1 ? scopeName(where[0]) : where.length > 1 ? "earlier projects" : "their project";
+    out.push(`${n} status change${n === 1 ? "" : "s"} still to be made in ${place}`);
+  }
+  const gone = st.status_detached ?? 0;
+  if (gone > 0) {
+    out.push(`${entries(gone)} marked done here could not be marked done on the Tasks board (the task or its project no longer exists)`);
+  }
+  return out;
+}
 
 /** One line about where the entries are mirrored — never claims a mirror that is not there. Without the project
- *  "daily-start" nothing goes to any knowledge base (entries stay in Daily Start); the line says how to get it. */
+ *  "daily-start" nothing goes to any knowledge base (entries stay in Daily Start); the line says how to get it. Entries
+ *  still to be WRITTEN and status changes still to be MADE (possibly in an earlier project) are named apart. */
 export function mirrorNote(st: MirrorFields): string {
   const parts: string[] = [];
   const project = st.kb_project || "daily-start";
@@ -119,19 +146,32 @@ export function mirrorNote(st: MirrorFields): string {
   if (st.kb_target === null) {
     const what = kept > 0 ? `${entries(kept)} ${kept === 1 ? "is" : "are"} kept in Daily Start only` : "entries stay in Daily Start only";
     parts.push(`Tasks board: no Daily Start project yet — ${what}. To put them on the Tasks board, ask in the chat “Set up Daily Start for me”, or create the project “${project}” from the “Plugin and panel” template`);
+    parts.push(...statusParts(st));
   } else {
-    const where = st.kb_target.startsWith("project:") ? `project “${st.kb_target.slice(8)}”` : "your knowledge base";
-    const waiting = (st.kb.failed ?? 0) + (st.kb.pending ?? 0) + kept;
-    const owed = Math.max(waiting, st.owed ?? 0);
-    parts.push(owed > 0 ? `Tasks board: ${entries(owed)} still to be written to ${where}` : `Tasks board: mirrored to ${where}`);
+    const where = scopeName(st.kb_target);
+    // a 1.2.1 plugin says how many are still to WRITE; an older one only gives the total
+    const toWrite = st.owed_new ?? Math.max((st.kb.failed ?? 0) + (st.kb.pending ?? 0) + kept, st.owed ?? 0);
+    const status = statusParts(st);
+    if (toWrite > 0) parts.push(`Tasks board: ${entries(toWrite)} still to be written to ${where}`);
+    if (status.length) parts.push(`${toWrite > 0 ? "" : "Tasks board: "}${status.join(" · ")}`);
+    if (toWrite === 0 && !status.length) parts.push(`Tasks board: mirrored to ${where}`);
   }
   parts.push(st.talk_sid ? "Chats: conversation “Daily Start”" : "Chats: appears with the first entry");
   return parts.join(" · ");
 }
 
-/** "Retry now" is offered when something is owed AND there is a knowledge base to write it to. */
-export function showRetry(st: Pick<DailyStartState, "owed" | "kb_target">): boolean {
-  return (st.owed ?? 0) > 0 && st.kb_target !== null;
+/** What a "Retry now" did, when that is not simply "done": another sync held the mirrors (busy), or this one ran out of
+ *  its budget and more is owed. ``null`` when there is nothing to add (the line above shows the state). */
+export function retryOutcome(r: { busy?: boolean; more_owed?: boolean }): string | null {
+  if (r.busy) return "Another update of the Tasks board is still running (busy, try again in a moment).";
+  if (r.more_owed) return "Part of it is written; more is still to be written — press “Retry now” again or wait a moment.";
+  return null;
+}
+
+/** "Retry now" is offered when something is owed AND there is a knowledge base to write it to - the current project,
+ *  or the earlier project a pending status change belongs to (R2-B3). */
+export function showRetry(st: Pick<DailyStartState, "owed" | "kb_target" | "owed_status">): boolean {
+  return (st.owed ?? 0) > 0 && (st.kb_target !== null || (st.owed_status ?? 0) > 0);
 }
 
 const P = "/daily-start";
@@ -145,8 +185,9 @@ export const setDone = (csrf: string, id: string, done: boolean) =>
   api<{ entry: Entry; state: DailyStartState }>(`${P}/entries/${encodeURIComponent(id)}`, { method: "PATCH", csrf, body: { done } });
 export const deleteEntry = (csrf: string, id: string) =>
   api<{ deleted: boolean; state: DailyStartState }>(`${P}/entries/${encodeURIComponent(id)}`, { method: "DELETE", csrf });
-export const seedExamples = (csrf: string) =>
-  api<{ created: number; state: DailyStartState }>(`${P}/examples`, { method: "POST", csrf, timeoutMs: 120_000 });
+/** Seed the starter examples in the browser's zone: the example reminder is at 15:00 where the person is (R2-B10). */
+export const seedExamples = (csrf: string, tz?: string) =>
+  api<{ created: number; state: DailyStartState }>(`${P}/examples`, { method: "POST", csrf, timeoutMs: 120_000, body: tz ? { tz } : {} });
 export const removeExamples = (csrf: string) =>
   api<{ removed: number; state: DailyStartState }>(`${P}/examples`, { method: "DELETE", csrf, timeoutMs: 120_000 });
 /** Write what is still owed (the panel's "Retry now"). One call does a bounded amount of work; more_owed says there is more. */

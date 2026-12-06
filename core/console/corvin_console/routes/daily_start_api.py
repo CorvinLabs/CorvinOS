@@ -10,8 +10,11 @@ CorvinTV routes (``video_producer_api.py``). This module only supplies what the 
   (``unavailable``, written once the project exists). The tenant's own knowledge base is never used: for the operator it
   is the Corvin-Knowledge repository, which is pushed to GitHub, and personal entries must stay on this machine (review
   round 1, B5). A project KB is run by the tenant's BOUND engine (ADR-2316 D8) through ``projects_service._project_kb_run``;
-  a delete CANCELS the task (``kb task ... cancelled``) - status only ever changes through ``kb task``, and only in the
-  knowledge base the task was written to, on the task with the recorded uid (B1);
+  a create is idempotent per entry (the key line ``- daily start id: e_...`` in the task body is searched before every
+  write and after a failed one - R2-B6); a delete CANCELS the task (``kb task ... cancelled``) - status only ever changes
+  through ``kb task``, and only in the knowledge base the task was written to (``kb.where``, even after ``kb_project``
+  changed, as long as that project is registered - R2-B3), on the task with the recorded uid (B1). A plugin older than
+  1.2.0 gets no knowledge-base writes at all (R2-5);
 * the conversation mirror: every entry is recorded as a side turn in the chat "Daily Start" (``chat_runtime.record_side_turn``,
   which passes the same pre-spawn gate as any turn), so it appears in the Chats list; a turn that did not reach the chat's
   log is owed and retried;
@@ -193,36 +196,41 @@ class _Host:
         self.legacy_where = _legacy_where(tenant_id)
 
     # which knowledge base, and how to run its engine there
-    def target(self):
-        """``(scope, where, run)`` of the knowledge base entries go to: the REGISTERED project (``kb_project``, default
-        ``daily-start``) and nothing else. Without it there is no target (``HostUnavailable``: the entries stay in the plugin
-        and are written once the project exists) - never the tenant's own knowledge base, which for the operator is the
-        published Corvin-Knowledge repository (review round 1, B5). A registered project whose knowledge base cannot be used
-        right now (folder missing, broken config, no engine) is a failure the next sync retries."""
+    def _registered(self, pid: str) -> bool:
         from core.projects import registry as _preg  # noqa: PLC0415
-        from .. import kb_projection, projects_service  # noqa: PLC0415
-        unavailable = self.mods["service"].HostUnavailable
         try:
-            registered = bool(self.project) and _preg.get(self.tenant_id, self.project) is not None
+            return bool(pid) and _preg.get(self.tenant_id, pid) is not None
         except Exception:  # noqa: BLE001
-            registered = False
-        if not registered:
-            raise unavailable(f"no Daily Start project: the project {self.project!r} does not exist yet")
-        found = kb_projection.project_kbs(self.tenant_id, only=self.project)
+            return False
+
+    def _project_run(self, pid: str):
+        """``(scope, where, run)`` of the REGISTERED project ``pid``'s knowledge base. Not registered: ``HostUnavailable``;
+        registered but unusable right now (folder missing, broken config, no engine): ``RuntimeError`` - retried."""
+        from .. import kb_projection, projects_service  # noqa: PLC0415
+        if not self._registered(pid):
+            raise self.mods["service"].HostUnavailable(f"no Daily Start project: the project {pid!r} does not exist yet")
+        found = kb_projection.project_kbs(self.tenant_id, only=pid)
         if not found:
-            why = kb_projection.project_kb_problem(self.tenant_id, self.project) or "not usable"
-            raise RuntimeError(f"knowledge base of project {self.project!r}: {why}")
+            why = kb_projection.project_kb_problem(self.tenant_id, pid) or "not usable"
+            raise RuntimeError(f"knowledge base of project {pid!r}: {why}")
         docs = found[0][1]
         try:
             engine = projects_service.bound_engine(self.tenant_id)
         except Exception as exc:  # noqa: BLE001 - no bound KB: the project KB has no engine (ADR-2316 D8)
-            raise RuntimeError(f"knowledge base of project {self.project!r} has no engine: {exc}") from None
+            raise RuntimeError(f"knowledge base of project {pid!r} has no engine: {exc}") from None
         if not engine.is_file():
-            raise RuntimeError(f"knowledge base of project {self.project!r} has no engine (kb.py missing)")
+            raise RuntimeError(f"knowledge base of project {pid!r} has no engine (kb.py missing)")
 
         def run(*args: str):
             return projects_service._project_kb_run(docs, *args, actor="operator", engine=engine, guard_git=True)
-        return f"project:{self.project}", str(docs), run
+        return f"project:{pid}", str(docs), run
+
+    def target(self):
+        """``(scope, where, run)`` of the knowledge base NEW entries go to: the REGISTERED project ``kb_project`` (default
+        ``daily-start``) and nothing else. Without it there is no target (``HostUnavailable``: the entries stay in the plugin
+        and are written once the project exists) - never the tenant's own knowledge base, which for the operator is the
+        published Corvin-Knowledge repository (review round 1, B5)."""
+        return self._project_run(self.project)
 
     def _kb(self, run, *args: str) -> Dict[str, Any]:
         rc, out = run(*args)
@@ -272,38 +280,99 @@ class _Host:
             cache[kind] = epic
             return epic
 
-    def kb_create(self, entry: Dict[str, Any]) -> Dict[str, Any]:
-        scope, where, run = self.target()
-        body = self.mods["service"].kb_body(entry)
-        for attempt in (0, 1):
-            epic = self._epic(run, where, entry["kind"], refresh=attempt == 1)
+    def _written(self, run, where: str, entry: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        """The task already written for this entry, if any: a task whose body carries the entry's key line
+        (``- daily start id: e_...``, ``service.kb_body``) - the idempotency key of a create (R2-B6). ``kb find`` narrows the
+        candidates (a ranked text search), the task FILE decides: only an exact key line counts, never a title that merely
+        mentions the id. A live task wins over a cancelled one; among equals the lowest id."""
+        key = f"- daily start id: {entry['id']}"
+        rc, hits = run("find", entry["id"], "--type=task", "--limit=50")
+        if rc != 0 or not isinstance(hits, list):
+            raise RuntimeError(f"kb find failed while looking for the task of {entry['id']}: {str(hits)[:160]}")
+        root = Path(where).resolve()
+        found = []
+        for h in hits:
+            if not (isinstance(h, dict) and h.get("type") == "task" and h.get("id") and isinstance(h.get("path"), str)):
+                continue
+            path = (root / h["path"]).resolve()
+            if root not in path.parents or not path.is_file() or path.is_symlink():
+                continue
             try:
-                out = self._kb(run, "new", "task", f"--title={entry['title']}", f"--epic={epic}",
-                               "--dod=Done in Daily Start, or removed there (then cancelled).", f"--body={body}")
-                return {"ref": out["id"], "uid": out.get("uid"), "where": scope}
-            except RuntimeError:
-                if attempt == 1:
-                    raise
-        raise RuntimeError("unreachable")
+                lines = path.read_text(encoding="utf-8").splitlines()
+            except (OSError, UnicodeError):
+                continue
+            if key in (ln.strip() for ln in lines):
+                found.append((h.get("status") == "cancelled", h["id"]))
+        if not found:
+            return None
+        ref = sorted(found)[0][1]
+        rc, shown = run("show", ref)
+        uid = shown.get("uid") if rc == 0 and isinstance(shown, dict) else None
+        return {"ref": ref, "uid": uid}
+
+    def _epic_gone(self, run, epic: str) -> bool:
+        rc, out = run("show", epic)
+        msg = str(out.get("error") if isinstance(out, dict) else out)
+        return rc != 0 and "resolves to 0" in msg
+
+    def kb_create(self, entry: Dict[str, Any]) -> Dict[str, Any]:
+        """Write the entry's task - once. Before writing, the knowledge base is searched for a task carrying the entry's key
+        (written by an earlier attempt that failed after the write, or before a crash; R2-B6); a failed write is followed by
+        the same search, and the write is retried only when the cached epic vanished - never blindly."""
+        scope, where, run = self.target()
+        have = self._written(run, where, entry)
+        if have:
+            return {**have, "where": scope}
+        body = self.mods["service"].kb_body(entry)
+        epic = self._epic(run, where, entry["kind"])
+
+        def write(ep: str) -> Dict[str, Any]:
+            out = self._kb(run, "new", "task", f"--title={entry['title']}", f"--epic={ep}",
+                           "--dod=Done in Daily Start, or removed there (then cancelled).", f"--body={body}")
+            return {"ref": out["id"], "uid": out.get("uid"), "where": scope}
+        try:
+            return write(epic)
+        except RuntimeError:
+            have = self._written(run, where, entry)     # the write may have happened before the error (a timeout)
+            if have:
+                return {**have, "where": scope}
+            if not self._epic_gone(run, epic):
+                raise                                    # an ordinary failure: the next sync tries again (and searches)
+        return write(self._epic(run, where, entry["kind"], refresh=True))
 
     def _mismatch(self, msg: str, permanent: bool = False):
         cls = getattr(self.mods["service"], "KbMismatch", None)
         return cls(msg, permanent=permanent) if cls else RuntimeError(msg)
 
-    def _own_task(self, entry: Any, scope: str, run) -> tuple:
-        """``(ref, status)`` of the entry's task - only when it is in THIS knowledge base and still the same task. Anything
-        else raises :class:`KbMismatch`: a status change is never made in another knowledge base or on another task
-        (review round 1, B1). ``kb ... resolves to 0`` is a task the KB does not have, never "already done"."""
+    def _status_target(self, entry: Any):
+        """``(scope, where, run)`` of the knowledge base the entry's task LIVES in (``kb.where``) - which is not the target
+        of new entries when ``kb_project`` changed since (R2-B3). A task is changed only there: when that project is still
+        registered, through its own knowledge base; when it is no longer registered the change is impossible for good
+        (``KbMismatch(permanent)``, the entry says so); a task in the tenant's own knowledge base is never Daily Start's
+        (B5)."""
         if isinstance(entry, str):                      # a 1.1.0 plugin passes only the id: nothing to check it against
             raise self._mismatch("this Daily Start version does not record where its tasks live; update the plugin")
         kb = entry.get("kb") or {}
-        ref, uid = kb.get("ref"), kb.get("uid")
         where = kb.get("where") or self.legacy_where
-        if where and where != scope:
-            gone = where == "tenant"
-            raise self._mismatch(f"task {ref} lives in "
-                                 + ("the tenant's own knowledge base, which Daily Start no longer writes to" if gone
-                                    else f"{where}, not in {scope}; it is changed only there"), permanent=gone)
+        if where == "tenant":
+            raise self._mismatch(f"task {kb.get('ref')} lives in the tenant's own knowledge base, which Daily Start no "
+                                 "longer writes to; it is left as it is", permanent=True)
+        if not where:
+            return self.target()                        # an entry written before 1.2.0 recorded where: the current target
+        pid = where[len("project:"):] if where.startswith("project:") else ""
+        if not pid:
+            raise self._mismatch(f"task {kb.get('ref')} lives in {where!r}, which Daily Start does not know", permanent=True)
+        if not self._registered(pid):
+            raise self._mismatch(f"task {kb.get('ref')} lives in project {pid!r}, which no longer exists here; its status "
+                                 "there was not changed", permanent=True)
+        return self._project_run(pid)
+
+    def _own_task(self, entry: Dict[str, Any], scope: str, run) -> tuple:
+        """``(ref, status)`` of the entry's task - only when that knowledge base still has it as the same task (uid).
+        Anything else raises :class:`KbMismatch`: a status change is never made on another task (review round 1, B1).
+        ``kb ... resolves to 0`` is a task the KB does not have, never "already done"."""
+        kb = entry.get("kb") or {}
+        ref, uid = kb.get("ref"), kb.get("uid")
         rc, out = run("show", ref)
         if rc != 0 or not isinstance(out, dict) or out.get("type") != "task":
             msg = str(out.get("error") if isinstance(out, dict) else out)
@@ -316,17 +385,8 @@ class _Host:
             raise self._mismatch(f"{ref} in {scope} is not this entry's task (its title differs)", permanent=True)
         return ref, out.get("status")
 
-    def _never_ours(self, entry: Any) -> None:
-        """A task in the tenant's own knowledge base is out of Daily Start's reach for good (B5) - decided before a target is
-        even looked for, so such an entry never waits for one."""
-        if isinstance(entry, dict) and ((entry.get("kb") or {}).get("where") or self.legacy_where) == "tenant":
-            ref = (entry.get("kb") or {}).get("ref")
-            raise self._mismatch(f"task {ref} lives in the tenant's own knowledge base, which Daily Start no longer writes "
-                                 "to; it is left as it is", permanent=True)
-
     def kb_cancel(self, entry: Any, reason: str) -> None:
-        self._never_ours(entry)
-        scope, _where, run = self.target()
+        scope, _where, run = self._status_target(entry)
         ref, status = self._own_task(entry, scope, run)
         if status in ("cancelled", "done"):
             return                                       # already settled; done is terminal and stays done
@@ -335,8 +395,7 @@ class _Host:
             raise RuntimeError(f"kb task {ref} cancelled failed: {str(out)[:160]}")
 
     def kb_done(self, entry: Any) -> None:
-        self._never_ours(entry)
-        scope, _where, run = self.target()
+        scope, _where, run = self._status_target(entry)
         ref, status = self._own_task(entry, scope, run)
         if status == "done":
             return
@@ -381,6 +440,30 @@ class _Host:
             raise RuntimeError("the chat turn was not recorded")
         chat_runtime.touch(sess, increment_turn=True)
         return sess.sid
+
+
+class _OldPluginHost(_Host):
+    """The host for a Daily Start plugin older than 1.2.0 (no ``HOST_API``: ``kb_create`` -> id string, ``kb_cancel(id)``,
+    ``kb_done(id)``). Such a plugin cannot record WHERE a task lives, and the host cannot tell a task id of one knowledge base
+    from the same id in another - so it gets NO knowledge-base writes: its entries stay in the plugin, the state says
+    "update the plugin", and once the plugin is 1.2.0 or newer they are written like any kept entry (R2-5). The chat
+    mirror works as before."""
+
+    host_api = 1
+    WHY = ("this Daily Start plugin is older than 1.2.0 and cannot record where its tasks live, so nothing is written to "
+           "the Tasks board - update the plugin")
+
+    def target(self):
+        raise self.mods["service"].HostUnavailable(self.WHY)
+
+    def kb_create(self, entry: Any) -> Any:
+        raise self.mods["service"].HostUnavailable(self.WHY)
+
+    def kb_cancel(self, entry: Any, reason: str) -> None:
+        raise self.mods["service"].HostUnavailable(self.WHY)
+
+    def kb_done(self, entry: Any) -> None:
+        raise self.mods["service"].HostUnavailable(self.WHY)
 
 
 def _store_path(tenant_id: str) -> Path:
@@ -515,11 +598,12 @@ def _service(tenant_id: str):
     _migrate_legacy_store(tenant_id)
     mods = _core()
     ref: Dict[str, Any] = {}
-    host = _Host(tenant_id, mods, ref)
     path = _store_path(tenant_id)
     if getattr(mods["service"], "HOST_API", 1) >= 2:
+        host = _Host(tenant_id, mods, ref)
         svc = mods["service"].DailyStart(path, host, locks=_locks_for(path))
-    else:  # a 1.1.0 plugin: its own locks, and the host's checks refuse to change its tasks (no recorded KB)
+    else:  # a plugin before 1.2.0: its own locks, and no knowledge-base writes at all (R2-5)
+        host = _OldPluginHost(tenant_id, mods, ref)
         svc = mods["service"].DailyStart(path, host)
     ref["svc"] = svc
     return svc, host, mods
@@ -683,12 +767,29 @@ def delete_entry(entry_id: str, rec: session_auth.SessionRecord = Depends(_requi
     return {"deleted": gone, "state": _state(svc, host)}
 
 
+class ExamplesBody(BaseModel):
+    model_config = {"extra": "forbid"}
+    tz: Optional[str] = Field(None, max_length=64)
+
+
+def _takes_tz(fn) -> bool:
+    import inspect  # noqa: PLC0415
+    try:
+        return "tz" in inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return False
+
+
 @router.post("/examples", status_code=201)
-def post_examples(rec: session_auth.SessionRecord = Depends(_require_enabled)) -> Dict[str, Any]:
+def post_examples(body: Optional[ExamplesBody] = None,
+                  rec: session_auth.SessionRecord = Depends(_require_enabled)) -> Dict[str, Any]:
+    """Seed the starter examples in the person's time zone (``tz``, the browser's; R2-B10) - the example reminder is at
+    15:00 there. Without ``tz`` (an older panel or script): the host's own zone, as before."""
     svc, host, mods = _service(rec.tenant_id)
+    tz = _tz(body.tz) if body and body.tz else None
     with _audited(rec.tenant_id, "daily_start.examples_seeded"):
         try:
-            out = svc.seed_examples()
+            out = svc.seed_examples(tz=tz) if tz is not None and _takes_tz(svc.seed_examples) else svc.seed_examples()
         except mods["textsafe"].InputError as exc:
             raise _input_error(mods, exc) from None
     return {**out, "state": _state(svc, host)}

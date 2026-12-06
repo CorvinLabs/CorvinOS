@@ -15,7 +15,8 @@ folder. What must hold (review round 1 of the Daily Start plugin):
 * B7 - once the project exists, ``POST /sync`` writes what was kept;
 * B4 - the initiative "Daily Start" is matched exactly (not "Daily Start planning"), and an epic only under it;
 * B1 - after the target project changes, a delete or done never touches a task with the same id in the other knowledge
-  base; it is carried out when the target is back; a task the knowledge base no longer has is never "done";
+  base; it is carried out in the knowledge base the task lives in (R2-B3, ``test_daily_start_round2_e2e.py``); a task the
+  knowledge base no longer has is never "done";
 * B10 - parallel first entries make ONE chat "Daily Start";
 * C3 - a host without a time-zone database refuses an IANA name it cannot resolve (422) instead of using another zone;
 * B6 - a Tagesstart store with another schema is not carried over; an interrupted carry-over is completed; carried-over
@@ -231,20 +232,18 @@ class DailyStartKbMirrorThroughHttp(unittest.TestCase):
             r = client.patch(f"{_P}/entries/{b['id']}", json={"done": True}, headers=h)
             self.assertEqual(r.status_code, 200, r.text)
             self.assertEqual(self.kb.tasks(other / "docs"), foreign_before, "B1: the other KB's tasks are untouched")
+            # R2-B3: both are carried out right away where the tasks LIVE (daily-start, still registered), on the right tasks
             st = client.get(f"{_P}/state").json()
-            self.assertEqual(st["owed"], 2, st)
-            done_entry = next(e for e in st["entries"] if e["id"] == b["id"])
-            self.assertEqual(done_entry["kb"]["done_state"], "failed")
-            self.assertIn("project:daily-start", done_entry["kb"]["error"])
-
-            # back to daily-start: both are carried out there, on the right tasks
+            self.assertEqual(st["owed"], 0, st)
+            mine = self.kb.tasks(ds / "docs")
+            self.assertEqual(mine[a["kb"]["ref"]][1], "cancelled")
+            self.assertEqual(mine[b["kb"]["ref"]][1], "done")
+            # and switching back changes nothing more anywhere
             client.post("/v1/console/plugins/daily_start/settings", json={"settings": {"kb_project": "daily-start"}}, headers=h)
             r = client.post(f"{_P}/sync", headers=h)
             self.assertEqual(r.status_code, 200, r.text)
             self.assertEqual(r.json()["state"]["owed"], 0, r.json()["state"])
-            mine = self.kb.tasks(ds / "docs")
-            self.assertEqual(mine[a["kb"]["ref"]][1], "cancelled")
-            self.assertEqual(mine[b["kb"]["ref"]][1], "done")
+            self.assertEqual(self.kb.tasks(ds / "docs"), mine)
             self.assertEqual(self.kb.tasks(other / "docs"), foreign_before)
 
     def test_a_task_the_kb_no_longer_has_is_never_reported_done(self):
