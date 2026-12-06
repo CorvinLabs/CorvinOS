@@ -1222,6 +1222,37 @@ def cmd_ready_preview(c: Console, name: str, lang: str) -> int:
     return 0 if code == 200 else 1
 
 
+_TZ_NAME_RE = re.compile(r"[A-Za-z][A-Za-z0-9_+-]*(?:/[A-Za-z0-9_+-]+){0,2}")
+
+
+def local_tz() -> str | None:
+    """The user's IANA time zone for the example reminders, or None (review R2-B10: on a UTC host the example
+    reminder landed at 16:00 instead of 15:00 Berlin time). From TZ, else /etc/timezone, else the /etc/localtime
+    symlink target; only a valid IANA name that this Python can load is sent - otherwise nothing, and the console
+    keeps its own default."""
+    cands = [os.environ.get("TZ", "").lstrip(":").strip()]
+    try:
+        cands.append(Path("/etc/timezone").read_text(encoding="utf-8").strip())
+    except OSError:
+        pass
+    try:
+        target = os.readlink("/etc/localtime")
+        if "zoneinfo/" in target:
+            cands.append(target.split("zoneinfo/", 1)[1])
+    except OSError:
+        pass
+    for cand in cands:
+        if not cand or ".." in cand or not _TZ_NAME_RE.fullmatch(cand):
+            continue
+        try:
+            import zoneinfo  # noqa: PLC0415
+            zoneinfo.ZoneInfo(cand)
+        except Exception:  # noqa: BLE001 - unknown name or no tz database: not sent
+            continue
+        return cand
+    return None
+
+
 def tryout_ids(res: dict) -> list[str]:
     """The entries the example sentence created NOW, by id - the only ones the build removes again.
 
@@ -1255,7 +1286,8 @@ def cmd_ready_build(c: Console, name: str, lang: str) -> int:
             raise Fail(1, f"{r['title']} is not active after the install: {_detail(res)}")
         out(f"{r['title']} is active - the entry '{r['title']}' appears in the sidebar (within 15 seconds).")
     out("== Step 3 example entries (marked, removable)")
-    code, res = c.call("POST", f"/{name}/examples")
+    tz = local_tz()
+    code, res = c.call("POST", f"/{name}/examples", {"tz": tz} if tz else None)
     if code != 201 or not isinstance(res, dict):
         raise Fail(1, f"examples not created (HTTP {code}): {_detail(res)}")
     st = res.get("state") or {}
@@ -1269,7 +1301,8 @@ def cmd_ready_build(c: Console, name: str, lang: str) -> int:
     out("== Step 5 one example sentence")
     sentence = r["sentence"][lang]
     code, res = c.call("POST", f"/{name}/command", {"text": sentence, "source": "prompt", "lang": lang,
-                                                    "request_id": f"corvin-skill-example-{lang}"})
+                                                    "request_id": f"corvin-skill-example-{lang}",
+                                                    **({"tz": tz} if tz else {})})
     if code != 201 or not isinstance(res, dict):
         raise Fail(1, f"sentence not taken (HTTP {code}): {_detail(res)}")
     out(f"You: {sentence}")

@@ -1361,7 +1361,9 @@ paragraph wins:
 - *Daily Start try-out (R2-4, R2-B9).* `ready-build` removes only the entries the example sentence created (their ids,
   `tryout_ids`; nothing when the answer is `repeated`) - round 1 deleted every entry with that title, also the
   user's own reminder. `ready-preview` says what Daily Start does not do (no notification at the reminder time, no
-  calendar or phone sync, fixed sentence patterns rather than AI, English welcome video).
+  calendar or phone sync, fixed sentence patterns rather than AI, English welcome video). The examples and the example
+  sentence carry the user's IANA zone (`local_tz`: TZ, `/etc/timezone`, the `/etc/localtime` link; only a name
+  `zoneinfo` loads, else none is sent) - on a UTC host the example reminder was filed an hour late (R2-B10).
 - *Audit (R2-9).* `plugin.config_changed` carries `keys_count_before/after` and `keys_changed` (bool) - the round-1
   unsalted digest of short field names was reversible with a word list. The plugin id (a slug of the card title,
   e.g. `annas_birthday`) stays in every plugin event: it is the record's identity across install/enable/erase, and
