@@ -1370,11 +1370,15 @@ paragraph wins:
   user's own reminder. A second `ready-build` gets the host's `repeated` answer for the sentence's fixed request id;
   its check then says "already tried in an earlier build" instead of reporting a missing entry and exiting 1 (R3-B2).
   `ready-preview` says what Daily Start does not do (no notification at the reminder time, no
-  calendar or phone sync, fixed sentence patterns rather than AI, English welcome video). The example SENTENCE carries
-  the user's IANA zone (`local_tz`: TZ, `/etc/timezone`, the `/etc/localtime` link; only a name `zoneinfo` loads, else
-  none is sent) - on a UTC host the example reminder was filed an hour late (R2-B10). The marked examples are sent
-  WITHOUT a zone (R3-B5): the host keeps them floating and the panel pins them to the browser's zone when it first
-  opens them; a zone from the script is the host's, which is what an older host falls back to anyway.
+  calendar or phone sync, fixed sentence patterns rather than AI, English welcome video). Time zone (R2-B10, R3-B5):
+  `ready-build` sends NO zone - neither with the examples nor with the example sentence. The script runs on the host,
+  so any zone it could read (round 2's `local_tz`, removed) is the host's: on a UTC server the Berlin user's example
+  reminder showed an hour late. Daily Start 1.2.2 keeps an example seeded without a zone `floating` (15:00 wherever
+  the person is) and out of the knowledge base until the panel sends the browser's zone on its first load; a zone on
+  the sentence would pin the floating examples in the host's zone (`POST /command` with `tz` pins them), and the
+  sentence's entry is a try-out removed after the check. The check counts a floating example as expected ("1
+  floating example follows when you open the panel") instead of a missing knowledge-base entry. An older host puts
+  the examples in its own zone, as the round-2 script effectively did there.
 - *Project id (R3-B3).* The console allows 28 characters (`routes/projects.py`); the script now validates an explicit
   `project_id` against 28 and derives one from a longer plugin id by cutting at a word end (`project_id_for`:
   "Legacy Module Refactoring Plan" -> `legacy-module-refactoring`). A clash with an existing project of another

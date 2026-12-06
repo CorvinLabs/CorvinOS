@@ -341,19 +341,11 @@ def test_tryout_ids_are_the_created_entries_only():
 
 
 # ============================================================================================ R2-B10 time zone
-@pytest.mark.parametrize("tz, want", [("Europe/Berlin", "Europe/Berlin"), (":Europe/Berlin", "Europe/Berlin"),
-                                      ("../../etc/passwd", None), ("Mars/Olympus_Mons", None), ("UTC", "UTC")])
-def test_local_tz_sends_only_a_valid_iana_name(monkeypatch, tz, want):
-    mod = _mod()
-    monkeypatch.setenv("TZ", tz)
-    got = mod.local_tz()
-    assert got == want or (want is None and got != tz.lstrip(":")), (tz, got)
-
-
-def test_ready_build_sends_the_zone_with_the_sentence_not_the_examples(monkeypatch):
-    """R2-B10: the example sentence carries the user's zone (a UTC host used to file a Berlin user's example reminder
-    an hour late). R3-B5: the marked examples carry NONE - the host keeps them floating and the panel pins them to the
-    browser's zone. The console is a recording stub here - the routes are the Daily Start fixer's."""
+def test_ready_build_sends_no_zone_of_the_host(monkeypatch):
+    """R2-B10 sent the zone of the machine the script runs on with the examples and the sentence. R3-B5: that is the
+    HOST's zone (a server in UTC while the person is in Berlin); Daily Start 1.2.2 keeps the examples floating until
+    the panel sends the browser's zone, and a zone on the sentence would pin them in the host's zone. So ready-build
+    sends none - even with TZ set. The console is a recording stub here - the routes are the Daily Start fixer's."""
     mod = _mod()
     monkeypatch.setenv("TZ", "Europe/Berlin")
     monkeypatch.setattr(mod, "_ensure_project", lambda c, pid, title: None)
@@ -378,10 +370,5 @@ def test_ready_build_sends_the_zone_with_the_sentence_not_the_examples(monkeypat
     mod.cmd_ready_build(Rec(), "daily-start", "en")
     ex = next(b for m, p, b in sent if p == "/daily-start/examples")
     cmd = next(b for m, p, b in sent if p == "/daily-start/command")
-    assert ex is None and cmd.get("tz") == "Europe/Berlin", sent
-    monkeypatch.setenv("TZ", "../../etc/passwd")
-    monkeypatch.setattr(mod, "local_tz", lambda: None)
-    sent.clear()
-    mod.cmd_ready_build(Rec(), "daily-start", "en")
-    assert next(b for m, p, b in sent if p == "/daily-start/examples") is None
-    assert "tz" not in next(b for m, p, b in sent if p == "/daily-start/command")
+    assert ex is None and "tz" not in cmd, sent
+    assert not hasattr(mod, "local_tz")

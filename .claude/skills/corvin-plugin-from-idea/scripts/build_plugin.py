@@ -1244,37 +1244,6 @@ def cmd_ready_preview(c: Console, name: str, lang: str) -> int:
     return 0 if code == 200 else 1
 
 
-_TZ_NAME_RE = re.compile(r"[A-Za-z][A-Za-z0-9_+-]*(?:/[A-Za-z0-9_+-]+){0,2}")
-
-
-def local_tz() -> str | None:
-    """The user's IANA time zone for the example reminders, or None (review R2-B10: on a UTC host the example
-    reminder landed at 16:00 instead of 15:00 Berlin time). From TZ, else /etc/timezone, else the /etc/localtime
-    symlink target; only a valid IANA name that this Python can load is sent - otherwise nothing, and the console
-    keeps its own default."""
-    cands = [os.environ.get("TZ", "").lstrip(":").strip()]
-    try:
-        cands.append(Path("/etc/timezone").read_text(encoding="utf-8").strip())
-    except OSError:
-        pass
-    try:
-        target = os.readlink("/etc/localtime")
-        if "zoneinfo/" in target:
-            cands.append(target.split("zoneinfo/", 1)[1])
-    except OSError:
-        pass
-    for cand in cands:
-        if not cand or ".." in cand or not _TZ_NAME_RE.fullmatch(cand):
-            continue
-        try:
-            import zoneinfo  # noqa: PLC0415
-            zoneinfo.ZoneInfo(cand)
-        except Exception:  # noqa: BLE001 - unknown name or no tz database: not sent
-            continue
-        return cand
-    return None
-
-
 def tryout_ids(res: dict) -> list[str]:
     """The entries the example sentence created NOW, by id - the only ones the build removes again.
 
@@ -1308,12 +1277,13 @@ def cmd_ready_build(c: Console, name: str, lang: str) -> int:
             raise Fail(1, f"{r['title']} is not active after the install: {_detail(res)}")
         out(f"{r['title']} is active - the entry '{r['title']}' appears in the sidebar (within 15 seconds).")
     out("== Step 3 example entries (marked, removable)")
-    # Review R3-B5: the examples are sent WITHOUT a time zone. The host keeps them floating and the panel pins them to
-    # the browser's zone when it first opens them; a zone sent from here is the HOST's (a server or container may run
-    # in UTC while the user is in Berlin), and pinned examples would show at the wrong hour. The example SENTENCE below
-    # still carries the zone: "tomorrow at 9" has to be resolved when it is said.
+    # Review R3-B5: nothing in ready-build carries a time zone. This script runs on the HOST, so any zone it could send
+    # is the host's (a server or container in UTC while the person is in Berlin) - exactly the zone the examples must
+    # not be fixed in. Daily Start 1.2.2 keeps the example reminder "floating" (15:00 wherever the person is) and out
+    # of the knowledge base until the panel sends the browser's zone on its first load; a zone on the example sentence
+    # would fix the floating examples in the host's zone (POST /command with tz pins them), and the sentence's entry is
+    # a try-out removed after the check anyway. Round 2 (R2-B10) sent the host's zone with both; ``local_tz`` is gone.
     code, res = c.call("POST", f"/{name}/examples", None)
-    tz = local_tz()
     if code != 201 or not isinstance(res, dict):
         raise Fail(1, f"examples not created (HTTP {code}): {_detail(res)}")
     st = res.get("state") or {}
@@ -1327,8 +1297,7 @@ def cmd_ready_build(c: Console, name: str, lang: str) -> int:
     out("== Step 5 one example sentence")
     sentence = r["sentence"][lang]
     code, res = c.call("POST", f"/{name}/command", {"text": sentence, "source": "prompt", "lang": lang,
-                                                    "request_id": f"corvin-skill-example-{lang}",
-                                                    **({"tz": tz} if tz else {})})
+                                                    "request_id": f"corvin-skill-example-{lang}"})
     if code != 201 or not isinstance(res, dict):
         raise Fail(1, f"sentence not taken (HTTP {code}): {_detail(res)}")
     out(f"You: {sentence}")
@@ -1346,6 +1315,10 @@ def cmd_ready_build(c: Console, name: str, lang: str) -> int:
     code, chats = c.call("GET", "/chat/sessions")
     chats = chats.get("sessions", []) if isinstance(chats, dict) else []
     entries = s.get("entries") or []
+    # Daily Start 1.2.2: an example seeded without the person's zone is "floating" - not in the knowledge base until
+    # the panel fixes it in the browser's zone (R3-B5). Counted as expected here, and said, not reported as missing.
+    floating = sum(1 for e in entries if isinstance(e, dict) and e.get("floating")
+                   and (e.get("kb") or {}).get("state") != "ok")
     checks = [
         ("panel: the example sentence was already tried in an earlier build (its try-out entry was removed then)",
          True) if tried_before else
@@ -1353,8 +1326,10 @@ def cmd_ready_build(c: Console, name: str, lang: str) -> int:
          bool(titles) and any((str(e.get("id")) in tried_ids) if tried_ids else (e.get("title") in titles)
                               for e in entries if isinstance(e, dict))),
         (f"panel: marked examples ({s.get('examples')} shown)", bool(s.get("examples_seeded"))),
-        (f"task board: every entry in the knowledge base ({s.get('kb_target')})",
-         s.get("kb_target") is not None and (s.get("kb") or {}).get("ok", 0) == len(entries)),
+        (f"task board: every entry in the knowledge base ({s.get('kb_target')})"
+         + (f" - {floating} floating example{'s' if floating != 1 else ''} follow{'s' if floating == 1 else ''} "
+            "when you open the panel (in your browser's time zone)" if floating else ""),
+         s.get("kb_target") is not None and (s.get("kb") or {}).get("ok", 0) + floating == len(entries)),
         (f"chats: the chat '{r['title']}' exists",
          any(x.get("sid") == s.get("talk_sid") and x.get("title") == r["title"] for x in chats)),
         ("chats: welcome video posted", (s.get("video") or {}).get("state") == "posted"),

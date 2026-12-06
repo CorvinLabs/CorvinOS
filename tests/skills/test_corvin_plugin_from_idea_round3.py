@@ -93,6 +93,7 @@ def _ready_build_twice(capsys):
     mod = _mod()
     calls: list[tuple[str, str, object]] = []
     outs: list[tuple[int, str]] = []
+    syncs: list[dict] = []
     with _sandbox(Path(tempfile.mkdtemp(prefix="r3-ready-build-"))) as (client, csrf, _home, _):
         from corvin_console.routes import marketplace_install as mi, marketplace_resolve as mr  # noqa: PLC0415
         plugin_dir, manifest = mr.load_manifest(_INDEX_ID)
@@ -115,18 +116,21 @@ def _ready_build_twice(capsys):
                     return 201, {"sid": "video-sid", "repeated": False}
                 r = client.request(method, "/v1/console" + path, json=body, headers={"x-csrf-token": self.csrf})
                 try:
-                    return r.status_code, r.json()
+                    data = r.json()
                 except ValueError:
                     return r.status_code, r.text
+                if path.endswith("/sync") and isinstance(data, dict):
+                    syncs.append(data.get("state") or {})
+                return r.status_code, data
 
         for _ in range(2):
             rc = mod.cmd_ready_build(TestConsole(), "daily-start", "en")
             outs.append((rc, capsys.readouterr().out))
-    return calls, outs
+    return calls, outs, syncs
 
 
 def test_a_second_ready_build_does_not_report_the_removed_tryout_as_missing(capsys):
-    calls, outs = _ready_build_twice(capsys)
+    calls, outs, _syncs = _ready_build_twice(capsys)
     first, second = outs[0][1], outs[1][1]
     assert "OK      panel: the entry from the example sentence is there" in first, first
     assert "Try-out removed again: 1 of 1" in first, first
@@ -135,13 +139,21 @@ def test_a_second_ready_build_does_not_report_the_removed_tryout_as_missing(caps
     assert "OK      panel: the example sentence was already tried in an earlier build" in second, second
 
 
-def test_the_examples_carry_no_time_zone_the_sentence_does(capsys, monkeypatch):
+def test_nothing_carries_the_hosts_zone_and_floating_examples_are_not_missing(capsys, monkeypatch):
     monkeypatch.setenv("TZ", "Europe/Berlin")
-    calls, _outs = _ready_build_twice(capsys)
+    calls, outs, syncs = _ready_build_twice(capsys)
     examples = [b for m, p, b in calls if m == "POST" and p.endswith("/examples")]
     sentences = [b for m, p, b in calls if m == "POST" and p.endswith("/command")]
     assert examples and all(b is None for b in examples), examples
-    assert sentences and all(isinstance(b, dict) and b.get("tz") == "Europe/Berlin" for b in sentences), sentences
+    assert sentences and all(isinstance(b, dict) and "tz" not in b for b in sentences), sentences
+    for (rc, out), st in zip(outs, syncs):
+        line = next(ln for ln in out.splitlines() if "task board:" in ln)
+        # Daily Start 1.2.2 keeps the example reminder floating (out of the KB) until the browser sends its zone:
+        # counted as expected and said - the line is OK exactly when every other entry is in the KB
+        if st.get("floating"):
+            assert "1 floating example follows when you open the panel" in line, line
+        ok_kb = (st.get("kb") or {}).get("ok", 0) + int(st.get("floating") or 0) == len(st.get("entries") or [])
+        assert line.startswith("OK") is (st.get("kb_target") is not None and ok_kb), (line, st.get("kb"))
 
 
 # ============================================================================================ R3-B8 helper input
