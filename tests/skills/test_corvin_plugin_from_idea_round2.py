@@ -134,21 +134,27 @@ def test_an_acs_worker_env_carries_the_marker_only_from_an_owner_turn(tmp_path):
         assert p.returncode == want, (src.get("CORVIN_SENDER_ROLE"), p.stdout)
 
 
-# ============================================================================================ R2-B2 --shown
-def test_the_result_field_needs_shown_other_fields_do_not(sb, capsys):
+# ============================================================================================ R2-B2 result shown
+def test_a_run_writes_nothing_to_the_card_unless_the_user_asked(sb, capsys):
+    """R2-B2, measured twice on fresh installs: when the run flow asked the engine to keep a short version in the card,
+    it answered "I saved a short version" instead of showing the result (round 2 with a --shown flag: 5 of 9). Now the
+    run writes nothing to the card: set refuses the result field (the refusal tells the engine to answer in full),
+    --shown is ignored, and only --user-asked writes it. A field the user asks to change needs no flag."""
     mod = _bp(sb)
     _build(sb, mod, capsys=capsys)
     assert mod.main(["run", "--plugin", PID]) == 0
-    rid = _run_id(capsys.readouterr().out)
-    assert mod.main(["set", "--plugin", PID, "--field", "Latest result", "--text", "five bullets"]) == 2
     out = capsys.readouterr().out
-    assert "FIRST write the FULL result into your answer" in out and "--shown" in out, out
-    assert mod.main(["set", "--plugin", PID, "--field", "Latest result", "--text", "five bullets",
-                     "--shown", rid]) == 0
+    rid = _run_id(out)
+    assert "Nothing of this run is written to the card" in out and "--shown" not in out, out[-600:]
+    for extra in ([], ["--shown", rid]):
+        assert mod.main(["set", "--plugin", PID, "--field", "Latest result", "--text", "five bullets", *extra]) == 2
+        refused = capsys.readouterr().out
+        assert "Write the FULL result into your answer NOW" in refused, refused
+    assert mod.main(["set", "--plugin", PID, "--field", "Latest result", "--text", "five bullets", "--user-asked"]) == 0
     capsys.readouterr()
-    # a field the user asks to change is not the helper's result: no --shown needed
     assert mod.main(["set", "--plugin", PID, "--field", "This week", "--text", "dentist on Friday"]) == 0
-    assert mod.main(["set", "--plugin", PID, "--field", "Latest result", "--text", "x", "--shown", "abc"]) == 2
+    body = sb.client.get(f"/v1/console/skills/{SKILL}").json().get("body_preview") or ""
+    assert "Do not write it into the card" in body and "--shown" not in body, body[-500:]
 
 
 # ============================================================================================ R2-B5 feedback order

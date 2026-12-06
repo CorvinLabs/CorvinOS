@@ -539,13 +539,13 @@ def test_a_run_tells_the_engine_to_show_the_full_result(sb, capsys):
     the card (a 200-character field, two attempts) and answered 'I saved a short version' - the user never saw the
     result. The run's own output now ends with the order (show the FULL result, then set) and a result field takes
     600 characters; this works for helpers built before (their skill body is never rewritten). Round 2 (R2-B2): the
-    result field is written only with --shown <run id>, see test_corvin_plugin_from_idea_round2.py."""
+    run writes nothing to the card unless the user asked, see test_corvin_plugin_from_idea_round2.py."""
     mod = _bp(sb)
     _build(sb, mod, capsys=capsys)
     assert mod.main(["run", "--plugin", PID]) == 0
     out = capsys.readouterr().out
     last = out.rstrip().splitlines()[-1]
-    assert last.startswith("== Then, in this order: 1) do the job and write the FULL result into your answer"), last
-    assert mod.main(["set", "--plugin", PID, "--field", "Latest result", "--text", "x" * 600, "--shown", "none"]) == 0
-    assert "Your answer must contain the FULL result" in capsys.readouterr().out
-    assert mod.main(["set", "--plugin", PID, "--field", "Latest result", "--text", "x" * 601, "--shown", "none"]) == 2
+    assert last.startswith("== Then: do the job and write the FULL result as your answer"), last
+    assert mod.main(["set", "--plugin", PID, "--field", "Latest result", "--text", "x" * 600, "--user-asked"]) == 0
+    assert "Saved in the card because the user asked" in capsys.readouterr().out
+    assert mod.main(["set", "--plugin", PID, "--field", "Latest result", "--text", "x" * 601, "--user-asked"]) == 2

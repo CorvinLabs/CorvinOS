@@ -1355,9 +1355,13 @@ paragraph wins:
   ("mention which files changed", "use fewer tokens" pass). Filler is refused ("no change", "none", "the user was
   happy"). `feedback` sends the rating FIRST and keeps the lesson only when the rating was COUNTED - a refused second
   rating of a run, or `--run-id none`, keeps nothing (round 1 stored the lesson before the rating).
-- *The result is shown first (R2-B2).* `set` on a helper's result field (read from the helper's own skill) needs
-  `--shown <run id>` - the engine's statement that the full result is already in its answer; without it the script
-  refuses with the order. The script cannot see the chat: this makes the order an explicit step, it does not prove it.
+- *A run writes nothing to the card (R2-B2).* Measured on fresh installs: when the run flow asked the engine to keep a
+  short version in the card, it answered "I saved a short version" instead of the result (round 2: 2 of 9; with an
+  intermediate `--shown <run id>` flag the engine passed the flag and still showed nothing in 5 of 9). Now the run's
+  output says nothing of a run is written to the card, `set` refuses the helper's result field with "write the FULL
+  result into your answer NOW" (`--shown` is accepted and ignored for helpers built with that step), and only
+  `--user-asked` (the user asked to keep it there) writes it; new helper bodies have no card step. The result field is
+  read from the helper's own skill, else the default "Latest result".
 - *Daily Start try-out (R2-4, R2-B9).* `ready-build` removes only the entries the example sentence created (their ids,
   `tryout_ids`; nothing when the answer is `repeated`) - round 1 deleted every entry with that title, also the
   user's own reminder. `ready-preview` says what Daily Start does not do (no notification at the reminder time, no
