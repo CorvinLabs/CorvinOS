@@ -524,3 +524,18 @@ def test_the_capability_map_lists_the_tenants_own_helpers(sb, capsys, monkeypatc
     # a disabled helper is not listed
     assert sb.client.post(f"/v1/console/plugins/{PID}/disable", headers=sb.csrf_headers).status_code == 200
     assert capability_map.own_helpers(sb.tenant_id) == []
+
+
+def test_a_run_tells_the_engine_to_show_the_full_result(sb, capsys):
+    """Measured on a fresh install (2026-12-06, after C1): in 4 of 6 helper runs the engine put the result only into
+    the card (a 200-character field, two attempts) and answered 'I saved a short version' - the user never saw the
+    result. The run's own output now ends with the order (show the FULL result, then set) and a result field takes
+    600 characters; this works for helpers built before (their skill body is never rewritten)."""
+    mod = _bp(sb)
+    _build(sb, mod, capsys=capsys)
+    assert mod.main(["run", "--plugin", PID]) == 0
+    out = capsys.readouterr().out
+    assert out.rstrip().splitlines()[-1].startswith("== Then: do the job and write the FULL result into your answer")
+    assert mod.main(["set", "--plugin", PID, "--field", "Latest result", "--text", "x" * 600]) == 0
+    capsys.readouterr()
+    assert mod.main(["set", "--plugin", PID, "--field", "Latest result", "--text", "x" * 601]) == 2

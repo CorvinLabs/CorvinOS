@@ -1311,6 +1311,11 @@ a run, run, rating counted, row counts both; owner/skill/pace/disabled/invalid-l
   `corvin-panel.html` is installed only when the turn's message names a panel/dashboard (`chat_runtime.panel_requested`),
   else consumed and audited as denied; the group is "Plugins". Daily Start's try-out sentence entry is deleted after
   the check (the plugin marks only seeded examples).
+- *The result is shown, not only stored (fresh-install measurement, 2026-12-06).* In 4 of 6 helper runs the engine
+  put the result only into the card's 200-character result field (two `set` attempts) and answered "I saved a short
+  version" - the user never saw it. `run` now ends with the order (write the FULL result into the answer, then keep
+  a short version with `set`), a field value takes up to 600 characters, and the helper skill body says the same
+  (bodies of helpers built earlier are never rewritten; the `run` line reaches them).
 Proof: `tests/skills/test_corvin_plugin_from_idea_review_fixes.py` (subprocess CLI + the script's own `Console` over
 the real console routes), `corvin_operator/voice/hooks/test_path_gate_build_plugin_pin.py`,
 `tests/security/test_bridge_sender_role_env.py`, `tests/projects/test_create_half_project_c2.py`,

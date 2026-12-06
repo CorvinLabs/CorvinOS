@@ -1055,7 +1055,7 @@ def _checkout_root() -> Path:
 #: the two differ. Any interpreter may run it (python3, Corvin's own venv python on a host without python3 on the
 #: PATH): the pin is on the SCRIPT path and bytes, not on the interpreter.
 _BUILD_PLUGIN_PIN: dict[str, str] = {
-    "build_plugin.py": "58a8e30008aa2a8f9a0293a1a66efb50002986cf54bac9c6af26754a873b8f25",
+    "build_plugin.py": "6ac550ae3a247eb1d3b3c3a3f8139eb23c23e2d88cb825e6fe5de651cdc9b87f",
 }
 _BUILD_PLUGIN_REL = (".claude", "skills", "corvin-plugin-from-idea", "scripts", "build_plugin.py")
 
