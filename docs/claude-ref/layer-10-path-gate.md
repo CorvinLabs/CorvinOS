@@ -286,8 +286,8 @@ the command like the shell (shlex; every simple command; through subshells, grou
 `bash -c`, `eval`, `xargs`, `find -exec` and the wrappers `exec`/`env`/`sudo`/`nice`/`timeout`/`stdbuf`/`time`/
 `nohup`/`command`) and treats as an interpreter `python*`/`pypy*` (any path, version, `.exe`), `uv run`, and a
 variable in command position that is unset or names one (`$EDITOR` set to vim is not Python). It parses the
-interpreter's own options (`-X`/`-W` take an argument, `-c`, `-m`, `--`, `-`) and then: `-m` runs an installed module
-(allowed, as before); `-c CODE` is AST-checked, refused when the code comes from a shell expansion; code on stdin is
+interpreter's own options (`-X`/`-W` take an argument, `-c`, `-m`, `--`, `-`) and then: `-m` is not inspected (allowed,
+as before - see the `-m` limitation below); `-c CODE` is AST-checked, refused when the code comes from a shell expansion; code on stdin is
 checked when it is a quoted heredoc, a here-string, `< file`, `cat file |` or `echo/printf '...' |`, refused when it is
 an unquoted heredoc with expansions, any other command's output, or xargs input; a script is read and AST-checked
 (any name, not only `*.py`), refused when it is missing, unreadable, over 256 KiB, named through an unset variable, or
@@ -300,14 +300,52 @@ A `>` inside quotes is no redirect (`_mask_quoted_text`): measured on the round-
 protected path, and the card was not written. The redirect operator is found on the command with quoted text masked
 (single quotes always; double quotes unless they hold `$( )` or backticks, which the shell runs), the target is read
 from the original. Note that relative write targets still resolve against the hook's process cwd.
-Tests: `corvin_operator/voice/hooks/test_path_gate_review_round2.py` (30 refused forms, 20 allowed ones, the payload
+Tests: `corvin_operator/voice/hooks/test_path_gate_review_round2.py` (29 refused forms, 21 allowed ones, the payload
 cwd, the guarded environment both ways, a quoted arrow vs four real redirects).
 
 Tests: `corvin_operator/voice/hooks/test_path_gate_pinned_tools.py` (31, each "allowed" case has an unpinned control;
 five deliberate breakages of the mechanism were each caught).
 
-Closed by review R2-2 (above): a relative script path is resolved against the payload's `cwd`, one after `cd` is
-refused, and an unfound or unreadable script is refused instead of skipped.
+Closed by review R2-2 (above): a relative script path is resolved against the payload's `cwd`, and an unfound or
+unreadable script is refused instead of skipped. Round 3 (below) replaced the "relative after `cd` is refused" rule.
+
+**Round 3 (review R3-1, R3-2, R3-B4, R3-3, 2026-12-06).** Measured: the round-2 walker let through a heredoc operator
+inside quotes or a comment (`echo '<<EOF'` swallowed the next lines as an uninspected "body" - also past the pinned
+script's environment guard), `python3 <(cat evil.py)`, `env -S 'python3 evil'`, `py -3 evil`, `uvx python evil` and
+`PYTHONSTARTUP=`/`PYTHONPATH=`/`PYTHONHOME=` before an inspected call; and it newly refused 7 of 40 everyday commands
+(`cd <abs> && python3 scripts/x.py`, `for f in scripts/*.py; do python3 "$f"; done`, an unquoted heredoc with
+`$HOME`, `python3 -c '...$x...'` in single quotes). Now:
+- Heredoc operators are found by a quote-, comment- and arithmetic-aware scan (`_split_heredocs`), also inside `$( )`;
+  comments are dropped before shlex (a quote in a comment used to swallow the next line).
+- `<( )`/`>( )` bodies are walked as commands; an interpreter whose script or stdin IS a process substitution is
+  refused (`_cut_procsubs`). `env -S`/`--split-string` is a nested command. `py`/`pyw` (Windows launcher), `uvx` and
+  `uv tool run` are interpreters.
+- A PYTHON* assignment (prefix, standalone, `export`/`declare`, `env NAME=`) other than PYTHONIOENCODING,
+  PYTHONUNBUFFERED, PYTHONUTF8, PYTHONDONTWRITEBYTECODE refuses an inspected call (`-c`, a script, stdin) - the rule
+  the kb.py pin already had. `python -m` and console scripts keep PYTHONPATH (`PYTHONPATH=. python3 -m pytest` is the
+  documented worktree pattern; they load uninspected cwd code anyway, see below).
+- Only expansions the SHELL performs count (R3-2): `$`/backticks in single quotes, after a backslash or in a quoted
+  heredoc are text (`_mark_literal_expansions`, `_Word.raw`). A live `$NAME`/`${NAME}` that the command or the
+  environment sets is expanded and the resulting code checked (`python3 - <<EOF ... '$HOME' ... EOF` runs); `$( )`,
+  backticks, `${x:-y}`, `$1` and unset names refuse.
+- `cd`/`pushd` to a literal directory is followed (R3-B4): a relative script is read in EVERY directory the command
+  may be in (its cwd and each cd target, since a cd in `( )` or a pipe does not outlive it) and each existing copy is
+  checked. A cd target the hook cannot know (`cd "$(mktemp -d)"`, a relative cd with CDPATH set) refuses a later
+  relative script, with that reason. `for f in <words>; do python3 "$f"` globs the words and checks every script.
+- Loops: a value read once may differ on a later round (`while :; do python3 -c "$X"; X=...; done`), so the walk runs
+  twice - the second pass starts from what the whole command does (every cd target, every loop's words, every PYTHON*
+  export) and refuses a variable used before it is written again, a loop variable also set elsewhere, and any variable
+  read after `source`/`.` (which may set anything).
+- A missing script is refused saying it does not exist (where it was looked for), not "unresolved".
+Deliberate refusals that origin/main allowed (each also in `JUSTIFIED` of the round-3 test): a missing script (an
+earlier part of the command may write it), `PYTHONPATH=src python3 scripts/x.py` (the kb.py rule above; drop it or use
+`python3 -m`), a relative script after a cd to an unknown directory. Measured with
+`test_path_gate_review_round3.py`'s tables (86 everyday commands, 82 bypasses) against origin/main 4adecb7ef: no other
+everyday command is refused, every bypass is.
+**Limitation (R3-3): `python -m <module>` and pytest run uninspected code from the working directory.** Python puts
+the cwd first on `sys.path` for `-m`, so `python3 -m x` runs `./x.py` when there is one; pytest imports every
+`conftest.py` it collects. The gate does not inspect them - refusing would break every test run. A syntactic guard,
+not a sandbox (same-user evasion, see the boundary above); hostile code needs OS-level isolation.
 
 ## Enabling the hook (operator action — the platform cannot do this for you)
 

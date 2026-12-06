@@ -56,8 +56,7 @@ def _check(cmd: str, cwd: Path | None = None) -> tuple[bool, str]:
 
 
 REFUSED = [
-    "cd {d} && python3 evil.py",                 # relative after cd: which file runs is not known here
-    "cd {d} && python3 ok.py",                   # ... even a harmless one (refused, not guessed)
+    "cd {d} && python3 evil.py",                 # relative after cd: read where the cd goes (round 3, R3-B4)
     "python3 -X dev {d}/evil.py",
     "python3 -W ignore {d}/evil.py",
     "python3 -- {d}/evil.py",
@@ -94,6 +93,7 @@ ALLOWED = [
     "python3 -c 'print(1)'",
     "python3 {d}/ok.py",
     "python3 ok.py",                              # relative, no cd: resolved against the payload's cwd
+    "cd {d} && python3 ok.py",                   # relative after a literal cd: read there (round 3, R3-B4)
     "python3 -X importtime {d}/ok.py",
     "python3 {d}/ok.py 2>&1 | tail -5",
     "PY=python3; \"$PY\" {d}/ok.py",

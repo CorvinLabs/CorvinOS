@@ -228,6 +228,7 @@ run "Python: path-gate protects the session ledger" python3 -m pytest -q ../voic
 run "Python: path-gate pinned tool exception (kb.py)" python3 -m pytest -q ../voice/hooks/test_path_gate_pinned_tools.py >/dev/null || fails=$((fails+1))
 run "Python: path-gate pins build_plugin.py and inspects variable/quoted/versioned interpreter forms (review A1)" python3 -m pytest -q ../voice/hooks/test_path_gate_build_plugin_pin.py >/dev/null || fails=$((fails+1))
 run "Python: path-gate inspects every interpreter call fail-closed and judges the pinned script's environment on command words only (review R2-2, R2-3, R2-B1)" python3 -m pytest -q ../voice/hooks/test_path_gate_review_round2.py >/dev/null || fails=$((fails+1))
+run "Python: path-gate round 3 - everyday commands not refused, every measured bypass refused (review R3-1, R3-2, R3-B4)" python3 -m pytest -q ../voice/hooks/test_path_gate_review_round3.py >/dev/null || fails=$((fails+1))
 run "Python: skill auto-grade"   python3 shared/test_skill_auto_grade.py >/dev/null     || fails=$((fails+1))
 run "Python: skill outcome-grade" python3 shared/test_skill_outcome_grading.py >/dev/null || fails=$((fails+1))
 run "Python: outcome-grade praise + negation (process_one)" python3 -m pytest -q shared/test_outcome_praise_e2e.py >/dev/null || fails=$((fails+1))
