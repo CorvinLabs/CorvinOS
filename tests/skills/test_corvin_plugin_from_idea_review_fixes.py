@@ -537,5 +537,5 @@ def test_a_run_tells_the_engine_to_show_the_full_result(sb, capsys):
     out = capsys.readouterr().out
     assert out.rstrip().splitlines()[-1].startswith("== Then: do the job and write the FULL result into your answer")
     assert mod.main(["set", "--plugin", PID, "--field", "Latest result", "--text", "x" * 600]) == 0
-    capsys.readouterr()
+    assert "NOW write the FULL result into your answer" in capsys.readouterr().out
     assert mod.main(["set", "--plugin", PID, "--field", "Latest result", "--text", "x" * 601]) == 2

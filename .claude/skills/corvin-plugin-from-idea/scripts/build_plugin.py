@@ -822,8 +822,13 @@ def cmd_set(c: Console, s: dict, field: str, text: str) -> int:
     new = {**cur, field: text}
     if new == cur:
         out("Card unchanged - nothing to do.")
-        return 0
-    _save(c, s, new)
+    else:
+        _save(c, s, new)
+    if a:
+        # the last tool output before the engine's final answer: measured on a fresh install, the engine otherwise
+        # answered "the short version is saved" and never showed the result itself
+        out("NOW write the FULL result into your answer, if you have not already: the user sees only your answer in "
+            "the chat, never this card.")
     return 0
 
 
