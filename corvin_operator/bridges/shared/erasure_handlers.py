@@ -3327,7 +3327,7 @@ UNATTRIBUTABLE_DIRS: dict[str, str] = {
         "names) lives OUTSIDE the tenant home, in the operator's private plugin source "
         "(<checkout>/../CorvinOS-Apps/plugins/contributor/<category>/<plugin id>/plugin.yaml) - "
         "the operator's own files, deleted by hand. The chain record of a change "
-        "(plugin.config_changed) holds key counts and a digest only, no names or values. "
+        "(plugin.config_changed) holds counts and a changed flag, no names, no digest, no values. "
         "The blanket 'plugins' exemption in NON_PERSONAL_DIRS does NOT hold for this file."
     ),
     "plugins/data/tagesstart": (

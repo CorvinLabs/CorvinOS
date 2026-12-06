@@ -297,6 +297,27 @@ def slug(text: str) -> str:
     return t if len(t) >= 3 else (t + "_card")
 
 
+#: The console's project id limit (routes/projects.py: ``project_id`` max_length=28). Review R3-B3: the script allowed 40
+#: and derived the id from a plugin id of up to 40 characters, so a longer title ("Legacy Module Refactoring Plan")
+#: passed the preview and failed with 422 only after the user said yes.
+PROJECT_ID_MAX = 28
+PROJECT_ID_RE = re.compile(r"[a-z][a-z0-9-]{2," + str(PROJECT_ID_MAX - 1) + "}")
+
+
+def project_id_for(plugin_id: str) -> str:
+    """The project id derived from a plugin id: ``_`` -> ``-``, cut to PROJECT_ID_MAX at a word end. Two cards whose
+    ids share that prefix are not merged silently: the preview reports a project of that id with another title."""
+    pid = plugin_id.replace("_", "-")
+    if len(pid) <= PROJECT_ID_MAX:
+        return pid
+    cut = pid[:PROJECT_ID_MAX + 1]
+    cut = cut[:cut.rfind("-")] if "-" in cut else ""
+    cut = cut.rstrip("-")
+    if len(cut) < 3:
+        cut = pid[:PROJECT_ID_MAX].rstrip("-")
+    return cut
+
+
 def load_spec(path: str) -> dict:
     if path == "-":
         raise Fail(2, "the spec is read from a file: run 'spec-path' and write the spec into the file it names")
@@ -339,11 +360,12 @@ def load_spec(path: str) -> dict:
         s["assumed"].append(f"plugin id '{s['plugin_id']}' derived from the title")
     if "project_id" in d:
         prj = d["project_id"]
-        if not isinstance(prj, str) or not re.fullmatch(r"[a-z][a-z0-9-]{2,39}", prj):
-            raise Fail(2, f"project_id: {prj!r} is not allowed - 3 to 40 characters, lowercase a-z, 0-9 and -, starting with a letter")
+        if not isinstance(prj, str) or not PROJECT_ID_RE.fullmatch(prj):
+            raise Fail(2, f"project_id: {prj!r} is not allowed - 3 to {PROJECT_ID_MAX} characters, lowercase a-z, 0-9 "
+                          "and -, starting with a letter")
         s["project_id"] = prj
     else:
-        s["project_id"] = s["plugin_id"].replace("_", "-")
+        s["project_id"] = project_id_for(s["plugin_id"])
         s["assumed"].append(f"project id '{s['project_id']}' derived from the plugin id")
     s["category"] = d.get("category", "productivity")
     if s["category"] not in CATEGORIES:
@@ -1286,8 +1308,12 @@ def cmd_ready_build(c: Console, name: str, lang: str) -> int:
             raise Fail(1, f"{r['title']} is not active after the install: {_detail(res)}")
         out(f"{r['title']} is active - the entry '{r['title']}' appears in the sidebar (within 15 seconds).")
     out("== Step 3 example entries (marked, removable)")
+    # Review R3-B5: the examples are sent WITHOUT a time zone. The host keeps them floating and the panel pins them to
+    # the browser's zone when it first opens them; a zone sent from here is the HOST's (a server or container may run
+    # in UTC while the user is in Berlin), and pinned examples would show at the wrong hour. The example SENTENCE below
+    # still carries the zone: "tomorrow at 9" has to be resolved when it is said.
+    code, res = c.call("POST", f"/{name}/examples", None)
     tz = local_tz()
-    code, res = c.call("POST", f"/{name}/examples", {"tz": tz} if tz else None)
     if code != 201 or not isinstance(res, dict):
         raise Fail(1, f"examples not created (HTTP {code}): {_detail(res)}")
     st = res.get("state") or {}
@@ -1309,6 +1335,9 @@ def cmd_ready_build(c: Console, name: str, lang: str) -> int:
     out(f"Corvin: {res.get('reply')}" + (" (already there)" if res.get("repeated") else ""))
     titles = {str(e.get("title")) for e in (res.get("entries") or []) if isinstance(e, dict)}
     tried_ids = tryout_ids(res)
+    # Review R3-B2: the sentence carries a fixed request id, so a second ready-build gets the host's earlier answer
+    # (``repeated``) - its entry was removed after that first check. Not a missing entry: the sentence was tried then.
+    tried_before = bool(res.get("repeated"))
     out("== Step 6 check")
     code, res = c.call("POST", f"/{name}/sync")
     if code != 200 or not isinstance(res, dict):
@@ -1318,6 +1347,8 @@ def cmd_ready_build(c: Console, name: str, lang: str) -> int:
     chats = chats.get("sessions", []) if isinstance(chats, dict) else []
     entries = s.get("entries") or []
     checks = [
+        ("panel: the example sentence was already tried in an earlier build (its try-out entry was removed then)",
+         True) if tried_before else
         (f"panel: the entry from the example sentence is there ({', '.join(sorted(titles)) or '-'})",
          bool(titles) and any((str(e.get("id")) in tried_ids) if tried_ids else (e.get("title") in titles)
                               for e in entries if isinstance(e, dict))),
@@ -1428,7 +1459,7 @@ def main(argv: list[str] | None = None) -> int:
         elif a.plugin and a.command == "verify":
             if not ID_RE.fullmatch(a.plugin):
                 raise Fail(2, f"--plugin: {a.plugin!r} is not a plugin id")
-            s = {"plugin_id": a.plugin, "project_id": a.plugin.replace("_", "-"), "language": "en",
+            s = {"plugin_id": a.plugin, "project_id": project_id_for(a.plugin), "language": "en",
                  "category": "productivity", "title": a.plugin, "fields": [], "assumed": []}
         else:
             raise Fail(2, "give a spec file (or --plugin ID for verify)")

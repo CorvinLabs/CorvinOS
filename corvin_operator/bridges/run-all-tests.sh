@@ -228,6 +228,7 @@ run "Python: path-gate protects the session ledger" python3 -m pytest -q ../voic
 run "Python: path-gate pinned tool exception (kb.py)" python3 -m pytest -q ../voice/hooks/test_path_gate_pinned_tools.py >/dev/null || fails=$((fails+1))
 run "Python: path-gate pins build_plugin.py and inspects variable/quoted/versioned interpreter forms (review A1)" python3 -m pytest -q ../voice/hooks/test_path_gate_build_plugin_pin.py >/dev/null || fails=$((fails+1))
 run "Python: path-gate inspects every interpreter call fail-closed and judges the pinned script's environment on command words only (review R2-2, R2-3, R2-B1)" python3 -m pytest -q ../voice/hooks/test_path_gate_review_round2.py >/dev/null || fails=$((fails+1))
+run "Python: plugin-from-idea round 3 - project id <= 28, second ready-build, examples without zone, helper input, config_changed wording (review R3-B2, R3-B3, R3-B5, R3-B8, R3-5)" bash -c 'PYTEST="${PYTEST:-}"; [[ -z "$PYTEST" ]] && { echo "(skip: pytest not found)"; exit 0; }; "$PYTEST" ../../tests/skills/test_corvin_plugin_from_idea_round3.py -q -p no:cacheprovider >/dev/null 2>&1' || fails=$((fails+1))
 run "Python: path-gate round 3 - everyday commands not refused, every measured bypass refused (review R3-1, R3-2, R3-B4)" python3 -m pytest -q ../voice/hooks/test_path_gate_review_round3.py >/dev/null || fails=$((fails+1))
 run "Python: skill auto-grade"   python3 shared/test_skill_auto_grade.py >/dev/null     || fails=$((fails+1))
 run "Python: skill outcome-grade" python3 shared/test_skill_outcome_grading.py >/dev/null || fails=$((fails+1))

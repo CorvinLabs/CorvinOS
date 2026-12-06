@@ -1251,7 +1251,8 @@ ADR-0534 reality check refuses every rating as `no_corresponding_execution`, and
 trust weight of later ratings - so `feedback` does not send a rating where the route is absent (`RATING NOT SENT`).
 The Learning Loops row of the card counts the skill's executions AND its ratings (stored under `skill:<owner>`,
 `learning_analytics._plugin_loop_summary`). One run admits exactly ONE rating: `reality_check` binds a rating of a
-subject whose executions are agent-card runs to the run it names (`task_id`; none named -> `run_not_named`), refuses
+subject with an agent-card run in the window to the run it names (`task_id`; none or an unknown one named ->
+`run_not_named`, also when another `skill_executed` of the skill is in the window - R3-6), refuses
 a second rating of that run (`run_already_rated`, persisted ratings) and `feedback_gate.admit` refuses the in-flight
 second one from the subject ledger under the subject lock (the accepted line carries `run`). Limits, stated: a
 recorded run proves that a run was asked for from the owner's session, not what it produced; a task OUTCOME (L03) of the
@@ -1282,7 +1283,7 @@ a run, run, rating counted, row counts both; owner/skill/pace/disabled/invalid-l
   working on cards that exist.
 - *Own cards only (A8).* `set`/`seed` change only a card this skill wrote (marker in the plugin source, origin
   community), only existing fields, merged over the current settings.
-- *Erasure and audit (A9).* `plugin.config_changed` carries key counts and a key digest, never names (a card's field
+- *Erasure and audit (A9).* `plugin.config_changed` carries counts and a changed flag, no names, no digest (R2-9, R3-5; a card's field
   names are the operator's text); the event is registered. `plugins/registry.yaml` is listed in
   `UNATTRIBUTABLE_DIRS` (card values and lessons have no subject identity); the card definitions live in the
   operator's private source outside the tenant home (erasure_handlers.py states it).
@@ -1301,7 +1302,9 @@ a run, run, rating counted, row counts both; owner/skill/pace/disabled/invalid-l
   (title + job, from `plugins/registry.yaml` and the console-authored skill's `## Job`, mtime-cached, no subprocess,
   no network) under "Own plugins"; no helper, no line. The console passes the session's tenant
   (`_persona_prompt_block(sess.tenant_id)` -> `resolver.resolve(..., tenant_id=)`), a bridge adapter its process
-  tenant.
+  tenant. The helper line also says that a fitting helper is used when its input must be gathered first (R3-B8:
+  "write a commit message for my staged changes" - the model read `git diff --cached` and wrote the message itself;
+  now: summarise the staged diff, then run the helper with it). Without helpers the line, and this rule, is absent.
 - *Honest failures (C2, C6, C12, C8, A14, A17).* A 409 for a project the console cannot show is reported verbatim
   (exit 1), and `projects_service._create_project` keeps `set_protection` inside the rollback (a refused write left
   a half project listed) while a failed MCP record no longer fails a complete project. `GET /plugins` no longer
@@ -1364,17 +1367,29 @@ paragraph wins:
   read from the helper's own skill, else the default "Latest result".
 - *Daily Start try-out (R2-4, R2-B9).* `ready-build` removes only the entries the example sentence created (their ids,
   `tryout_ids`; nothing when the answer is `repeated`) - round 1 deleted every entry with that title, also the
-  user's own reminder. `ready-preview` says what Daily Start does not do (no notification at the reminder time, no
-  calendar or phone sync, fixed sentence patterns rather than AI, English welcome video). The examples and the example
-  sentence carry the user's IANA zone (`local_tz`: TZ, `/etc/timezone`, the `/etc/localtime` link; only a name
-  `zoneinfo` loads, else none is sent) - on a UTC host the example reminder was filed an hour late (R2-B10).
+  user's own reminder. A second `ready-build` gets the host's `repeated` answer for the sentence's fixed request id;
+  its check then says "already tried in an earlier build" instead of reporting a missing entry and exiting 1 (R3-B2).
+  `ready-preview` says what Daily Start does not do (no notification at the reminder time, no
+  calendar or phone sync, fixed sentence patterns rather than AI, English welcome video). The example SENTENCE carries
+  the user's IANA zone (`local_tz`: TZ, `/etc/timezone`, the `/etc/localtime` link; only a name `zoneinfo` loads, else
+  none is sent) - on a UTC host the example reminder was filed an hour late (R2-B10). The marked examples are sent
+  WITHOUT a zone (R3-B5): the host keeps them floating and the panel pins them to the browser's zone when it first
+  opens them; a zone from the script is the host's, which is what an older host falls back to anyway.
+- *Project id (R3-B3).* The console allows 28 characters (`routes/projects.py`); the script now validates an explicit
+  `project_id` against 28 and derives one from a longer plugin id by cutting at a word end (`project_id_for`:
+  "Legacy Module Refactoring Plan" -> `legacy-module-refactoring`). A clash with an existing project of another
+  title is reported in the preview, as before.
 - *Audit (R2-9).* `plugin.config_changed` carries `keys_count_before/after` and `keys_changed` (bool) - the round-1
   unsalted digest of short field names was reversible with a word list. The plugin id (a slug of the card title,
   e.g. `annas_birthday`) stays in every plugin event: it is the record's identity across install/enable/erase, and
   renaming it in an append-only chain is not possible (ADR-2341 names this limit).
-- *Panels (R2-11).* `panel_requested` wants a panel-specific noun (panel, dashboard, widget, live view,
-  Konsolen-Panel, Übersichtsseite) with a creation verb or a console/sidebar word, or a general one (view, page,
-  Ansicht, Seite) with both; never negated ("kein Panel") or in another sense ("solar panel"). A discarded
+- *Panels (R2-11, R3-4).* `panel_requested` wants a creation verb that governs a panel noun: the verb (build, create,
+  make, add, give me, I'd like, bau/erstell/leg mir ... an, ...) stands at most four words before a panel-specific
+  noun (panel, dashboard, widget, live view, Konsolen-Panel, Übersichtsseite) in the same sentence - a German verb may
+  follow it ("ein Panel für die Läufe bauen") - and neither is negated; a general noun (view, page, Ansicht, Seite)
+  also needs a console/sidebar word. A console word alone, a question ("Can you explain the console panels?"), a
+  negated verb ("don't build anything, but is the panel slow?") and quoted or pasted text (code fences, `>` quotes,
+  quotation marks, the middle of a message over five lines) are no request; nor "solar panel". A discarded
   `corvin-panel.html` is said in the turn and kept in the stored answer (`PANEL_DISCARDED_NOTE`).
 Proof: `tests/skills/test_corvin_plugin_from_idea_round2.py`, `core/console/tests/test_review_round2_console_e2e.py`
 (real chat WebSocket turn with the fake CLI, real Daily Start routes), `corvin_operator/voice/hooks/

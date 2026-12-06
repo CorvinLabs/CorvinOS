@@ -147,6 +147,26 @@ def test_recorded_run_lets_a_rating_count(sb):
     assert row["status"] == "active" and row["event_count_total"] == 2, row
 
 
+def test_a_plain_execution_beside_a_run_does_not_open_unnamed_ratings(sb):
+    """Review R3-6: with a card run in the window, a rating must name a run even when another ``skill_executed`` of
+    the helper exists (written here through the real audit-first EventStore, as a registry execution would be)."""
+    from core.learning.event_store import EventStore
+    from core.learning.learning_events import EventType, LearningEvent
+
+    _build(sb)
+    _rows(sb, 45)
+    r = _run(sb)
+    assert r.status_code == 201, r.text
+    EventStore(sb.tenant_home, tenant_id=sb.tenant_id).write_event(LearningEvent.create(
+        event_type=EventType.SKILL_EXECUTED, skill_id=SKILL, tenant_id=sb.tenant_id,
+        signal={"status": "success", "output": {"ok": True}}, lom="core/skills/skill_registry_phase1.py:execute"))
+    for body in ({"rating": 5}, {"rating": 5, "task_id": "not-a-run"}):
+        resp = sb.client.post(f"/v1/console/skills/{SKILL}/rating", json=body, headers=sb.csrf_headers)
+        assert resp.status_code == 422 and resp.json()["detail"]["reason"] == "run_not_named", (body, resp.text)
+    rated = _rate(sb, 5, run_id=r.json()["run_id"])  # positive control: the named run still counts
+    assert rated.status_code == 200, rated.text
+
+
 def test_run_needs_the_declared_owner_skill(sb):
     bp, s = _build(sb)
     # an EXISTING skill the card does not name: only the owner_skill check can refuse it

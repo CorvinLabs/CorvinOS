@@ -1,6 +1,6 @@
 ---
 name: corvin-plugin-from-idea
-description: Builds the user's own Corvin plugin - a card, or a helper that does a job when asked and learns from feedback - ONLY when the user explicitly asks for a plugin with a create verb: "create me a plugin that ...", "build/make me a plugin that/for ...", "erzeuge mir ein Plugin, das ...", "erstelle/baue mir ein Plugin ...". Do NOT use it without that request: not for a wish or idea in other words, small talk, a coding task or a question (except a helper's job), or the phrase quoted, negated or asked about ("what does 'create me a plugin' do?"). Also for Daily Start by name, formerly Tagesstart ("Set up Daily Start ...", "Set up Tagesstart ..."), and for helpers the user built with it: run or rate one by name ("run my PR text helper"), or a request that is exactly such a helper's job ("draft the PR description for this diff", "is this CI failure flaky?") - then it only checks the user's helpers first and answers normally when none fits. Always a preview the user agreed to first, saying what the plugin cannot do.
+description: Builds the user's own Corvin plugin - a card, or a helper that does a job when asked and learns from feedback - ONLY when the user explicitly asks for a plugin with a create verb: "create me a plugin that ...", "build/make me a plugin that/for ...", "erzeuge mir ein Plugin, das ...", "erstelle/baue mir ein Plugin ...". Do NOT use it without that request: not for a wish or idea in other words, small talk, a coding task or a question (except a helper's job), or the phrase quoted, negated or asked about ("what does 'create me a plugin' do?"). Also for Daily Start by name, formerly Tagesstart ("Set up Daily Start ...", "Set up Tagesstart ..."), and for the user's own helpers: run or rate one by name, or a request that is exactly such a helper's job ("draft the PR description for this diff", "a commit message for my staged changes", "is this CI failure flaky?") - then it checks the user's helpers first and answers normally when none fits. Always a preview the user agreed to first, naming what the plugin cannot do.
 ---
 
 # corvin-plugin-from-idea
@@ -53,7 +53,9 @@ Talk to the user in THEIR language (German in, German out). Keep script output v
 - **A helper's job without its name** ("draft the commit message for this diff", "is this CI failure
   flaky?"): this skill is used for it ONLY when the user has helpers. Corvin's capability map lists them
   ("Your own helpers"); with no such list, answer normally without this skill. Otherwise run `helpers`
-  (4b) first. Exactly one helper's job fits -> say which helper you use, then run it (4b).
+  (4b) first. Exactly one helper's job fits -> say which helper you use, then run it (4b), also
+  when its input must be gathered first (summarise the staged diff and pass it) - never do a
+  fitting helper's job yourself.
   Several fit -> ask which one. None (`HELPERS none`, or no job fits - e.g. a general
   question like "what does git rebase do?") -> answer normally and do not mention helpers.
 - **Mode B - Daily Start:** the user names Daily Start or its former name Tagesstart (or asks for
@@ -112,7 +114,7 @@ deadline / notes); the ones the user named come first, in their words. Every exa
 example (the script prefixes "Example: " / "Beispiel: "). A title is words, never a path. `language` is `de`
 when the user writes German, else `en`; `pii_risk` is `medium` when the card may hold people's names
 or appointments, else `low`. Optional keys: `plugin_id` (`[a-z][a-z0-9_]{2,39}`, only if the user
-named one; otherwise the script derives it from the title), `project_id`, `category` (productivity,
+named one; otherwise the script derives it from the title), `project_id` (`[a-z][a-z0-9-]{2,27}`), `category` (productivity,
 integration, data_processing, memory, observability - default productivity), `audience`. `icon` is
 one of: ListChecks, Users, BookOpen, FolderOpen, Hammer, Activity, Database, Workflow, Brain, Boxes,
 Globe2, Gauge, Blocks, CheckCircle, FolderKanban.

@@ -1845,7 +1845,7 @@ EVENT_SEVERITY: dict[str, str] = {
     "house_rules.allowed_after_lowconf": "WARNING",
     "plugin.security_violation": "ERROR",
     "plugin.consent_granted": "WARNING",
-    "plugin.config_changed": "INFO",  # settings replaced: counts + key digest only, never names or values
+    "plugin.config_changed": "INFO",  # settings replaced: counts and a changed flag, no names, no digest
     "tenant.path_migrated": "INFO",
     "compliance.crash_recovery": "WARNING",
     # EU AI Act Art. 73 incident lifecycle (incident_tracker.py, SEC-7).

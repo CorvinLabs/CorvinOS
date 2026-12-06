@@ -20,9 +20,9 @@ Agent-card runs (``signal.source == RUN_SOURCE``, written by the console's
 rating only when the rating names it (``signal.task_id == run_id``), and only
 once - a second rating of the same run is ``run_already_rated``. Without this a
 single recorded run opened the whole 24 h window to every rating the throttle
-let through (review A4, 2026-12-06). A subject whose executions in the window
-are only such runs answers ``run_not_named`` to a rating that names none of
-them. The in-flight half (two ratings of one run admitted in parallel) is
+let through (review A4, 2026-12-06). A subject with at least one such run in
+the window answers ``run_not_named`` to a rating that names none of them, even
+when other executions of the skill are in the window too (review R3-6). The in-flight half (two ratings of one run admitted in parallel) is
 closed by the gate's ledger under the subject lock (``feedback_gate.admit``).
 """
 
@@ -115,7 +115,11 @@ def validate(feedback: LearningEvent, store, *, lookback_sec: int = LOOKBACK_SEC
         if already:
             return RealityResult(False, "run_already_rated", len(executions), run_id=named)
         return RealityResult(True, "valid", len(executions), run_id=named)
-    if runs and all((e.signal or {}).get("source") == RUN_SOURCE for e in executions):
+    if runs:
+        # Review R3-6: a subject with agent-card runs in the window is rated ONE RUN AT A TIME, also when some other
+        # ``skill_executed`` of the same skill exists - before, one such record let every unnamed rating through the
+        # old path. (Measured 2026-12-06: no writer besides the agent-runs route emits ``skill_executed`` for an
+        # ``assistant.agent_*`` helper today - prompt skills run with learn=False - so this closes a latent gap.)
         return RealityResult(False, "run_not_named", len(executions))
     claimed = (feedback.signal or {}).get("claimed_output_hash")
     if claimed is not None and not any(execution_output_hash(e.signal) == claimed for e in executions):

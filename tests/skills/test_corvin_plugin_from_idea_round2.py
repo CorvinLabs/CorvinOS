@@ -350,9 +350,10 @@ def test_local_tz_sends_only_a_valid_iana_name(monkeypatch, tz, want):
     assert got == want or (want is None and got != tz.lstrip(":")), (tz, got)
 
 
-def test_ready_build_sends_the_zone_with_the_examples_and_the_sentence(monkeypatch):
-    """R2-B10: the examples and the example sentence carry the user's zone (a UTC host used to file a Berlin user's
-    example reminder an hour late). The console is a recording stub here - the routes are the Daily Start fixer's."""
+def test_ready_build_sends_the_zone_with_the_sentence_not_the_examples(monkeypatch):
+    """R2-B10: the example sentence carries the user's zone (a UTC host used to file a Berlin user's example reminder
+    an hour late). R3-B5: the marked examples carry NONE - the host keeps them floating and the panel pins them to the
+    browser's zone. The console is a recording stub here - the routes are the Daily Start fixer's."""
     mod = _mod()
     monkeypatch.setenv("TZ", "Europe/Berlin")
     monkeypatch.setattr(mod, "_ensure_project", lambda c, pid, title: None)
@@ -377,7 +378,7 @@ def test_ready_build_sends_the_zone_with_the_examples_and_the_sentence(monkeypat
     mod.cmd_ready_build(Rec(), "daily-start", "en")
     ex = next(b for m, p, b in sent if p == "/daily-start/examples")
     cmd = next(b for m, p, b in sent if p == "/daily-start/command")
-    assert ex == {"tz": "Europe/Berlin"} and cmd.get("tz") == "Europe/Berlin", sent
+    assert ex is None and cmd.get("tz") == "Europe/Berlin", sent
     monkeypatch.setenv("TZ", "../../etc/passwd")
     monkeypatch.setattr(mod, "local_tz", lambda: None)
     sent.clear()

@@ -2139,36 +2139,71 @@ def _console_base_url() -> str:
 #: The operator's own message asks for a Console panel (EN + DE). The system prompt tells the worker to build a
 #: panel only on such a request; this is the same rule in CODE, so a ``corvin-panel.html`` the worker wrote for any
 #: other reason (a prompt injection in a document, a misread wish) is never installed (review A14).
-#: Review R2-11 measured the first version, a bare word match: "solar panel" and "kein Panel" counted as requests,
-#: "Widget", "Ansicht" and "Seite" did not. Now: a panel-specific noun (panel, dashboard, widget, live view,
-#: Konsolen-Panel, Übersichtsseite) with a creation verb or a console/sidebar context, or a general one (view,
-#: page, Ansicht, Seite) with BOTH; never when negated (no/not/without/kein/nicht/ohne) or in a known other sense.
+#: Review R2-11 measured the first version, a bare word match: "solar panel" and "kein Panel" counted as requests.
+#: Review R3-4 measured the second: a console/sidebar word alone made any mention a request ("the dashboard shows
+#: wrong numbers, can you check the logs", "Can you explain the Corvin console panels?", "write a widget test for the
+#: console", "don't build anything, but is the panel loading slowly?", a pasted document saying "create a panel in
+#: the console"). Now a request needs a CREATION verb that governs the noun: the verb stands at most four words before
+#: a panel noun (panel, dashboard, widget, live view, Konsolen-Panel, Übersichtsseite) in the same sentence - a German
+#: verb may also follow it ("ein Panel für die Läufe bauen") - and neither the verb nor the noun is negated. A general
+#: noun (view, page, Ansicht, Seite) also needs a console/sidebar word. Quoted or pasted text never counts: code
+#: fences, ``>`` quotes, text in quotation marks, and in a message of more than five lines everything but its first
+#: two and last two lines (the operator's own framing around a pasted document).
 _PANEL_OTHER_SENSE_RE = re.compile(
     r"\b(?:solar|photovoltaic|pv|wall|door|instrument|electrical|breaker|judging|expert)\s*-?panels?\b|"
     r"\bpanels? (?:discussions?|members?|of (?:experts|judges))\b|\b(?:solarpanel|solarmodul)\w*", re.IGNORECASE)
 _PANEL_STRONG = r"(?:panels?|dashboards?|widgets?|live[ -]?(?:views?|ansicht(?:en)?)|konsolen-?panels?|(?:ü|ue)bersichtsseiten?)"
 _PANEL_WEAK = r"(?:views?|pages?|ansicht(?:en)?|seiten?)"
-_PANEL_CREATE_RE = re.compile(
-    r"\b(?:build|create|make|add|generate|design|set up|give me|i want|i'd like|i would like|i need|can you|could you|"
-    r"bau\w*|erstell\w*|erzeug\w*|mach\w*|leg\w* (?:mir )?(?:ein\w* )?an|f(?:ü|ue)g\w*|gib mir|h(?:ä|ae)tte gern\w*|"
-    r"m(?:ö|oe)chte|brauch\w*|will)\b", re.IGNORECASE)
+_PANEL_CREATE_EN = (r"build|create|make|add|generate|design|set up|give me|i want|i'd like|i would like|i need|"
+                    r"put together|whip up")
+_PANEL_CREATE_DE = (r"bau\w*|erstell\w*|erzeug\w*|mach\w*|leg\w* (?:mir )?(?:ein\w* )?an|leg\w* (?:mir|uns)|anlegen|"
+                    r"f(?:ü|ue)g\w*|hinzuf(?:ü|ue)g\w*|gib mir|h(?:ä|ae)tte gern\w*|m(?:ö|oe)chte|brauch\w*|will")
+_PANEL_CREATE_RE = re.compile(r"\b(?:" + _PANEL_CREATE_EN + "|" + _PANEL_CREATE_DE + r")\b", re.IGNORECASE)
+_PANEL_CREATE_DE_RE = re.compile(r"^(?:" + _PANEL_CREATE_DE + r")$", re.IGNORECASE)
 _PANEL_CONTEXT_RE = re.compile(r"\b(?:console|konsole|sidebar|seitenleiste|corvin)\b", re.IGNORECASE)
 _PANEL_NEGATION_RE = re.compile(
     r"\b(?:no|not|don'?t|do not|never|without|instead of|kein\w*|nicht|ohne|nie|statt)\b(?:\W+\w+){0,3}?\W*$",
     re.IGNORECASE)
+_PANEL_SENTENCE_END_RE = re.compile(r"[.!?;:\n]")
+_PANEL_MAX_GAP_WORDS = 4
+
+
+def _panel_own_text(prompt: str) -> str:
+    """The operator's own words of ``prompt``: without code fences, ``>`` quotes, quoted strings and - in a message
+    of more than five lines - the middle (a pasted document)."""
+    text = re.sub(r"```.*?(?:```|$)", " ", prompt or "", flags=re.DOTALL)
+    lines = [ln for ln in text.splitlines() if ln.strip() and not ln.lstrip().startswith(">")]
+    if len(lines) > 5:
+        lines = lines[:2] + lines[-2:]
+    text = "\n".join(lines)
+    text = re.sub(r"\"[^\"\n]*\"|“[^”\n]*”|„[^“”\n]*[“”]|«[^»\n]*»", " ", text)
+    return _PANEL_OTHER_SENSE_RE.sub(" ", text)
 
 
 def panel_requested(prompt: str) -> bool:
     """True when the operator's message of this turn asks for a Console panel (see the rule above)."""
-    text = _PANEL_OTHER_SENSE_RE.sub(" ", prompt or "")
-    has_create = bool(_PANEL_CREATE_RE.search(text))
+    text = _panel_own_text(prompt)
     has_context = bool(_PANEL_CONTEXT_RE.search(text))
+    verbs = [v for v in _PANEL_CREATE_RE.finditer(text)
+             if not _PANEL_NEGATION_RE.search(text[max(0, v.start() - 40):v.start()])]
+    if not verbs:
+        return False
     for strong, rx in ((True, _PANEL_STRONG), (False, _PANEL_WEAK)):
+        if not strong and not has_context:
+            continue
         for m in re.finditer(r"\b" + rx + r"\b", text, re.IGNORECASE):
             if _PANEL_NEGATION_RE.search(text[max(0, m.start() - 40):m.start()]):
                 continue
-            if (has_create or has_context) if strong else (has_create and has_context):
-                return True
+            for v in verbs:
+                if v.end() <= m.start():
+                    gap = text[v.end():m.start()]
+                elif _PANEL_CREATE_DE_RE.match(v.group(0)) and v.start() >= m.end():
+                    gap = text[m.end():v.start()]   # German verb-final: "ein Panel für die Läufe bauen"
+                else:
+                    continue
+                if (not _PANEL_SENTENCE_END_RE.search(gap)
+                        and len(re.findall(r"\w+", gap)) <= _PANEL_MAX_GAP_WORDS):
+                    return True
     return False
 
 
