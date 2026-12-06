@@ -534,14 +534,6 @@ def _default_corvin_home() -> Path:
     return corvin_home()
 
 
-def _keys_digest(keys) -> str:
-    """sha256 (16 hex) over the sorted key names - comparable across records, never the names themselves."""
-    import hashlib
-
-    blob = "\x00".join(sorted(str(k) for k in keys)).encode("utf-8")
-    return hashlib.sha256(blob).hexdigest()[:16]
-
-
 def _audit(event_type: str, details: dict, *, tenant_id: str) -> None:
     """Emit a real hash-chained audit event; never raise into the caller."""
     try:
@@ -1222,16 +1214,18 @@ class PluginLifecycle:
 
         # NO VALUES AND NO KEY NAMES. Setting values are operator config (a webhook URL, a project path, an
         # account id), and the key names of a user's own card ARE content - "Anna's birthday" is a field name
-        # of a corvin-plugin-from-idea card. The append-only chain keeps only how many keys there were and a
-        # digest of the sorted names, enough to see that and whether the set of keys changed (review A9).
+        # of a corvin-plugin-from-idea card. The append-only chain keeps only how many keys there were and
+        # whether the set of names changed (review A9). Review R2-9: the first fix stored an unsalted sha256 of
+        # the sorted names - short field names are recovered from that with a word list, so no digest at all.
+        # The plugin id itself (a slug of the card's title) stays in the event: it is the record's identity
+        # across install/enable/disable/erase, and renaming it in the chain would break that link (ADR-2341).
         _audit(
             "plugin.config_changed",
             {
                 "plugin_id": updated.full_id,
                 "keys_count_before": len(old_keys),
                 "keys_count_after": len(settings),
-                "keys_digest_before": _keys_digest(old_keys),
-                "keys_digest_after": _keys_digest(settings),
+                "keys_changed": sorted(str(k) for k in old_keys) != sorted(str(k) for k in settings),
             },
             tenant_id=self.tenant_id,
         )

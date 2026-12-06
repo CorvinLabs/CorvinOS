@@ -52,6 +52,7 @@ def sb(tmp_path, monkeypatch):
     source = tmp_path / "apps" / "plugins"
     monkeypatch.setenv("CORVIN_PRIVATE_PLUGIN_ROOTS", str(source))
     monkeypatch.setenv("CORVIN_PLUGIN_SOURCE", str(source))
+    monkeypatch.setenv("CORVIN_SENDER_ROLE", "owner")  # the operator's turn (R2-3: decided positively)
     with console_client(tmp_path / "c") as sandbox:
         sandbox.source = source
         yield sandbox

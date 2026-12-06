@@ -1055,7 +1055,7 @@ def _checkout_root() -> Path:
 #: the two differ. Any interpreter may run it (python3, Corvin's own venv python on a host without python3 on the
 #: PATH): the pin is on the SCRIPT path and bytes, not on the interpreter.
 _BUILD_PLUGIN_PIN: dict[str, str] = {
-    "build_plugin.py": "f464415d0a8143a3170f55538eeab14d649b0df442cd84433620a460a5d77f73",
+    "build_plugin.py": "21eb7552807b0f8566f58245b83f9de60b9624e5476032b34a93bfcca4c4f046",
 }
 _BUILD_PLUGIN_REL = (".claude", "skills", "corvin-plugin-from-idea", "scripts", "build_plugin.py")
 
@@ -1064,12 +1064,13 @@ _PINNED_PYTHON_TOOLS: dict[str, dict[str, str]] = {
     str(_checkout_root().joinpath(*_BUILD_PLUGIN_REL)): dict(_BUILD_PLUGIN_PIN),
 }
 
-#: Per-tool extra refusals on top of _PIN_REFUSED_CMD_RE, keyed by the pinned file name. build_plugin.py decides who
-#: may drive the console from CORVIN_CHANNEL_ID / CORVIN_SENDER_ROLE (review A18): a command that sets, unsets or
-#: clears them for the pinned run is refused (syntactic guard - see layer-10-path-gate.md, boundary).
-_PIN_TOOL_REFUSED_RE: dict[str, re.Pattern[str]] = {
-    "build_plugin.py": re.compile(r"\bCORVIN_(?:SENDER_ROLE|CHANNEL_ID)\b\s*=|\bunset\b|\benv\s+-|\bexport\b"),
-}
+#: Per-tool guarded environment on top of _PIN_REFUSED_CMD_RE, keyed by the pinned file name. build_plugin.py decides
+#: who may drive the console from CORVIN_SENDER_ROLE (positively: only "owner" passes, review R2-3) and where it
+#: writes from CORVIN_PLUGIN_SOURCE / CORVIN_DIR / CORVIN_URL: a command that assigns, exports, declares, unsets or
+#: clears them (env -i/-u, exec -c, declare +x, VAR+=...) is refused for the pinned run. Judged on command words only
+#: (``_env_tamper``): the script's own arguments are the user's data (review R2-B1). A syntactic guard - see
+#: layer-10-path-gate.md, boundary. The pattern is compiled after _env_tamper's block below.
+_PIN_TOOL_GUARDED_ENV_NAME: dict[str, str] = {"build_plugin.py": "_BUILD_PLUGIN_GUARDED_ENV"}
 
 _TENANT_ID_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$")
 
@@ -1184,10 +1185,13 @@ def _pinned_tool_gate(cmd: str) -> tuple[frozenset[str], str]:
         if _PIN_REFUSED_CMD_RE.search(cmd):
             return frozenset(), (f"pinned tool {script!r} refused: the command carries an option or environment "
                                  f"that makes it run other code")
-        extra = _PIN_TOOL_REFUSED_RE.get(Path(_pin_key(script)).name)
-        if extra is not None and extra.search(cmd):
-            return frozenset(), (f"pinned tool {script!r} refused: the command changes the environment the tool "
-                                 f"decides with (CORVIN_SENDER_ROLE / CORVIN_CHANNEL_ID, unset, env -, export)")
+        guard_name = _PIN_TOOL_GUARDED_ENV_NAME.get(Path(_pin_key(script)).name)
+        if guard_name is not None:
+            why = _env_tamper(cmd, globals()[guard_name])
+            if why:
+                return frozenset(), (f"pinned tool {script!r} refused: the command changes the environment the tool "
+                                     f"decides with ({why}; guarded: CORVIN_SENDER_ROLE, CORVIN_CHANNEL_ID, "
+                                     "CORVIN_PLUGIN_SOURCE, CORVIN_DIR, CORVIN_URL, CORVIN_HOME, CORVIN_TENANT_ID)")
         base = Path(_pin_key(script)).parent
         for name, want in bundle.items():
             p = base / name
@@ -1236,7 +1240,7 @@ def _extract_python_snippets(cmd: str, exempt: frozenset[str] = frozenset()) -> 
                 results.append((p.read_text(encoding="utf-8", errors="replace"),
                                 "file"))
         except OSError:
-            pass  # unreadable file — skip, do not block on absence
+            pass  # unreadable here - _python_calls_unresolved refuses it (review R2-2: never skipped silently)
 
     # R2 finding: the AST eval/exec/__import__ blocklist was bypassable by
     # feeding the same inline code to python via stdin instead of -c. Capture:
@@ -1252,6 +1256,486 @@ def _extract_python_snippets(cmd: str, exempt: frozenset[str] = frozenset()) -> 
         results.append((m.group(2), "heredoc-stdin"))
 
     return results
+
+
+# ----- every Python interpreter call the AST gate must see (review R2-2) ------------------------------------------
+# The regexes above find `python3 x.py` and `"$PY" x.py` written plainly. Review round 2 measured sixteen forms they
+# miss, each running an uninspected file that imports subprocess: `cd /x && python3 evil.py`, `python3 -X dev f.py`,
+# `python3 -W ignore f.py`, `python3 -- f.py`, a script without `.py`, `if "$PY" f.py`, `{ "$PY" f.py; }`,
+# `! "$PY" f.py`, `` x=`$PY f.py` ``, `bash -c '$PY f.py'`, `xargs $PY`, `"$PY" -c "$CODE"`, `"$PY" - <<EOF`,
+# `echo ... | "$PY"`, `pypy3`, `uv run`. And a file that could not be read was skipped ("do not block on absence").
+# This walker reads the command the way the shell splits it (shlex, every simple command, through subshells, groups,
+# negation, `$( )`, backticks, `bash -c`, `eval`, `xargs`, `find -exec` and the usual wrappers) and decides every
+# interpreter call FAIL-CLOSED: the code that will run is read and AST-checked like inline code, or the command is
+# refused when that code cannot be known (a script that is missing, unreadable, too large, named through an unset
+# variable or relative after a `cd`; code from a variable, a pipe or a heredoc with expansions). `python -m <module>`
+# runs an installed module and stays allowed (see the note in _extract_python_snippets).
+_PY_INTERP_NAME_RE = re.compile(r"^(?:python|pypy)(?:\d+(?:\.\d+)*)?[mtwd]?(?:\.exe)?$", re.IGNORECASE)
+_SHELL_VAR_WORD_RE = re.compile(r"^\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))$")
+_ASSIGN_WORD_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)(\+?)=(.*)$", re.DOTALL)
+_HEREDOC_OP_RE = re.compile(r"(?<!<)<<(?!<)(-?)\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\2")
+_HEREDOC_TOKEN_RE = re.compile(r"^__CORVIN_HEREDOC_(\d+)__$")
+_EXPANSION_RE = re.compile(r"\$[A-Za-z_{(]|`")
+_PY_FLAG_CHARS = frozenset("bBdEhiIOPqsSuvVxR?")
+_PY_NO_RUN = frozenset({"--version", "--help", "--help-env", "--help-xoptions", "--help-all"})
+_SHELLS = frozenset({"bash", "sh", "zsh", "dash", "ksh"})
+_KEYWORD_PREFIX = frozenset({"!", "{", "}", "then", "do", "else", "elif", "if", "while", "until", "time", "nohup",
+                             "builtin", "setsid", "doas", "coproc"})
+_ARG_OPTS = {
+    "exec": {"-a"}, "sudo": {"-u", "-g", "-C", "-D", "-h", "-p", "-r", "-t", "-T", "-U"},
+    "nice": {"-n"}, "timeout": {"-s", "-k", "--signal", "--kill-after"}, "stdbuf": {"-i", "-o", "-e"},
+    "xargs": {"-I", "-i", "-n", "-P", "-L", "-l", "-s", "-d", "-a", "-E", "-e", "--max-args", "--max-procs",
+              "--delimiter", "--arg-file", "--replace", "--max-lines"},
+    "env": {"-u", "--unset", "-C", "--chdir", "-S", "--split-string"},
+    "uv": {"--with", "--python", "-p", "--project", "--directory", "--env-file", "--extra", "--group", "--package",
+           "--index", "--index-url", "--extra-index-url", "--from", "--with-requirements", "--cache-dir",
+           "--config-file", "--only-group", "--no-group"},
+}
+
+
+def _cmd_substitutions(raw: str) -> list[str]:
+    """The bodies of `$( ... )` and `` `...` `` in ``raw`` that the shell runs (not inside single quotes)."""
+    found: list[str] = []
+    i, n, quote = 0, len(raw), ""
+    while i < n:
+        ch = raw[i]
+        if quote == "'":
+            if ch == "'":
+                quote = ""
+            i += 1
+            continue
+        if ch == "\\":
+            i += 2
+            continue
+        if ch == "'" and not quote:
+            quote = "'"
+        elif ch == '"':
+            quote = "" if quote == '"' else '"'
+        elif ch == "`":
+            j = raw.find("`", i + 1)
+            j = n if j < 0 else j
+            found.append(raw[i + 1:j])
+            i = j + 1
+            continue
+        elif ch == "$" and i + 1 < n and raw[i + 1] == "(" and not raw.startswith("$((", i):
+            depth, j = 1, i + 2
+            while j < n and depth:
+                depth += {"(": 1, ")": -1}.get(raw[j], 0)
+                j += 1
+            found.append(raw[i + 2:j - 1])
+            i = j
+            continue
+        i += 1
+    return found
+
+
+def _split_heredocs(cmd: str) -> tuple[str, list[tuple[str, bool]]]:
+    """``cmd`` with every heredoc body cut out (the operator's word becomes ``__CORVIN_HEREDOC_<n>__``) and the bodies
+    as ``(text, delimiter_was_quoted)`` - a quoted delimiter means the shell expands nothing in the body."""
+    bodies: list[tuple[str, bool]] = []
+    out_lines: list[str] = []
+    lines = cmd.split("\n")
+    i = 0
+    while i < len(lines):
+        pending: list[tuple[str, bool, bool]] = []
+
+        def _sub(m: "re.Match[str]") -> str:
+            pending.append((m.group(3), bool(m.group(2)), m.group(1) == "-"))
+            return f"<< __CORVIN_HEREDOC_{len(bodies) + len(pending) - 1}__"
+
+        out_lines.append(_HEREDOC_OP_RE.sub(_sub, lines[i]))
+        i += 1
+        for delim, quoted, strip_tabs in pending:
+            body: list[str] = []
+            while i < len(lines):
+                line = lines[i]
+                i += 1
+                if (line.lstrip("\t") if strip_tabs else line) == delim:
+                    break
+                body.append(line)
+            bodies.append(("\n".join(body), quoted))
+    return "\n".join(out_lines), bodies
+
+
+def _shell_words(text: str) -> list[str]:
+    lx = shlex.shlex(text.replace("\\\n", " "), posix=True, punctuation_chars=";&|()<>\n")
+    lx.whitespace = " \t\r"
+    lx.whitespace_split = True
+    lx.commenters = ""
+    return list(lx)
+
+
+def _simple_commands(text: str, depth: int = 0):
+    """Yield ``(words, redirects, piped, producer)`` for every simple command the shell would run for ``text``.
+
+    ``redirects``: list of ``(op, target)``; ``piped``: its stdin is a pipe; ``producer``: the words of the simple
+    command writing into that pipe when it is one plain command (None when unknown: a group, a subshell). Raises ValueError when the command cannot be split (unbalanced quotes) or nests too deep."""
+    if depth > 6:
+        raise ValueError("nested too deep")
+    for sub in _cmd_substitutions(text):
+        yield from _simple_commands(sub, depth + 1)
+    cur: list[str] = []
+    redirs: list[tuple[str, str]] = []
+    last: list[str] | None = None
+    piped = False
+    toks = _shell_words(text)
+    k = 0
+    while k <= len(toks):
+        tok = toks[k] if k < len(toks) else None
+        is_punct = tok is not None and tok != "" and all(c in ";&|()<>\n" for c in tok)
+        if tok is not None and is_punct and ("<" in tok or ">" in tok) and not tok.endswith("("):
+            target = toks[k + 1] if k + 1 < len(toks) else ""
+            redirs.append((tok, target))
+            k += 2
+            continue
+        if tok is None or is_punct:
+            if cur or redirs:
+                yield cur, redirs, piped, (last if piped else None)
+                last = cur
+            else:
+                last = None  # `( ... ) | x`: the producer is a group - unknown
+            is_pipe = tok is not None and "|" in tok and "||" not in tok.replace("|&", "")
+            piped = is_pipe or (piped and not (cur or redirs))
+            if not is_pipe and (cur or redirs):
+                piped = False
+            cur, redirs = [], []
+            k += 1
+            continue
+        cur.append(tok)
+        k += 1
+
+
+def _strip_wrappers(words: list[str], assigns: dict[str, str]) -> tuple[list[str], dict]:
+    """Drop leading assignments, keywords and wrapper commands; return the words from the real command on and
+    facts about the wrappers (``xargs``: arguments come from stdin; ``nested``: strings to scan as commands)."""
+    facts: dict = {"xargs": False, "nested": []}
+    w = list(words)
+    while w:
+        head = w[0]
+        m = _ASSIGN_WORD_RE.match(head)
+        if m:
+            assigns[m.group(1)] = (assigns.get(m.group(1), "") if m.group(2) else "") + m.group(3)
+            w = w[1:]
+            continue
+        if head in _KEYWORD_PREFIX:
+            w = w[1:]
+            if head == "time" and w[:1] == ["-p"]:
+                w = w[1:]
+            continue
+        base = head.rsplit("/", 1)[-1]
+        if base in ("exec", "sudo", "nice", "timeout", "stdbuf", "env", "command", "xargs", "chrt", "taskset", "ionice"):
+            facts["xargs"] = facts["xargs"] or base == "xargs"
+            w = w[1:]
+            opts = _ARG_OPTS.get(base, set())
+            while w and w[0].startswith("-") and w[0] != "-":
+                o = w.pop(0)
+                if o == "--":
+                    break
+                if base == "command" and o in ("-v", "-V"):
+                    return [], facts  # a lookup, nothing runs
+                if o in opts and w:
+                    w.pop(0)
+            if base == "env":
+                while w and _ASSIGN_WORD_RE.match(w[0]):
+                    m2 = _ASSIGN_WORD_RE.match(w[0])
+                    assigns[m2.group(1)] = m2.group(3)
+                    w.pop(0)
+            if base == "timeout" and w:
+                w.pop(0)  # DURATION
+            if base in ("chrt", "taskset") and w:
+                w.pop(0)
+            continue
+        if base in _SHELLS:
+            rest = w[1:]
+            while rest and rest[0].startswith("-") and rest[0] not in ("-c", "--"):
+                rest = rest[1:]
+            if rest[:1] == ["-c"] and len(rest) > 1:
+                facts["nested"].append(rest[1])
+            return [], facts
+        if base == "eval":
+            facts["nested"].append(" ".join(w[1:]))
+            return [], facts
+        if base == "find":
+            for j, x in enumerate(w):
+                if x in ("-exec", "-execdir", "-ok", "-okdir"):
+                    facts["nested"].append(" ".join(shlex.quote(y) for y in w[j + 1:] if y != "+"))
+            return [], facts
+        break
+    return w, facts
+
+
+def _resolve_var_word(word: str, assigns: dict[str, str]) -> str | None:
+    m = _SHELL_VAR_WORD_RE.match(word)
+    if not m:
+        return word
+    name = m.group(1) or m.group(2)
+    if name in assigns:
+        return assigns[name]
+    return os.environ.get(name)
+
+
+def _is_interpreter(word: str) -> bool:
+    return bool(_PY_INTERP_NAME_RE.match(word.replace("\\", "/").rsplit("/", 1)[-1]))
+
+
+def _python_call_of(words: list[str], assigns: dict[str, str]) -> tuple[str, str] | None:
+    """``(kind, value)`` when ``words`` start a Python interpreter: kind script|code|module|stdin|norun; else None.
+
+    An interpreter named by an unset variable counts as Python (fail closed); a variable that resolves to something
+    else (``$EDITOR`` -> vim) does not."""
+    if not words:
+        return None
+    head = words[0]
+    rest = words[1:]
+    if _SHELL_VAR_WORD_RE.match(head):
+        val = _resolve_var_word(head, assigns)
+        if val is not None:
+            parts = val.split()
+            if not parts or not (_is_interpreter(parts[0]) or parts[0].rsplit("/", 1)[-1] == "uv"):
+                return None
+            head, rest = parts[0], parts[1:] + rest
+    elif head.rsplit("/", 1)[-1] == "uv":
+        if rest[:1] != ["run"]:
+            return None
+        rest = rest[1:]
+        opts = _ARG_OPTS["uv"]
+        while rest and rest[0].startswith("-"):
+            o = rest.pop(0)
+            if o == "--":
+                break
+            if o in opts and rest:
+                rest.pop(0)
+        if not rest:
+            return None
+        if not _is_interpreter(rest[0]):
+            nxt = rest[0]
+            return ("script", nxt) if nxt.endswith(".py") or "/" in nxt or "\\" in nxt else None
+        head, rest = rest[0], rest[1:]
+    elif not _is_interpreter(head):
+        return None
+    i = 0
+    while i < len(rest):
+        a = rest[i]
+        if a == "--":
+            return ("script", rest[i + 1]) if i + 1 < len(rest) else ("stdin", "")
+        if a == "-":
+            return ("stdin", "")
+        if a in _PY_NO_RUN:
+            return ("norun", "")
+        if a.startswith("--"):
+            i += 2 if a == "--check-hash-based-pycs" else 1
+            continue
+        if a.startswith("-") and len(a) > 1:
+            body = a[1:]
+            for j, ch in enumerate(body):
+                if ch in ("c", "m"):
+                    val = body[j + 1:] or (rest[i + 1] if i + 1 < len(rest) else "")
+                    return ("code" if ch == "c" else "module", val)
+                if ch in ("X", "W", "Q"):
+                    if not body[j + 1:]:
+                        i += 1  # the argument is the next word
+                    break
+                if ch in ("h", "V") and len(body) == 1:
+                    return ("norun", "")
+                if ch not in _PY_FLAG_CHARS:
+                    break
+            i += 1
+            continue
+        return ("script", a)
+    return ("stdin", "")
+
+
+def _python_calls_unresolved(cmd: str, exempt: frozenset[str], cwd: str | None) -> tuple[list[tuple[str, str]], str]:
+    """Every Python code the interpreter calls in ``cmd`` will run, as ``(code, label)`` for the AST check, or a
+    refusal reason when one of them cannot be known. See the block comment above."""
+    snippets: list[tuple[str, str]] = []
+    try:
+        text, bodies = _split_heredocs(cmd)
+        commands = list(_simple_commands(text))
+    except ValueError:
+        if re.search(r"\b(?:python|pypy)|\buv\s+run\b|(?:^|[;&|(!{`\n]|\$\()\s*\"?\$\{?[A-Za-z_]", cmd):
+            return [], "the command cannot be split like a shell would (unbalanced quotes) and starts a Python interpreter"
+        return [], ""
+    assigns: dict[str, str] = {}
+    cd_seen = False
+    pending = [(c, 0) for c in commands]
+    while pending:
+        (words, redirs, piped, piped_from), depth = pending.pop(0)
+        real, facts = _strip_wrappers(words, assigns)
+        for nested in facts["nested"]:
+            if depth > 5:
+                return [], "commands nested too deep to inspect"
+            try:
+                pending[0:0] = [(c, depth + 1) for c in _simple_commands(nested)]
+            except ValueError:
+                if re.search(r"\b(?:python|pypy)|\buv\s+run\b|\$", nested):
+                    return [], "a nested shell command cannot be split and may start a Python interpreter"
+        if not real:
+            continue
+        name = real[0].rsplit("/", 1)[-1]
+        if name in ("cd", "pushd", "popd"):
+            cd_seen = True
+            continue
+        if name in ("export", "declare", "typeset", "local", "readonly"):
+            for x in real[1:]:
+                m = _ASSIGN_WORD_RE.match(x)
+                if m:
+                    assigns[m.group(1)] = m.group(3)
+            continue
+        call = _python_call_of(real, assigns)
+        if call is None:
+            continue
+        kind, value = call
+        if kind in ("module", "norun"):
+            continue
+        if kind == "code":
+            if _EXPANSION_RE.search(value):
+                return [], "inline Python code is built from a shell expansion ($VAR, $( ) or backticks) - it cannot be inspected"
+            snippets.append((value, "inline-c"))
+            continue
+        if kind == "script" and facts["xargs"] and value in ("{}", "%", "_"):
+            return [], "the Python script comes from xargs' input - it cannot be inspected"
+        if kind == "stdin":
+            if facts["xargs"]:
+                return [], "the Python script comes from xargs' input - it cannot be inspected"
+            src = None
+            for op, target in redirs:
+                hd = _HEREDOC_TOKEN_RE.match(target)
+                if op == "<<" and hd and int(hd.group(1)) < len(bodies):
+                    body, quoted = bodies[int(hd.group(1))]
+                    if not quoted and _EXPANSION_RE.search(body):
+                        return [], "the Python code in the heredoc contains shell expansions - quote its delimiter (<<'EOF')"
+                    src = ("code", body, "heredoc-stdin")
+                elif op == "<<<":
+                    if _EXPANSION_RE.search(target):
+                        return [], "the Python code in the here-string contains shell expansions"
+                    src = ("code", target, "herestring-stdin")
+                elif op == "<":
+                    src = ("file", target, "file")
+            if src is None and piped:
+                prod, _pf = _strip_wrappers(piped_from or [], dict(assigns))
+                pname = prod[0].rsplit("/", 1)[-1] if prod else ""
+                if pname in ("echo", "printf"):
+                    args = [x for x in prod[1:] if not (pname == "echo" and x in ("-n", "-e", "-E"))]
+                    body = " ".join(args)
+                    if _EXPANSION_RE.search(body):
+                        return [], "the Python code piped in is built from a shell expansion - it cannot be inspected"
+                    src = ("code", body.replace("\\n", "\n"), "pipe-stdin")
+                elif pname == "cat" and len(prod) == 2:
+                    src = ("file", prod[1], "file")
+                else:
+                    return [], (f"Python reads its code from the output of another command ({pname or '?'}) - "
+                                "it cannot be inspected")
+            if src is None:
+                continue  # an interpreter with nothing on stdin runs nothing
+            if src[0] == "code":
+                snippets.append((src[1], src[2]))
+                continue
+            kind, value = "script", src[1]
+        # a script file
+        if value in exempt:
+            continue
+        expanded = value
+        for n_, v_ in assigns.items():
+            expanded = re.sub(r"\$\{?" + re.escape(n_) + r"\b\}?", lambda _m, v=v_: v, expanded)
+        expanded = os.path.expanduser(os.path.expandvars(expanded))
+        if _EXPANSION_RE.search(expanded) or "$" in expanded:
+            return [], f"the Python script {value!r} is named through a variable that is not set - it cannot be inspected"
+        p = Path(expanded)
+        if not p.is_absolute():
+            if cd_seen:
+                return [], (f"the Python script {value!r} is a relative path after a 'cd' - write its absolute path")
+            p = Path(cwd or os.getcwd()) / p
+        try:
+            if not p.is_file():
+                return [], f"the Python script {value!r} is not a readable file - it cannot be inspected"
+            if p.stat().st_size > _PY_FILE_SIZE_LIMIT:
+                return [], f"the Python script {value!r} is too large to inspect (over {_PY_FILE_SIZE_LIMIT} bytes)"
+            snippets.append((p.read_text(encoding="utf-8", errors="replace"), "file"))
+        except OSError:
+            return [], f"the Python script {value!r} cannot be read - it cannot be inspected"
+    return snippets, ""
+
+
+#: Names the pinned build_plugin.py decides with (who asks, which console, which source and checkout): a command that
+#: changes them for the pinned run is refused (review A18, R2-3).
+_BUILD_PLUGIN_GUARDED_ENV = re.compile(
+    r"\b(?:CORVIN_(?:SENDER_ROLE|CHANNEL_ID|PLUGIN_SOURCE|DIR|URL|HOME|TENANT_ID)|BUILD_PLUGIN_[A-Z_]*)\b")
+_ENV_CLEARING_OPTS = frozenset({"-i", "-", "--ignore-environment", "-u", "--unset", "-S", "--split-string"})
+_DECLARING_CMDS = frozenset({"export", "unset", "declare", "typeset", "readonly", "local", "read", "mapfile",
+                             "readarray", "printf", "let", "eval", "source", ".", "set"})
+
+
+def _env_tamper(cmd: str, guarded: "re.Pattern[str]") -> str:
+    """Why ``cmd`` changes a guarded variable for what it runs, or "" - judged on COMMAND words only.
+
+    Review R2-B1: the first version searched the whole command text for "export"/"unset", so every call whose
+    ``--text`` carried such a word (a helper's result "nightly export job") was refused and the engine rewrote the
+    user's content to get past it. Now only assignments, declaring builtins and the options of env/exec count;
+    the arguments of any other command - the pinned script's own ``--text`` - are data."""
+    try:
+        text, _bodies = _split_heredocs(cmd)
+        pending = list(_simple_commands(text))
+    except ValueError:
+        return "the command cannot be split like a shell would"
+    depth = 0
+    while pending:
+        words, _r, _p, _q = pending.pop(0)
+        w = list(words)
+        while w:
+            head = w[0]
+            m = _ASSIGN_WORD_RE.match(head)
+            if m:
+                if guarded.search(m.group(1)):
+                    return f"it assigns {m.group(1)}"
+                w = w[1:]
+                continue
+            base = head.rsplit("/", 1)[-1]
+            if base in _KEYWORD_PREFIX:
+                w = w[1:]
+                continue
+            if base == "env":
+                rest = w[1:]
+                while rest and (rest[0].startswith("-") or _ASSIGN_WORD_RE.match(rest[0])):
+                    o = rest.pop(0)
+                    if o in _ENV_CLEARING_OPTS or o.startswith(("-u", "--unset", "-S", "--split")):
+                        return f"env {o} changes the environment"
+                    m2 = _ASSIGN_WORD_RE.match(o)
+                    if m2 and guarded.search(m2.group(1)):
+                        return f"it assigns {m2.group(1)}"
+                w = rest
+                continue
+            if base == "exec":
+                rest = w[1:]
+                while rest and rest[0].startswith("-"):
+                    o = rest.pop(0)
+                    if "c" in o.lstrip("-"):
+                        return "exec -c clears the environment"
+                    if o == "-a" and rest:
+                        rest.pop(0)
+                w = rest
+                continue
+            if base in ("time", "nohup", "nice", "timeout", "stdbuf", "sudo", "command", "builtin", "setsid", "xargs"):
+                w = w[1:]
+                continue
+            if base in _DECLARING_CMDS and any(guarded.search(x) for x in w[1:]):
+                return f"{base} changes {guarded.search(' '.join(w[1:])).group(0)}"
+            if base in _SHELLS:
+                rest = w[1:]
+                while rest and rest[0].startswith("-") and rest[0] != "-c":
+                    rest = rest[1:]
+                if rest[:1] == ["-c"] and len(rest) > 1:
+                    depth += 1
+                    if depth > 6:
+                        return "commands nested too deep to inspect"
+                    try:
+                        pending.extend(_simple_commands(rest[1]))
+                    except ValueError:
+                        return "a nested shell command cannot be split"
+            if base in ("eval", "source", ".") and any(guarded.search(x) for x in w[1:]):
+                return f"{base} changes the environment"
+            break
+    return ""
 
 
 # ----- bash extraction ----------------------------------------------------
@@ -3424,6 +3908,16 @@ def _check_unguarded(payload: dict) -> tuple[bool, str]:
             _emit_code_exec_audit(payload, outcome="blocked", blocked_reason=pin_deny)
             return False, f"path_gate: {pin_deny}"
         snippets = _extract_python_snippets(cmd, exempt)
+        # Bash only: PowerShell has its own grammar ($x = ... is an assignment there), its calls keep the regexes above.
+        more, unresolved = (_python_calls_unresolved(cmd, exempt, payload.get("cwd") if isinstance(payload.get("cwd"), str)
+                                                     else None) if tool == "Bash" else ([], ""))
+        if unresolved:
+            msg = (f"path_gate: AST gate cannot inspect the Python code this command runs: {unresolved}. Name an "
+                   "existing script by its absolute path (or use forge_exec, sandboxed, for LLM-generated code)."
+                   + _pin_hint(cmd))
+            _emit_code_exec_audit(payload, outcome="blocked", blocked_reason=unresolved)
+            return False, msg
+        snippets = snippets + more
         for code, label in snippets:
             safe, reason = _python_ast_check(code)
             if not safe:

@@ -67,7 +67,7 @@ def _bp(world, *args: str, **env: str) -> tuple[int, str]:
     e = dict(sb.env)
     e.pop("CORVIN_PRIVATE_PLUGIN_ROOTS", None)
     e.update({"CORVIN_URL": srv.base, "CORVIN_PLUGIN_SOURCE": str(source), "CORVIN_DIR": str(harness.REPO_ROOT),
-              "BUILD_PLUGIN_PLAN_TRIES": "3"})
+              "BUILD_PLUGIN_PLAN_TRIES": "3", "CORVIN_SENDER_ROLE": "owner"})  # the operator's turn (R2-3)
     e.update(env)
     p = subprocess.run([sys.executable, str(SCRIPT), *args], env=e, capture_output=True, text=True, timeout=600,
                        cwd=str(sb.root))

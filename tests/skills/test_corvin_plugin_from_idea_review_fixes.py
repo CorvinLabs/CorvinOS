@@ -37,8 +37,12 @@ SKILL = "assistant.agent_" + PID
 
 def _env(tmp_path: Path, **extra: str) -> dict:
     e = {k: v for k, v in os.environ.items() if not k.startswith("CORVIN_")}
-    e.update({"CORVIN_URL": "http://127.0.0.1:9", "CORVIN_PLUGIN_SOURCE": str(tmp_path / "plugins")})
+    # the owner's turn by default (review R2-3: the script decides positively on CORVIN_SENDER_ROLE=owner)
+    e.update({"CORVIN_URL": "http://127.0.0.1:9", "CORVIN_PLUGIN_SOURCE": str(tmp_path / "plugins"),
+              "CORVIN_SENDER_ROLE": "owner"})
     e.update(extra)
+    if e.get("CORVIN_SENDER_ROLE") == "":
+        e.pop("CORVIN_SENDER_ROLE")
     return e
 
 
@@ -168,7 +172,7 @@ def test_a_bridge_turn_of_a_non_owner_is_refused(tmp_path):
     rc, out = _run(tmp_path, "preview", "spec.json", spec=GOOD, CORVIN_CHANNEL_ID="discord:123",
                    CORVIN_SENDER_ROLE="member")
     assert rc == 7 and "not the owner" in out, out
-    rc, out = _run(tmp_path, "helpers", CORVIN_CHANNEL_ID="discord:123")
+    rc, out = _run(tmp_path, "helpers", CORVIN_CHANNEL_ID="discord:123", CORVIN_SENDER_ROLE="")
     assert rc == 7, out
     rc, out = _run(tmp_path, "preview", "spec.json", spec=GOOD, CORVIN_CHANNEL_ID="discord:123",
                    CORVIN_SENDER_ROLE="owner")
@@ -185,8 +189,8 @@ def sb(tmp_path, monkeypatch):
     source = tmp_path / "apps" / "plugins"
     monkeypatch.setenv("CORVIN_PRIVATE_PLUGIN_ROOTS", str(source))
     monkeypatch.setenv("CORVIN_PLUGIN_SOURCE", str(source))
-    for k in ("CORVIN_CHANNEL_ID", "CORVIN_SENDER_ROLE"):
-        monkeypatch.delenv(k, raising=False)
+    monkeypatch.delenv("CORVIN_CHANNEL_ID", raising=False)
+    monkeypatch.setenv("CORVIN_SENDER_ROLE", "owner")  # the operator's turn (R2-3: decided positively)
     with console_client(tmp_path / "c") as sandbox:
         sandbox.source = source
         yield sandbox
@@ -455,7 +459,8 @@ def test_a_settings_change_puts_no_field_names_into_the_chain(sb, capsys):
         text = json.dumps(r)
         assert "Annas birthday" not in text and "Gift idea" not in text, text
         d = r.get("details") or {}
-        assert d.get("keys_count_after") == 2 and len(d.get("keys_digest_after", "")) == 16, d
+        assert d.get("keys_count_after") == 2 and isinstance(d.get("keys_changed"), bool), d
+        assert not any(k.startswith("keys_digest") for k in d), d  # R2-9: no reversible digest of the names
         assert "_dropped_fields" not in d, d
     from forge import security_events as se
     assert se.EVENT_SEVERITY["plugin.config_changed"] == "INFO"
@@ -514,13 +519,16 @@ def test_the_capability_map_lists_the_tenants_own_helpers(sb, capsys, monkeypatc
     mod = _bp(sb)
     _build(sb, mod, capsys=capsys)
     assert capability_map.own_helpers(sb.tenant_id) == [("Week Helper", "Draft the weekly note.")]
-    text = capability_map.render_capability_map(tenant_id=sb.tenant_id)
-    assert "Your own helpers" in text and "- Week Helper: Draft the weekly note." in text, text
-    assert "Your own helpers" not in capability_map.render_capability_map(tenant_id="other_tenant")
-    assert "Your own helpers" not in capability_map.render_capability_map()
+    line = '- helper title "Week Helper", job "Draft the weekly note."'
+    text = capability_map.render_capability_map(tenant_id=sb.tenant_id, owner_turn=True)
+    assert "Your own helpers" in text and line in text, text
+    assert "Your own helpers" not in capability_map.render_capability_map(tenant_id="other_tenant", owner_turn=True)
+    assert "Your own helpers" not in capability_map.render_capability_map(owner_turn=True)
+    # R2-1: only for the owner's own turn
+    assert "Your own helpers" not in capability_map.render_capability_map(tenant_id=sb.tenant_id)
     # the console's persona block passes the SESSION's tenant
     from corvin_console import chat_runtime
-    assert "- Week Helper: Draft the weekly note." in chat_runtime._persona_prompt_block(sb.tenant_id)
+    assert line in chat_runtime._persona_prompt_block(sb.tenant_id)
     # a disabled helper is not listed
     assert sb.client.post(f"/v1/console/plugins/{PID}/disable", headers=sb.csrf_headers).status_code == 200
     assert capability_map.own_helpers(sb.tenant_id) == []
@@ -530,12 +538,14 @@ def test_a_run_tells_the_engine_to_show_the_full_result(sb, capsys):
     """Measured on a fresh install (2026-12-06, after C1): in 4 of 6 helper runs the engine put the result only into
     the card (a 200-character field, two attempts) and answered 'I saved a short version' - the user never saw the
     result. The run's own output now ends with the order (show the FULL result, then set) and a result field takes
-    600 characters; this works for helpers built before (their skill body is never rewritten)."""
+    600 characters; this works for helpers built before (their skill body is never rewritten). Round 2 (R2-B2): the
+    result field is written only with --shown <run id>, see test_corvin_plugin_from_idea_round2.py."""
     mod = _bp(sb)
     _build(sb, mod, capsys=capsys)
     assert mod.main(["run", "--plugin", PID]) == 0
     out = capsys.readouterr().out
-    assert out.rstrip().splitlines()[-1].startswith("== Then: do the job and write the FULL result into your answer")
-    assert mod.main(["set", "--plugin", PID, "--field", "Latest result", "--text", "x" * 600]) == 0
-    assert "NOW write the FULL result into your answer" in capsys.readouterr().out
-    assert mod.main(["set", "--plugin", PID, "--field", "Latest result", "--text", "x" * 601]) == 2
+    last = out.rstrip().splitlines()[-1]
+    assert last.startswith("== Then, in this order: 1) do the job and write the FULL result into your answer"), last
+    assert mod.main(["set", "--plugin", PID, "--field", "Latest result", "--text", "x" * 600, "--shown", "none"]) == 0
+    assert "Your answer must contain the FULL result" in capsys.readouterr().out
+    assert mod.main(["set", "--plugin", PID, "--field", "Latest result", "--text", "x" * 601, "--shown", "none"]) == 2

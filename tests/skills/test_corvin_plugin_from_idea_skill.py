@@ -121,7 +121,9 @@ def _run(tmp_path: Path, *args: str, spec: dict | None = None, **env: str):
     if spec is not None:
         (tmp_path / "spec.json").write_text(json.dumps(spec), encoding="utf-8")
     e = {k: v for k, v in os.environ.items() if not k.startswith("CORVIN_")}
-    e.update({"CORVIN_URL": "http://127.0.0.1:9", "CORVIN_PLUGIN_SOURCE": str(tmp_path / "plugins")}, **env)
+    # the owner's turn (review R2-3: the script decides positively on CORVIN_SENDER_ROLE=owner)
+    e.update({"CORVIN_URL": "http://127.0.0.1:9", "CORVIN_PLUGIN_SOURCE": str(tmp_path / "plugins"),
+              "CORVIN_SENDER_ROLE": "owner"}, **env)
     p = subprocess.run([sys.executable, str(SCRIPT), *args], cwd=tmp_path, env=e,
                        capture_output=True, text=True, timeout=60)
     return p.returncode, p.stdout
@@ -162,7 +164,7 @@ def test_unreachable_console_exits_3(tmp_path):
 
 
 def test_missing_checkout_exits_3(tmp_path):
-    e = {"CORVIN_DIR": str(tmp_path / "nowhere")}
+    e = {"CORVIN_DIR": str(tmp_path / "nowhere"), "CORVIN_SENDER_ROLE": "owner"}
     (tmp_path / "spec.json").write_text(json.dumps(GOOD), encoding="utf-8")
     env = {k: v for k, v in os.environ.items() if not k.startswith("CORVIN_")}
     env.update(e)
@@ -400,6 +402,7 @@ def test_helpers_with_a_helper_needs_the_console(tmp_path, monkeypatch):
 def test_helpers_without_a_checkout_exits_3(tmp_path):
     e = {k: v for k, v in os.environ.items() if not k.startswith("CORVIN_")}
     e["CORVIN_DIR"] = str(tmp_path / "nowhere")
+    e["CORVIN_SENDER_ROLE"] = "owner"
     p = subprocess.run([sys.executable, str(SCRIPT), "helpers"], cwd=tmp_path, env=e,
                        capture_output=True, text=True, timeout=60)
     assert p.returncode == 3 and "no Corvin checkout" in p.stdout, p.stdout

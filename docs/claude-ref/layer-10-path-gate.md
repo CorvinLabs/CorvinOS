@@ -263,9 +263,13 @@ skill had dodged the gate with a variable interpreter (`"$PY" script`), which `_
 Python call at all - so ANY generated file run that way was never inspected. `_PY_FILE_RE` now also matches a
 variable in command position (`"$PY"`, `${PY}`, `$PY`, after `;`/`&&`/`|`/`(`/`then`/`do`), `python3.11` and
 `python.exe`; `_extract_python_snippets` strips quotes from the script path before reading it (a quoted path was
-looked up with its quote and skipped). A pinned run of `build_plugin.py` is refused when the command sets, unsets or
-exports `CORVIN_SENDER_ROLE` / `CORVIN_CHANNEL_ID` or uses `env -` (`_PIN_TOOL_REFUSED_RE`): the script decides from
-them whether a bridge sender may drive the operator's console session. Re-pin with
+looked up with its quote and skipped). A pinned run of `build_plugin.py` is refused when the command changes the
+environment the script decides with - `CORVIN_SENDER_ROLE`, `CORVIN_CHANNEL_ID`, `CORVIN_PLUGIN_SOURCE`, `CORVIN_DIR`,
+`CORVIN_URL`, `CORVIN_HOME`, `CORVIN_TENANT_ID`, `BUILD_PLUGIN_*` - by an assignment (also `+=`), a declaring builtin
+(`export`, `declare`/`typeset +x`, `unset`, `readonly`, `local`, `read`, `printf -v`, `eval`, `source`), `env -i/-u/-S`
+or `exec -c` (`_env_tamper`, review R2-3). Judged on COMMAND words only (shlex, every simple command, through `bash -c`):
+the arguments of the script itself are the user's data - round 1 searched the whole text for "export"/"unset" and
+refused every call whose `--text` or `--lesson` carried such a word (R2-B1). Re-pin with
 `sha256sum .claude/skills/corvin-plugin-from-idea/scripts/build_plugin.py` in the same commit as the change.
 Where the pinned file is: the checkout this hook sits in, and - because Claude Code may run the hook from its plugin
 cache (`~/.claude/plugins/cache/...`), where the hook's parents are not the checkout - the checkout behind
@@ -273,12 +277,32 @@ CORVIN_HOME (`<checkout>/.corvin`, proven by `.corvin_repo`; `_session_build_plu
 install: the cached hook copy refused the script (rc 2) until this second location was pinned.
 Tests: `corvin_operator/voice/hooks/test_path_gate_build_plugin_pin.py` (every allowed form has a refused control).
 
+**Every interpreter call, fail closed (review R2-2, 2026-12-06).** Round 1 recognised one more spelling; round 2
+measured sixteen forms that still ran an uninspected file importing `subprocess` (`cd /x && python3 evil.py`,
+`python3 -X dev f.py`, `-W ignore`, `--`, a script without `.py`, `if`/`{ }`/`!`/backticks/`bash -c`/`xargs`,
+`"$PY" -c "$CODE"`, `"$PY" - <<EOF`, a pipe into `"$PY"`, `pypy3`, `uv run`) and that a missing or unreadable script
+was skipped ("do not block on absence"). `_python_calls_unresolved` (Bash only; PowerShell keeps the regexes) splits
+the command like the shell (shlex; every simple command; through subshells, groups, negation, `$( )`, backticks,
+`bash -c`, `eval`, `xargs`, `find -exec` and the wrappers `exec`/`env`/`sudo`/`nice`/`timeout`/`stdbuf`/`time`/
+`nohup`/`command`) and treats as an interpreter `python*`/`pypy*` (any path, version, `.exe`), `uv run`, and a
+variable in command position that is unset or names one (`$EDITOR` set to vim is not Python). It parses the
+interpreter's own options (`-X`/`-W` take an argument, `-c`, `-m`, `--`, `-`) and then: `-m` runs an installed module
+(allowed, as before); `-c CODE` is AST-checked, refused when the code comes from a shell expansion; code on stdin is
+checked when it is a quoted heredoc, a here-string, `< file`, `cat file |` or `echo/printf '...' |`, refused when it is
+an unquoted heredoc with expansions, any other command's output, or xargs input; a script is read and AST-checked
+(any name, not only `*.py`), refused when it is missing, unreadable, over 256 KiB, named through an unset variable, or
+relative after a `cd`/`pushd` (a relative path is otherwise resolved against the payload's `cwd`, not the hook's).
+Unsplittable commands (unbalanced quotes) that start an interpreter are refused. The pinned tools are exempt as
+before. Boundary: this is still a syntactic reading - `source` of a file, a function defined earlier, an alias, or a
+program that starts Python itself are not followed (same-user evasion, see the boundary above).
+Tests: `corvin_operator/voice/hooks/test_path_gate_review_round2.py` (30 refused forms, 20 allowed ones, the payload
+cwd, the guarded environment both ways).
+
 Tests: `corvin_operator/voice/hooks/test_path_gate_pinned_tools.py` (31, each "allowed" case has an unpinned control;
 five deliberate breakages of the mechanism were each caught).
 
-Open, separate from the exception: a **relative** script path (or one after `cd`) is resolved against the hook's
-working directory, and an unfound file is skipped ("do not block on absence"), so the AST gate can be sidestepped by
-choosing a spelling the hook cannot resolve. Not changed here (it would also tighten every legitimate workflow).
+Closed by review R2-2 (above): a relative script path is resolved against the payload's `cwd`, one after `cd` is
+refused, and an unfound or unreadable script is refused instead of skipped.
 
 ## Enabling the hook (operator action — the platform cannot do this for you)
 

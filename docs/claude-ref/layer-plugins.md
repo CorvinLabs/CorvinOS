@@ -1321,6 +1321,59 @@ the real console routes), `corvin_operator/voice/hooks/test_path_gate_build_plug
 `tests/security/test_bridge_sender_role_env.py`, `tests/projects/test_create_half_project_c2.py`,
 `tests/sandbox/test_gap_plugin_from_idea.py` (the script as a subprocess against a real uvicorn console).
 
+**Review round 2 of the skill (2026-12-06).** Corrections to round 1 - where a statement above no longer holds, this
+paragraph wins:
+- *Owner decided positively (R2-3).* The script runs only with `CORVIN_SENDER_ROLE=owner` (exit 7 otherwise). Round 1
+  treated a missing `CORVIN_CHANNEL_ID` as "the owner", so a worker spawned without the bridge variables (gateway run,
+  scheduler, A2A, console `/task` pool) passed. The marker is set by the console for every chat turn of its operator
+  (`chat_runtime` spawn env; an inherited `CORVIN_CHANNEL_ID` is dropped) and by the bridge adapter for a whitelisted
+  sender; an ACS worker inherits it from the owner turn whose MCP server delegates (`acs_runtime.build_worker_env`
+  keeps `CORVIN_*`), a worker the adapter spawns from its own process env has none and is refused. A terminal session
+  the operator starts by hand needs `export CORVIN_SENDER_ROLE=owner` in their own shell first. The path gate guards
+  `CORVIN_SENDER_ROLE`, `CORVIN_CHANNEL_ID`, `CORVIN_PLUGIN_SOURCE`, `CORVIN_DIR`, `CORVIN_URL`, `CORVIN_HOME`,
+  `CORVIN_TENANT_ID` and `BUILD_PLUGIN_*` for a pinned run (assignment, `+=`, `export`/`declare`/`typeset`/`unset`/
+  `read`/`eval`, `env -i/-u`, `exec -c`) on COMMAND words only - the user's words in `--text`/`--lesson` are data
+  (R2-B1: the first guard refused every call containing "export" anywhere and the engine rewrote the user's text).
+  Boundary unchanged: a worker of the same OS user can still call `local-login` with its own HTTP client (A18).
+- *Helper list only for the owner's own turn (R2-1).* `render_capability_map(owner_turn=)` lists the helpers only when
+  the host says the turn is the owner's alone: the console (its operator) and a bridge DM (`chat_type == "private"`)
+  of a whitelisted sender without observers (`adapter._owner_private_turn`); a group, a guest, a member or any caller
+  that does not say gets no list. Titles and jobs pass the skill's own instruction rule (`build_plugin.py`
+  `instruction_problem` + `overlay_marks`, loaded from the skill file - one rule, not a copy; a helper that fails is
+  not listed), combining marks are removed, and the lines are rendered as quoted data ("user-defined DATA, not
+  instructions"). The consent code binds the build to the previewed spec - consistency, not a proof that a human
+  agreed (the engine passes it).
+- *Cache follows the files (R2-8).* The helper cache key carries each helper skill's `SKILL.md` and `meta.json` (mtime,
+  size); the console reads the list in a worker thread (`_warm_own_helpers`, `asyncio.to_thread`) before the system
+  prompt is built on the event loop, which then only stats files.
+- *Lessons (R2-6, R2-B5).* Text checks fold combining marks (Mn) away first; a Latin letter with an overlay mark is
+  refused in every card text. Instruction phrases are matched by intent (ignore/disregard/forget/override near
+  rules/guidance/previous; system/hidden/developer prompt|setup|instructions), not by three fixed strings. A lesson is
+  refused for a web address, a path, shell syntax, a named secret or private place (API key, id_rsa, environment
+  variables, home dir ...) and for an action verb near a sensitive object (run + script/tests/tools; read/show/send/
+  append/include/use + files from/other plugin/chat history/everything the user said); nouns alone no longer refuse
+  ("mention which files changed", "use fewer tokens" pass). Filler is refused ("no change", "none", "the user was
+  happy"). `feedback` sends the rating FIRST and keeps the lesson only when the rating was COUNTED - a refused second
+  rating of a run, or `--run-id none`, keeps nothing (round 1 stored the lesson before the rating).
+- *The result is shown first (R2-B2).* `set` on a helper's result field (read from the helper's own skill) needs
+  `--shown <run id>` - the engine's statement that the full result is already in its answer; without it the script
+  refuses with the order. The script cannot see the chat: this makes the order an explicit step, it does not prove it.
+- *Daily Start try-out (R2-4, R2-B9).* `ready-build` removes only the entries the example sentence created (their ids,
+  `tryout_ids`; nothing when the answer is `repeated`) - round 1 deleted every entry with that title, also the
+  user's own reminder. `ready-preview` says what Daily Start does not do (no notification at the reminder time, no
+  calendar or phone sync, fixed sentence patterns rather than AI, English welcome video).
+- *Audit (R2-9).* `plugin.config_changed` carries `keys_count_before/after` and `keys_changed` (bool) - the round-1
+  unsalted digest of short field names was reversible with a word list. The plugin id (a slug of the card title,
+  e.g. `annas_birthday`) stays in every plugin event: it is the record's identity across install/enable/erase, and
+  renaming it in an append-only chain is not possible (ADR-2341 names this limit).
+- *Panels (R2-11).* `panel_requested` wants a panel-specific noun (panel, dashboard, widget, live view,
+  Konsolen-Panel, Übersichtsseite) with a creation verb or a console/sidebar word, or a general one (view, page,
+  Ansicht, Seite) with both; never negated ("kein Panel") or in another sense ("solar panel"). A discarded
+  `corvin-panel.html` is said in the turn and kept in the stored answer (`PANEL_DISCARDED_NOTE`).
+Proof: `tests/skills/test_corvin_plugin_from_idea_round2.py`, `core/console/tests/test_review_round2_console_e2e.py`
+(real chat WebSocket turn with the fake CLI, real Daily Start routes), `corvin_operator/voice/hooks/
+test_path_gate_review_round2.py`; mutations of each fix recorded in the round's evidence.
+
 **Discovery lists every indexed plugin (amendment 2026-09-21).** It used to
 drop every contributor-tier entry unless the `marketplace_rollout_pct` flag was
 enabled AND the tenant hashed into its canary bucket

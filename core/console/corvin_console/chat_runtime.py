@@ -2136,19 +2136,51 @@ def _console_base_url() -> str:
     return f"http://127.0.0.1:{port}"
 
 
-#: The operator's own message names a panel / dashboard / live view (EN + DE). The system prompt tells the worker
-#: to build a panel only on such a request; this is the same rule in CODE, so a ``corvin-panel.html`` the worker
-#: wrote for any other reason (a prompt injection in a document, a misread wish) is never installed (review A14).
-_PANEL_REQUEST_RE = re.compile(
-    r"\b(?:panels?|dashboards?|live[ -]?(?:view|ansicht)|konsolen-?panel|übersichtsseite)\b", re.IGNORECASE)
+#: The operator's own message asks for a Console panel (EN + DE). The system prompt tells the worker to build a
+#: panel only on such a request; this is the same rule in CODE, so a ``corvin-panel.html`` the worker wrote for any
+#: other reason (a prompt injection in a document, a misread wish) is never installed (review A14).
+#: Review R2-11 measured the first version, a bare word match: "solar panel" and "kein Panel" counted as requests,
+#: "Widget", "Ansicht" and "Seite" did not. Now: a panel-specific noun (panel, dashboard, widget, live view,
+#: Konsolen-Panel, Übersichtsseite) with a creation verb or a console/sidebar context, or a general one (view,
+#: page, Ansicht, Seite) with BOTH; never when negated (no/not/without/kein/nicht/ohne) or in a known other sense.
+_PANEL_OTHER_SENSE_RE = re.compile(
+    r"\b(?:solar|photovoltaic|pv|wall|door|instrument|electrical|breaker|judging|expert)\s*-?panels?\b|"
+    r"\bpanels? (?:discussions?|members?|of (?:experts|judges))\b|\b(?:solarpanel|solarmodul)\w*", re.IGNORECASE)
+_PANEL_STRONG = r"(?:panels?|dashboards?|widgets?|live[ -]?(?:views?|ansicht(?:en)?)|konsolen-?panels?|(?:ü|ue)bersichtsseiten?)"
+_PANEL_WEAK = r"(?:views?|pages?|ansicht(?:en)?|seiten?)"
+_PANEL_CREATE_RE = re.compile(
+    r"\b(?:build|create|make|add|generate|design|set up|give me|i want|i'd like|i would like|i need|can you|could you|"
+    r"bau\w*|erstell\w*|erzeug\w*|mach\w*|leg\w* (?:mir )?(?:ein\w* )?an|f(?:ü|ue)g\w*|gib mir|h(?:ä|ae)tte gern\w*|"
+    r"m(?:ö|oe)chte|brauch\w*|will)\b", re.IGNORECASE)
+_PANEL_CONTEXT_RE = re.compile(r"\b(?:console|konsole|sidebar|seitenleiste|corvin)\b", re.IGNORECASE)
+_PANEL_NEGATION_RE = re.compile(
+    r"\b(?:no|not|don'?t|do not|never|without|instead of|kein\w*|nicht|ohne|nie|statt)\b(?:\W+\w+){0,3}?\W*$",
+    re.IGNORECASE)
 
 
 def panel_requested(prompt: str) -> bool:
-    """True when the operator's message of this turn asks for a panel (named as such)."""
-    return bool(_PANEL_REQUEST_RE.search(prompt or ""))
+    """True when the operator's message of this turn asks for a Console panel (see the rule above)."""
+    text = _PANEL_OTHER_SENSE_RE.sub(" ", prompt or "")
+    has_create = bool(_PANEL_CREATE_RE.search(text))
+    has_context = bool(_PANEL_CONTEXT_RE.search(text))
+    for strong, rx in ((True, _PANEL_STRONG), (False, _PANEL_WEAK)):
+        for m in re.finditer(r"\b" + rx + r"\b", text, re.IGNORECASE):
+            if _PANEL_NEGATION_RE.search(text[max(0, m.start() - 40):m.start()]):
+                continue
+            if (has_create or has_context) if strong else (has_create and has_context):
+                return True
+    return False
 
 
-def _install_generated_panels(tenant_id: str, workdir: "Path", *, requested: bool = True) -> list[dict]:
+#: Shown in the turn when a panel file was discarded because the message asked for none (R2-11): the worker may have
+#: said "I built a panel" - the operator must see that nothing was installed.
+PANEL_DISCARDED_NOTE = ("\n\nNote: a panel file written in this turn was NOT installed, because your message did not "
+                        "ask for a panel. To get one, ask for it explicitly, for example \"build me a panel that "
+                        "shows ...\".")
+
+
+def _install_generated_panels(tenant_id: str, workdir: "Path", *, requested: bool = True,
+                              discarded: "list[str] | None" = None) -> list[dict]:
     """Install any AI-generated Console panels the worker wrote to its workdir
     (ADR-0366). The system prompt tells the worker: to build a panel, write its full
     HTML to ``corvin-panel*.html``. This is the transfer of those files into the
@@ -2156,7 +2188,7 @@ def _install_generated_panels(tenant_id: str, workdir: "Path", *, requested: boo
     file is removed so it is not re-installed on a later turn. Never raises — a panel
     install must not break a chat turn. ``requested=False`` (the operator's message
     named no panel): every such file is consumed and audited as denied, nothing is
-    installed."""
+    installed, and its name is appended to ``discarded`` (the caller tells the operator)."""
     try:
         from .routes.panels import store_panel, slugify, extract_title  # lazy
     except Exception:  # noqa: BLE001
@@ -2202,6 +2234,8 @@ def _install_generated_panels(tenant_id: str, workdir: "Path", *, requested: boo
                     target_id="ai-chat", reason=deny_reason,
                 )
                 f.unlink(missing_ok=True)
+                if not requested and discarded is not None:
+                    discarded.append(f.name)
                 continue
             html = f.read_text(encoding="utf-8", errors="replace")
             if not html.strip():
@@ -2638,6 +2672,17 @@ def _attachment_manifest(sess: WebChatSession) -> str:
 _WEB_CHAT_PERSONA = "assistant"
 
 
+async def _warm_own_helpers(tenant_id: str | None) -> None:
+    """Fill the capability map's helper cache for ``tenant_id`` off the event loop. Never raises."""
+    if _cowork is None or not tenant_id:
+        return
+    try:
+        import capability_map as _cm  # type: ignore  # noqa: PLC0415 - next to resolver on sys.path
+        await asyncio.to_thread(_cm.own_helpers, str(tenant_id))
+    except Exception:  # noqa: BLE001 - the prompt path reads the files itself then
+        pass
+
+
 def _persona_prompt_block(tenant_id: str | None = None) -> str:
     """Resolve the OS-turn persona via cowork and return its system-prompt text
     (``append_system``, with ``system_prompt`` as fallback) as an appendable
@@ -2648,8 +2693,9 @@ def _persona_prompt_block(tenant_id: str | None = None) -> str:
         return ""
     try:
         # the SESSION's tenant: the capability map lists that tenant's own helpers (review C1); the console
-        # serves several tenants, so the process environment is never the answer here
-        merged = _cowork.resolve(_WEB_CHAT_PERSONA, overrides={}, tenant_id=tenant_id)
+        # serves several tenants, so the process environment is never the answer here. owner_turn (R2-1): a
+        # console chat is its operator's (local-login, localhost only) - the one surface that is always the owner.
+        merged = _cowork.resolve(_WEB_CHAT_PERSONA, overrides={}, tenant_id=tenant_id, owner_turn=True)
         if not isinstance(merged, dict):
             return ""
         text = (merged.get("append_system")
@@ -6909,6 +6955,10 @@ async def _stream_turn_impl(
     # system prompt. Behind the ships-dark `vibe_engineering` flag; fail-safe (a
     # CEL error runs the turn without a brief). Invariant I1: the brief only
     # shapes the prompt; the gates still inspect the task text, not the brief.
+    # The capability map's helper list reads the tenant's registry and skill files: done in a worker thread here, so
+    # the system prompt built below (on the event loop) finds it cached and only stats files (R2-8, "Console Event
+    # Loop Stays Free").
+    await _warm_own_helpers(sess.tenant_id)
     _cel_brief_text = ""
     _cel_ran_stage_ids: list[str] = []  # G4: stages that ran this turn, for the outcome loop
     _fg_injected: list[str] = []  # follow-up grading: skill ids the skill block carries
@@ -8798,6 +8848,12 @@ async def _stream_turn_impl(
     # stored OpenAI TTS key to the video JOB process only (``video_producer_api._job_env``), so
     # ``os.environ`` carries nothing to strip (review 2026-10-21, T-0245).
     _spawn_env = {**os.environ, "CORVIN_SESSION_DIR": str(sess.workdir), "CORVIN_TENANT_ID": str(sess.tenant_id)}
+    # Review R2-3: the console chat is the operator's (local-login: localhost only, credential-less), so its worker is
+    # marked as the owner's turn. The corvin-plugin-from-idea script decides POSITIVELY on this marker - a process
+    # without it (gateway run, scheduler, A2A, console /task pool, a hand-started CLI) is refused. A bridge variable
+    # inherited by the console process must not make the turn look like a chat of someone else.
+    _spawn_env["CORVIN_SENDER_ROLE"] = "owner"
+    _spawn_env.pop("CORVIN_CHANNEL_ID", None)
     # ADR-2236: without this the CLI stops a background sub-agent 600 s after the
     # model's last answer, whatever the scope cap says (bg_scope.cli_env).
     if (_bgs_env := _load_bg_scope()) is not None and hasattr(_bgs_env, "cli_env"):
@@ -9546,11 +9602,17 @@ async def _stream_turn_impl(
     # ADR-0366: install any Console panels the worker generated this turn (it writes
     # them to corvin-panel*.html per the system prompt). Done here, in-console, so the
     # panel lands in the store with the tenant's own authority. Best-effort.
+    _discarded_panels: list[str] = []
     try:
         _installed_panels = _install_generated_panels(sess.tenant_id, sess.workdir,
-                                                      requested=panel_requested(prompt))
+                                                      requested=panel_requested(prompt),
+                                                      discarded=_discarded_panels)
     except Exception:  # noqa: BLE001 — never let a panel install break the turn
         _installed_panels = []
+    if _discarded_panels:
+        # shown now AND kept in the stored answer, so a reload still says it (the worker's own text may claim a panel)
+        final_text_parts.append(PANEL_DISCARDED_NOTE)
+        yield {"type": "delta", "text": PANEL_DISCARDED_NOTE}
     for _p in _installed_panels:
         yield {"type": "delta",
                "text": f"\n\n✨ I built a panel — **{_p.get('title', 'Panel')}** — "

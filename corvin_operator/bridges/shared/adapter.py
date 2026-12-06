@@ -2195,7 +2195,7 @@ def _inbox_sender_is_read_only(
     )
 
 
-def _resolve_chat_profile(channel: str, chat_key: str) -> dict:
+def _resolve_chat_profile(channel: str, chat_key: str, *, owner_turn: bool = False) -> dict:
     """Resolve the profile for (channel, chat_key) from bridges/<channel>/settings.json.
     Reads the file fresh (via _load_channel_settings) so
     Profil-changeen without Adapter-Restart sofort greifen.
@@ -2238,7 +2238,7 @@ def _resolve_chat_profile(channel: str, chat_key: str) -> dict:
     persona_name = profile.get("persona")
     if persona_name and _cowork is not None:
         try:
-            merged = _cowork.resolve(persona_name, overrides=profile)
+            merged = _cowork.resolve(persona_name, overrides=profile, **_owner_kw(owner_turn))
             if isinstance(merged, dict) and merged:
                 # persona-name fürs Logging behalten
                 merged.setdefault("persona", persona_name)
@@ -2279,8 +2279,28 @@ def _routing_config(shared_settings: dict, profile: dict) -> dict:
     return out
 
 
+def _owner_kw(owner_turn: bool) -> dict:
+    """``owner_turn=True`` for ``cowork.resolve`` only when it is set (a stub resolver without the keyword still works).
+
+    Review R2-1: the capability map lists the operator's own helpers (titles + jobs) only for a turn that is the
+    owner's alone - a DM of a whitelisted sender, no observers. See ``_owner_private_turn``."""
+    return {"owner_turn": True} if owner_turn else {}
+
+
+def _owner_private_turn(msg: dict, channel: str, chat_key: str, sender, observer_entries) -> bool:
+    """True only for a private chat (``chat_type == "private"``) whose sender is the owner (channel whitelist) and
+    that no observer reads along. Anything unknown is False - the helper list stays out of the prompt."""
+    try:
+        if msg.get("chat_type") != "private" or observer_entries or not sender:
+            return False
+        import roles as _roles  # noqa: PLC0415
+        return _roles.effective_role(channel, str(chat_key), str(sender)) == "owner"
+    except Exception:  # noqa: BLE001 - unresolvable: not the owner's
+        return False
+
+
 def _apply_persona_identity(channel: str, chat_key: str,
-                            profile: dict, shared_settings: dict) -> dict:
+                            profile: dict, shared_settings: dict, *, owner_turn: bool = False) -> dict:
     """Give every turn a persona identity. There is no routing (ADR-0537): a
     pinned chat keeps its pinned name, every other chat gets the configured
     fallback persona. Both carry the one capability profile, and both mark the
@@ -2293,12 +2313,12 @@ def _apply_persona_identity(channel: str, chat_key: str,
     when a turn was returned untouched."""
     cfg = _routing_config(shared_settings, profile)
     if profile.get("persona"):
-        return _pinned_identity(profile, cfg)
-    return _fallback_identity(profile, cfg, "fallback persona (no routing)")
+        return _pinned_identity(profile, cfg, owner_turn=owner_turn)
+    return _fallback_identity(profile, cfg, "fallback persona (no routing)", owner_turn=owner_turn)
 
 
 def _fallback_identity(profile: dict, cfg: dict, why: str, *,
-                       persona: str | None = None, confidence: float = 0.0) -> dict:
+                       persona: str | None = None, confidence: float = 0.0, owner_turn: bool = False) -> dict:
     """The profile, marked as routed to *persona* (default: the configured
     fallback), carrying that identity's capability profile.
 
@@ -2324,7 +2344,7 @@ def _fallback_identity(profile: dict, cfg: dict, why: str, *,
                      for k in ("allowed_tools", "disallowed_tools", "permission_mode"))
     if _cowork is not None and not restricted and cfg.get("mode") != "off":
         try:
-            resolved = _cowork.resolve(name, overrides=profile)
+            resolved = _cowork.resolve(name, overrides=profile, **_owner_kw(owner_turn))
             if isinstance(resolved, dict) and resolved.get("_persona"):
                 base = {**profile, **resolved}
         except Exception as e:  # noqa: BLE001
@@ -2333,7 +2353,7 @@ def _fallback_identity(profile: dict, cfg: dict, why: str, *,
             "_auto_routed_confidence": confidence}
 
 
-def _pinned_identity(profile: dict, cfg: dict) -> dict:
+def _pinned_identity(profile: dict, cfg: dict, *, owner_turn: bool = False) -> dict:
     """A chat pinned to a persona NAME keeps that name (the attribution namespace)
     and gets the same single capability profile as every other turn (ADR-0537, T-0101).
 
@@ -2351,7 +2371,7 @@ def _pinned_identity(profile: dict, cfg: dict) -> dict:
     for source in (pinned, cfg.get("fallback_persona") or "assistant"):
         try:
             # capabilities from `source`'s file, bound to the PINNED namespace
-            resolved = _cowork.resolve(source, overrides=profile, identity=pinned)
+            resolved = _cowork.resolve(source, overrides=profile, identity=pinned, **_owner_kw(owner_turn))
         except Exception as e:  # noqa: BLE001
             log(f"capability profile {source!r} unavailable: {e}")
             continue
@@ -13818,13 +13838,14 @@ def process_one(inbox_file: Path, settings: dict) -> None:
 
     # Per-Chat-Profil frisch aus bridges/<channel>/settings.json read, so that
     # changeen without Adapter-Restart sofort take effect (Hot-Reload).
-    profile = _resolve_chat_profile(channel, chat_key)
+    _owner_turn = _owner_private_turn(msg, channel, chat_key, sender, observer_entries)
+    profile = _resolve_chat_profile(channel, chat_key, owner_turn=_owner_turn)
 
     # Auto-Routing (layer 5): wenn keine Persona gepinnt + Router available,
     # lass Haiku entscheiden welche Spezial-Persona passt. Bei Unsicherheit
     # → Allrounder. Wed hier vor dem Logging/Spawnen angewandt, so that das
     # Log already die finale Persona zeigt.
-    profile = _apply_persona_identity(channel, chat_key, profile, settings)
+    profile = _apply_persona_identity(channel, chat_key, profile, settings, owner_turn=_owner_turn)
 
     # Phase 1 — Outcome-grounded grading. If the previous turn auto-graded
     # any skills, check whether THIS turn's text carries an approval /

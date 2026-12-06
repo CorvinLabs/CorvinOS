@@ -6114,8 +6114,10 @@ _EVENT_ALLOWLIST: dict[str, frozenset[str]] = {
     # ``op:<12 hex>`` SHA-256 fingerprint (trust.operator_ref). The plugin digest
     # identifies what was trusted.
     "plugin.consent_granted": frozenset({"tenant_id", "plugin_id", "digest", "operator_ref"}),
+    # core/plugins/corvin_plugins/state.py - counts and a changed-flag only; never key names or a digest of them
+    # (a card's field names are the user's text; an unsalted digest of short names is reversible, review R2-9).
     "plugin.config_changed": frozenset({"tenant_id", "plugin_id", "keys_count_before", "keys_count_after",
-                                        "keys_digest_before", "keys_digest_after"}),
+                                        "keys_changed"}),
     # forge/tenant_migrate.py — fixed directory names, a count, the method.
     "tenant.path_migrated": frozenset({"tenant_id", "method", "subdirs", "subdir_count"}),
     # core/audit/durability.py — counts and the truncation offset; ``errors``

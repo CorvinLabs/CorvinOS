@@ -432,7 +432,7 @@ def list_available() -> list[dict]:
 
 
 def resolve(name: str, overrides: dict | None = None, *, identity: str | None = None,
-            tenant_id: str | None = None) -> dict:
+            tenant_id: str | None = None, owner_turn: bool = False) -> dict:
     """Persona laden + chat_profile-Overrides reinmergen.
 
     Skalare (permission_mode, append_system, model): overrides gewinnt.
@@ -540,7 +540,10 @@ def resolve(name: str, overrides: dict | None = None, *, identity: str | None = 
     # resolved forge_enabled/skill_forge_enabled/delegate_enabled/
     # orchestration_enabled flags off `out` and describe only what THIS
     # persona actually has, not a one-size-fits-all map.
-    out = _inject_capability_awareness(out, ident, name, tenant_id=tenant_id)
+    # owner_turn (review R2-1): the capability map lists the tenant's own helpers (titles + jobs: private content)
+    # only for a turn its host knows to be the OWNER's alone - the console's operator, a bridge DM of a whitelisted
+    # sender. Default False: a group chat, a guest, a member or an unknown caller never sees them.
+    out = _inject_capability_awareness(out, ident, name, tenant_id=tenant_id, owner_turn=owner_turn)
 
     # Layer-14 LDD section: persona preset/delta + chat-profile overrides.
     # Result lives directly on the merged profile dict, where the bridge
@@ -934,7 +937,7 @@ def _inject_delegate_capability(merged: dict, persona_name: str, source: str | N
 
 
 def _inject_capability_awareness(merged: dict, persona_name: str, source: str | None = None, *,
-                                 tenant_id: str | None = None) -> dict:
+                                 tenant_id: str | None = None, owner_turn: bool = False) -> dict:
     """ADR-0190 — inject the self-aware capability map when the persona
     opts in via ``capability_aware: true``.
 
@@ -1002,6 +1005,7 @@ def _inject_capability_awareness(merged: dict, persona_name: str, source: str | 
         # whose own helpers the map lists (review C1): the caller's tenant when it names one (the console passes the
         # session's), else this process's tenant - a bridge adapter serves exactly one.
         tenant_id=_tid,
+        owner_turn=owner_turn,
     )
     _ensure_brief(out, brief)
     return out
