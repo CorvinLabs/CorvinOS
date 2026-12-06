@@ -45,6 +45,32 @@ def test_a_long_title_gets_a_project_id_the_console_accepts(sb, capsys):
     assert len(prj) <= 28
 
 
+def test_the_check_tolerates_a_host_without_floating(monkeypatch, capsys):
+    """An older host reports no ``floating``: the task-board line is then the plain kb.ok == entries check."""
+    mod = _mod()
+    monkeypatch.setattr(mod, "_ensure_project", lambda c, pid, title: None)
+    for state, want in (({"kb_target": "project:daily-start", "kb": {"ok": 2}, "entries": [{}, {}]}, "OK"),
+                        ({"kb_target": "project:daily-start", "kb": {"ok": 1}, "entries": [{}, {}]}, "MISSING"),
+                        ({"kb_target": "project:daily-start", "kb": {"ok": 1, "pending": 1}, "floating": 1,
+                          "entries": [{}, {"floating": True}]}, "OK")):
+        class Stub:
+            base = "http://stub"
+
+            def call(self, method, path, body=None, timeout=60, _st=state):
+                if path.endswith("/examples"):
+                    return 201, {"created": 2, "state": {}}
+                if path.endswith("/welcome-video"):
+                    return 201, {"sid": "s"}
+                if path.endswith("/command"):
+                    return 201, {"reply": "ok", "entries": [{"id": "e1", "title": "T"}]}
+                if path.endswith("/sync"):
+                    return 200, {"state": _st}
+                return 200, {}
+        mod.cmd_ready_build(Stub(), "daily-start", "en")
+        line = next(ln for ln in capsys.readouterr().out.splitlines() if "task board:" in ln)
+        assert line.startswith(want), (state, line)
+
+
 @pytest.mark.parametrize("pid, want", [
     ("legacy_module_refactoring_plan", "legacy-module-refactoring"),
     ("week_card", "week-card"),
@@ -151,7 +177,8 @@ def test_nothing_carries_the_hosts_zone_and_floating_examples_are_not_missing(ca
         # Daily Start 1.2.2 keeps the example reminder floating (out of the KB) until the browser sends its zone:
         # counted as expected and said - the line is OK exactly when every other entry is in the KB
         if st.get("floating"):
-            assert "1 floating example follows when you open the panel" in line, line
+            assert ("1 example waits for the panel's time zone and is written to the task board when the panel is "
+                    "first opened") in line, line
         ok_kb = (st.get("kb") or {}).get("ok", 0) + int(st.get("floating") or 0) == len(st.get("entries") or [])
         assert line.startswith("OK") is (st.get("kb_target") is not None and ok_kb), (line, st.get("kb"))
 

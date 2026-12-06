@@ -1317,8 +1317,9 @@ def cmd_ready_build(c: Console, name: str, lang: str) -> int:
     entries = s.get("entries") or []
     # Daily Start 1.2.2: an example seeded without the person's zone is "floating" - not in the knowledge base until
     # the panel fixes it in the browser's zone (R3-B5). Counted as expected here, and said, not reported as missing.
-    floating = sum(1 for e in entries if isinstance(e, dict) and e.get("floating")
-                   and (e.get("kb") or {}).get("state") != "ok")
+    # ``state.floating`` (1.2.2+); an older host has neither the count nor the flag - then 0
+    floating = s.get("floating") if isinstance(s.get("floating"), int) else sum(
+        1 for e in entries if isinstance(e, dict) and e.get("floating") and (e.get("kb") or {}).get("state") != "ok")
     checks = [
         ("panel: the example sentence was already tried in an earlier build (its try-out entry was removed then)",
          True) if tried_before else
@@ -1327,8 +1328,9 @@ def cmd_ready_build(c: Console, name: str, lang: str) -> int:
                               for e in entries if isinstance(e, dict))),
         (f"panel: marked examples ({s.get('examples')} shown)", bool(s.get("examples_seeded"))),
         (f"task board: every entry in the knowledge base ({s.get('kb_target')})"
-         + (f" - {floating} floating example{'s' if floating != 1 else ''} follow{'s' if floating == 1 else ''} "
-            "when you open the panel (in your browser's time zone)" if floating else ""),
+         + (f" - {floating} example{'s' if floating != 1 else ''} wait{'s' if floating == 1 else ''} for the "
+            "panel's time zone and {} written to the task board when the panel is first opened".format(
+                "is" if floating == 1 else "are") if floating else ""),
          s.get("kb_target") is not None and (s.get("kb") or {}).get("ok", 0) + floating == len(entries)),
         (f"chats: the chat '{r['title']}' exists",
          any(x.get("sid") == s.get("talk_sid") and x.get("title") == r["title"] for x in chats)),

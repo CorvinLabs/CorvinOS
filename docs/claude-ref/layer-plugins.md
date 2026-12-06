@@ -1377,7 +1377,7 @@ paragraph wins:
   the person is) and out of the knowledge base until the panel sends the browser's zone on its first load; a zone on
   the sentence would pin the floating examples in the host's zone (`POST /command` with `tz` pins them), and the
   sentence's entry is a try-out removed after the check. The check counts a floating example as expected ("1
-  floating example follows when you open the panel") instead of a missing knowledge-base entry. An older host puts
+  example waits for the panel's time zone and is written to the task board when the panel is first opened") instead of a missing knowledge-base entry. An older host puts
   the examples in its own zone, as the round-2 script effectively did there.
 - *Project id (R3-B3).* The console allows 28 characters (`routes/projects.py`); the script now validates an explicit
   `project_id` against 28 and derives one from a longer plugin id by cutting at a word end (`project_id_for`:
