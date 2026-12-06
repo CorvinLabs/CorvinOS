@@ -295,8 +295,13 @@ relative after a `cd`/`pushd` (a relative path is otherwise resolved against the
 Unsplittable commands (unbalanced quotes) that start an interpreter are refused. The pinned tools are exempt as
 before. Boundary: this is still a syntactic reading - `source` of a file, a function defined earlier, an alias, or a
 program that starts Python itself are not followed (same-user evasion, see the boundary above).
+A `>` inside quotes is no redirect (`_mask_quoted_text`): measured on the round-2 fresh install, a helper result in
+`--text` ("cache never expires -> memory grows") was read as `> memory`, which under a session cwd in the tenant is a
+protected path, and the card was not written. The redirect operator is found on the command with quoted text masked
+(single quotes always; double quotes unless they hold `$( )` or backticks, which the shell runs), the target is read
+from the original. Note that relative write targets still resolve against the hook's process cwd.
 Tests: `corvin_operator/voice/hooks/test_path_gate_review_round2.py` (30 refused forms, 20 allowed ones, the payload
-cwd, the guarded environment both ways).
+cwd, the guarded environment both ways, a quoted arrow vs four real redirects).
 
 Tests: `corvin_operator/voice/hooks/test_path_gate_pinned_tools.py` (31, each "allowed" case has an unpinned control;
 five deliberate breakages of the mechanism were each caught).

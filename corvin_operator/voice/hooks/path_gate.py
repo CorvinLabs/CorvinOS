@@ -3109,6 +3109,31 @@ def _fail_closed_message(cmd: str) -> str:
     )
 
 
+def _mask_quoted_text(cmd: str) -> str:
+    """``cmd`` with the text inside quotes replaced by ``_`` (same length, quotes kept): a ``>`` there is data, not
+    a redirect. Single-quoted text always; double-quoted text only when it holds no ``$(`` or backtick (the shell
+    runs those, so a redirect inside them is real and stays visible). A backslash-escaped quote is kept as is."""
+    out = list(cmd)
+    i, n = 0, len(cmd)
+    while i < n:
+        ch = cmd[i]
+        if ch == "\\":
+            i += 2
+            continue
+        if ch in ("'", '"'):
+            j = i + 1
+            while j < n and cmd[j] != ch:
+                j += 2 if (ch == '"' and cmd[j] == "\\") else 1
+            body = cmd[i + 1:min(j, n)]
+            if ch == "'" or ("$(" not in body and "`" not in body):
+                for k in range(i + 1, min(j, n)):
+                    out[k] = "_"
+            i = j + 1
+            continue
+        i += 1
+    return "".join(out)
+
+
 def _bash_targets(cmd: str, *, powershell: bool = False) -> tuple[list[str], bool]:
     """Return (target_paths, fail_closed).
 
@@ -3219,11 +3244,15 @@ def _bash_targets(cmd: str, *, powershell: bool = False) -> tuple[list[str], boo
     if _INLINE_INTERP_RE.search(cmd) and _looks_protected(cmd):
         return [], True
 
-    for m in _REDIRECT_RE.finditer(cmd):
+    _masked = _mask_quoted_text(cmd)
+    for m in _REDIRECT_RE.finditer(_masked):
         # Strip surrounding quotes: `> "$HOME/.corvin/audit.jsonl"` captured the
         # quotes as literal path chars, so _abs treated the leading `"` as a
         # non-absolute token that never matched the protected tree (bypass C).
-        targets.append(m.group(1).strip("'\""))
+        # The operator is found on the MASKED text (a `>` inside quotes is no redirect, review R2 E2E: a
+        # helper result "cache never expires -> memory grows" was read as `> memory`), the target is read
+        # from the original at the same span.
+        targets.append(cmd[m.start(1):m.end(1)].strip("'\""))
     for m in _PY_OPEN_RE.finditer(cmd):
         targets.append(m.group(1))
 

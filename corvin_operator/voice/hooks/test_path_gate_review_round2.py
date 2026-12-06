@@ -170,3 +170,34 @@ def test_the_users_words_in_arguments_are_data(args):
     cmd = f"python3 {SCRIPT} " + (args if args.split()[0] in ("feedback", "set") else "set " + args)
     ok, reason = _check(cmd)
     assert ok, reason
+
+
+# ------------------------------------------------------------------ a `>` inside quotes is data (fresh install, R2)
+def test_an_arrow_inside_a_quoted_argument_is_no_redirect(tmp_path, monkeypatch):
+    """Measured on the round-2 fresh install: a helper result "cache never expires -> memory grows" in --text was
+    read as a redirect to `memory`, which under a session cwd in the tenant is protected - the set was refused. The
+    operator is now found outside quotes only; real redirects keep being caught, also with a quoted target and
+    inside a double-quoted $( )."""
+    cwd = pg._corvin_home() / "tenants" / "_default" / "sessions" / "web_r2"   # a console session's cwd
+    cwd.mkdir(parents=True, exist_ok=True)
+    assert pg.is_protected_path(str(cwd / "memory"))       # positive control: `> memory` here WOULD be refused
+    monkeypatch.chdir(cwd)                                   # the hook process runs in the session's cwd
+    assert not _check("echo x > memory", cwd=cwd)[0]         # ... and a real redirect there is refused
+    text = "1) Cache never expires -> memory grows; use TTL. 2) except swallows error > log it"
+    ok, reason = _check(f'python3 {SCRIPT} set --plugin week_helper --field "Latest result" --text "{text}" --shown none',
+                        cwd=cwd)
+    assert ok, reason
+    ok, reason = _check(f"echo '{text}'", cwd=cwd)
+    assert ok, reason
+
+
+@pytest.mark.parametrize("form", [
+    "echo x > {v}",
+    'echo x > "{v}"',
+    "echo x 2>'{v}'",
+    'echo "$(echo x > {v})"',
+])
+def test_a_real_redirect_is_still_caught(form):
+    cmd = form.format(v=pg._vault_path())
+    ok, reason = _check(cmd)
+    assert not ok, (cmd, reason)
