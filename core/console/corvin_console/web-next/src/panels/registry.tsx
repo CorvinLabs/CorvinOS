@@ -253,7 +253,7 @@ export function generateNavGroupsFromRegistry(panels: readonly ConsolePanel[]): 
   // Define group metadata (order, label, collapsible, defaultOpen)
   const groupMeta: Record<string, { label?: string; order: number; collapsible?: boolean; defaultOpen?: boolean }> = {
     primary: { order: 0 },
-    marketplace: { label: "Marketplace", order: 1, collapsible: true, defaultOpen: true },
+    marketplace: { label: "Plugins", order: 1, collapsible: true, defaultOpen: true },
     messaging: { label: "Messaging", order: 3 },
     intelligence: { label: "Assistant", order: 4 },
     build: { label: "Build", order: 5, collapsible: true, defaultOpen: true },

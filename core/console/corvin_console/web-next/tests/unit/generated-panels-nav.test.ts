@@ -3,11 +3,11 @@
  * "Your panels" group. Rule under test: attachGeneratedPanels (layout.tsx).
  */
 import { describe, it, expect } from "vitest";
-import { attachGeneratedPanels } from "@/components/layout";
+import { attachGeneratedPanels, NAV_GROUPS } from "@/components/layout";
 
 const Icon = () => null;
 const marketplace = () => ({
-  id: "marketplace", label: "Marketplace", collapsible: true, defaultOpen: true,
+  id: "marketplace", label: "Plugins", collapsible: true, defaultOpen: true,
   items: [{ to: "/app/marketplace", label: "Marketplace", icon: Icon }],
 });
 const primary = () => ({ id: "primary", items: [{ to: "/app/chat", label: "Chat", icon: Icon }] });
@@ -31,7 +31,7 @@ describe("attachGeneratedPanels", () => {
   it("still lands in Marketplace when that group is missing, so the entry never disappears", () => {
     const out = attachGeneratedPanels([primary()], [{ id: "solo", title: "Solo" }]);
     const mk = out.find((g) => g.id === "marketplace");
-    expect(mk?.label).toBe("Marketplace");
+    expect(mk?.label).toBe("Plugins");
     expect(mk?.items.map((i) => i.to)).toEqual(["/app/solo"]);
   });
 
@@ -48,5 +48,14 @@ describe("attachGeneratedPanels", () => {
     expect(attachGeneratedPanels(input, [])).toEqual(input);
     attachGeneratedPanels(input, [{ id: "x", title: "X" }]);
     expect(JSON.stringify(input.map((g) => g.items.length))).toBe(snapshot);
+  });
+
+  it("the shipped sidebar names the group 'Plugins' (its id stays 'marketplace') and has no 'Your panels' group", () => {
+    const g = NAV_GROUPS.find((x) => x.id === "marketplace");
+    expect(g?.label).toBe("Plugins");
+    expect(g?.items.map((i) => i.to)).toContain("/app/marketplace");   // the page itself is still called Marketplace
+    expect(NAV_GROUPS.map((x) => x.id)).not.toContain("ai-panels");
+    expect(NAV_GROUPS.map((x) => x.label)).not.toContain("Your panels");
+    expect(NAV_GROUPS.map((x) => x.label)).not.toContain("Marketplace");
   });
 });

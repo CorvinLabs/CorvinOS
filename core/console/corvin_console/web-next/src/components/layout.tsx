@@ -154,7 +154,7 @@ const _ICON_MAP: Record<string, React.ComponentType<{ className?: string }>> = {
 // Legacy hardcoded NAV_GROUPS for now (fallback while panels are being migrated)
 // TODO (2026-09-15): fully replace with generateNavGroupsFromRegistry(PANELS)
 // once all panel nav metadata is complete
-const NAV_GROUPS: NavGroup[] = [
+export const NAV_GROUPS: NavGroup[] = [
   {
     id: "primary",
     items: [
@@ -186,7 +186,7 @@ const NAV_GROUPS: NavGroup[] = [
   // installed plugins' console panels append here and leave on uninstall.
   {
     id: "marketplace",
-    label: "Marketplace",
+    label: "Plugins",
     collapsible: true,
     defaultOpen: true,
     items: [
@@ -487,7 +487,7 @@ export function attachGeneratedPanels(
   if (items.length === 0) return out;
   let target = out.find((g) => g.id === "marketplace");
   if (!target) {
-    target = { id: "marketplace", label: "Marketplace", collapsible: true, defaultOpen: true, items: [] };
+    target = { id: "marketplace", label: "Plugins", collapsible: true, defaultOpen: true, items: [] };
     out.push(target);
   }
   target.items.push(...items);

@@ -545,7 +545,7 @@ def _get_nav_groups(panels: list[dict], flags: dict[str, bool]) -> list[dict]:
         },
         {
             "id": "marketplace",
-            "label": "Marketplace",
+            "label": "Plugins",
             "collapsible": True,
             "defaultOpen": True,
             "items": [{"panel_id": "plugins"}] + plugin_items,
