@@ -47,13 +47,16 @@ closes is direct Claude tool calls bypassing the MCP server.
 """
 from __future__ import annotations
 
-import json
-import os
-import re
-import shlex
-import sys
 import time
-from pathlib import Path
+
+_MODULE_T0 = time.monotonic()   # review R5-2: the hook's time budget counts from its start, not from check()
+
+import json  # noqa: E402
+import os  # noqa: E402
+import re  # noqa: E402
+import shlex  # noqa: E402
+import sys  # noqa: E402
+from pathlib import Path  # noqa: E402
 
 # ADR-0141 Tier 3 — capability version, parsed (without import) by
 # security_capabilities.bootstrap_core_capabilities() to register this
@@ -648,6 +651,8 @@ def is_protected_path(path: str | Path) -> bool:
         return True
     if _is_claude_plugins_path(abs_str):
         return True
+    if _is_pinned_tool_dir_path(abs_p, abs_str):
+        return True
 
     home = _corvin_home()
     home_str = _ref(home)
@@ -1062,9 +1067,10 @@ def _checkout_root() -> Path:
 #:   sha256sum .claude/skills/corvin-plugin-from-idea/scripts/build_plugin.py
 #: tests/skills/test_corvin_plugin_from_idea_skill.py::test_build_plugin_pin_matches_the_shipped_script fails while
 #: the two differ. Any interpreter may run it (python3, Corvin's own venv python on a host without python3 on the
-#: PATH): the pin is on the SCRIPT path and bytes, not on the interpreter.
+#: PATH): the pin is on the SCRIPT path and bytes, not on the interpreter. Re-pinned 2026-12-07 (review R5-6: the
+#: "Lesson kept" line is printed after the save). Its directory must hold nothing else (R5-1, _pin_dir_hazard).
 _BUILD_PLUGIN_PIN: dict[str, str] = {
-    "build_plugin.py": "dcf8a753a101a7a7e27a6e6d703967df27bde75d5285e7b56e910a754c210695",
+    "build_plugin.py": "3f055d10ee37dbf6e455874f6df1f3f8364feacdf866feacbb82f011fbbecf8c",
 }
 _BUILD_PLUGIN_REL = (".claude", "skills", "corvin-plugin-from-idea", "scripts", "build_plugin.py")
 
@@ -1129,6 +1135,54 @@ def _session_build_plugin_pins() -> dict[str, dict[str, str]]:
 def _pinned_tools() -> dict[str, dict[str, str]]:
     """Static table + this session's KB and checkout locations (the static table wins on a collision)."""
     return {**_session_kb_pins(), **_session_build_plugin_pins(), **_PINNED_PYTHON_TOOLS}
+
+
+_PIN_DIRS_CACHE: dict = {}
+
+
+def _pinned_tool_dirs() -> list[tuple[str, dict[str, str], bool]]:
+    """(directory in _abs form, bundle, strict) of every pinned tool of this session. Cached per environment: it is
+    asked for every write target."""
+    key = tuple(os.environ.get(v, "") for v in ("CORVIN_HOME", "CORVIN_TENANT_ID", "CORVIN_ACS_TENANT_ID",
+                                                  "CORVIN_KB_REPO", "HOME"))
+    hit = _PIN_DIRS_CACHE.get(key)
+    if hit is not None:
+        return hit
+    out: list[tuple[str, dict[str, str], bool]] = []
+    for script, bundle in _pinned_tools().items():
+        try:
+            d = str(_abs(Path(script).parent)).rstrip(os.sep)
+        except Exception:  # noqa: BLE001
+            continue
+        out.append((d, bundle, Path(script).name in _PIN_STRICT_DIR_TOOLS))
+    _PIN_DIRS_CACHE.clear()
+    _PIN_DIRS_CACHE[key] = out
+    return out
+
+
+def _is_pinned_tool_dir_path(abs_p: Path, abs_str: str) -> bool:
+    """A write that would put code beside a pinned tool, where Python imports it from (review R5-1): anything in
+    build_plugin.py's directory; next to kb.py a name that shadows a module the engine imports (standard library,
+    yaml, the pinned modules themselves in any form) and the pinned modules' cache files. Other files in the KB's
+    scripts/ directory stay writable."""
+    sep = os.sep
+    for d, bundle, strict in _pinned_tool_dirs():
+        if not (abs_str == d or abs_str.startswith(d + sep)):
+            continue
+        rel = abs_str[len(d):].lstrip(sep).split(sep)
+        if strict:
+            return True
+        if not rel or rel == [""]:
+            return False   # the directory itself (`ls`, a find root): the leaves decide
+        first = rel[0]
+        shadow = _pin_shadow_names(bundle)
+        if first == "__pycache__":
+            # the cache directory itself stays removable (`rm -rf scripts/__pycache__`); a forged file in a
+            # replaced one is caught when the tool runs (_pin_dir_hazard)
+            return len(rel) > 1 and _import_key(rel[1]) in {Path(n).stem for n in bundle}
+        if _import_key(first) in shadow:
+            return True
+    return False
 
 # PYTHON*= re-routes interpreter start-up (PYTHONPATH, PYTHONSTARTUP, PYTHONHOME, ...) and stays refused. The four
 # variables below only change stream encoding / buffering / bytecode caching, load no code, and are what a session
@@ -1218,8 +1272,155 @@ def _pinned_tool_gate(cmd: str) -> tuple[frozenset[str], str]:
             if not hmac.compare_digest(got, want):
                 return frozenset(), (f"pinned tool file {name!r} changed (sha256 mismatch); review it, then "
                                      f"update the pin in path_gate.py")
+        why = _pin_dir_hazard(base, bundle, strict=Path(_pin_key(script)).name in _PIN_STRICT_DIR_TOOLS)
+        if why:
+            return frozenset(), f"pinned tool {script!r} refused: {why}"
         exempt.add(script)
     return frozenset(exempt), ""
+
+
+# ----- the pinned tool's DIRECTORY (review R5-1) -------------------------------------------------------------------
+# The sha256 pin covers the bytes of the pinned files, but Python runs more than those: it puts the script's own
+# directory FIRST on sys.path (kb.py also inserts it itself), ahead of the standard library. A `json.py` next to
+# build_plugin.py, or a `yaml.py` / `re.py` / `kb_lib.so` / `kb_lib/` package next to kb.py, is imported instead of
+# the real module and runs unchecked under the pin's exemption (measured: marker SHADOW_RAN_UNCHECKED). And a
+# timestamp .pyc in `__pycache__/` whose header carries the source's mtime and size is loaded INSTEAD of the verified
+# source without ever reading it (measured: marker PYC_RAN). So before the exemption holds:
+#   * build_plugin.py (strict): nothing may sit beside it but the pinned file and a `__pycache__/` holding only
+#     `build_plugin.*.pyc` (a script run as `__main__` is never loaded from its own cache, so those are inert);
+#   * kb.py: no entry whose import name is a standard-library module, a module the pinned engine imports (yaml) or
+#     one of the pinned modules in another form (`kb_lib.so`, `kb_lib/`, `kb_lib.pyc`);
+#   * `__pycache__/<pinned module>.*.pyc` that Python would accept is kept only when it is byte-for-byte what this
+#     interpreter compiles from the VERIFIED source; any other accepted one (forged, another Python version, hash
+#     based) is deleted - a cache file, Python rebuilds it on the next import. A deletion that fails refuses.
+# Writes to those names are protected paths as well (is_protected_path -> _is_pinned_tool_dir_path). Residual risk
+# (stated, not hidden): like the source hash, this is checked when the hook runs, not when Python opens the files;
+# and installed packages / user site-packages / .pth files are outside this check (layer-10-path-gate.md).
+_PIN_STRICT_DIR_TOOLS = frozenset({"build_plugin.py"})
+#: Top-level modules the pinned kb engine imports besides the standard library and its own files. Derived from the
+#: pinned bytes; corvin_operator/voice/hooks/test_path_gate_review_round5.py fails when a re-pin imports something new.
+_KB_ENGINE_EXTRA_IMPORTS = frozenset({"yaml", "cython_runtime"})
+_STARTUP_IMPORTS = frozenset({"sitecustomize", "usercustomize", "__main__"})
+_PIN_DIR_MAX_ENTRIES = 2000
+
+
+def _import_key(name: str) -> str:
+    """The module name a directory entry would be imported as (``json.py`` / ``json.cpython-312-x86_64-linux-gnu.so``
+    / ``json.pyc`` / ``json/`` -> ``json``)."""
+    return name.split(".", 1)[0]
+
+
+_SHADOW_CACHE: dict = {}
+
+
+def _pin_shadow_names(bundle: dict[str, str]) -> frozenset[str]:
+    key = frozenset(bundle)
+    hit = _SHADOW_CACHE.get(key)
+    if hit is None:
+        stems = {Path(n).stem for n in bundle}
+        hit = frozenset(set(sys.stdlib_module_names) | _KB_ENGINE_EXTRA_IMPORTS | _STARTUP_IMPORTS | stems)
+        _SHADOW_CACHE[key] = hit
+    return hit
+
+
+def _pyc_accepted(pyc: bytes, src_stat: os.stat_result) -> bool:
+    """Would an importer use this cache file for that source? Only the 16-byte header is read (never unmarshalled):
+    a timestamp pyc is used when its mtime and size match the source, a hash-based one is (checked: when its hash
+    matches, which this hook cannot compute for every Python version) - so it is counted as used."""
+    if len(pyc) < 16:
+        return False
+    flags = int.from_bytes(pyc[4:8], "little")
+    if flags == 0:
+        return (int.from_bytes(pyc[8:12], "little") == (int(src_stat.st_mtime) & 0xFFFFFFFF)
+                and int.from_bytes(pyc[12:16], "little") == (src_stat.st_size & 0xFFFFFFFF))
+    return True
+
+
+def _pyc_is_verified_build(pyc: bytes, src: Path, src_data: bytes, src_stat: os.stat_result) -> bool:
+    """True when ``pyc`` is exactly what THIS interpreter writes for the verified source (same magic, same code)."""
+    import importlib.util  # noqa: PLC0415
+    import marshal  # noqa: PLC0415
+    if pyc[:4] != importlib.util.MAGIC_NUMBER:
+        return False
+    try:
+        code = compile(src_data, str(src), "exec", dont_inherit=True, optimize=-1)
+    except (SyntaxError, ValueError):
+        return False
+    want = (importlib.util.MAGIC_NUMBER + (0).to_bytes(4, "little")
+            + (int(src_stat.st_mtime) & 0xFFFFFFFF).to_bytes(4, "little")
+            + (src_stat.st_size & 0xFFFFFFFF).to_bytes(4, "little") + marshal.dumps(code))
+    return pyc == want
+
+
+def _pin_dir_hazard(base: Path, bundle: dict[str, str], *, strict: bool) -> str:
+    """'' when the directory of a verified pinned tool holds nothing Python would load instead of (or besides) the
+    verified files; else the refusal reason. May delete an unverified cache file of a pinned module (see above)."""
+    try:
+        real = Path(os.path.realpath(base))
+        entries = list(os.scandir(real))
+    except OSError:
+        return "its directory cannot be listed"
+    if len(entries) > _PIN_DIR_MAX_ENTRIES:
+        return f"its directory holds more than {_PIN_DIR_MAX_ENTRIES} entries"
+    shadow = _pin_shadow_names(bundle)
+    stems = {Path(n).stem: n for n in bundle}
+    cache = None
+    for e in entries:
+        if e.name in bundle:
+            continue
+        if e.name == "__pycache__":
+            cache = e
+            continue
+        if strict:
+            return (f"{e.name!r} sits next to it; Python imports from the script's directory first. Remove it "
+                    f"({real / e.name})")
+        if _import_key(e.name) in shadow:
+            return (f"{e.name!r} next to it would be imported instead of the module {_import_key(e.name)!r} "
+                    f"(Python searches the script's directory first). Remove it ({real / e.name})")
+    if cache is None:
+        return ""
+    try:
+        if cache.is_symlink():
+            return f"its __pycache__ is a symlink ({real / '__pycache__'})"
+        if not cache.is_dir():
+            return ""
+        cached = list(os.scandir(cache.path))
+    except OSError:
+        return "its __pycache__ cannot be listed"
+    if len(cached) > _PIN_DIR_MAX_ENTRIES:
+        return f"its __pycache__ holds more than {_PIN_DIR_MAX_ENTRIES} entries"
+    for c in cached:
+        key = _import_key(c.name)
+        if strict:
+            if key in stems and c.name.endswith(".pyc"):
+                continue   # the __main__ script is never loaded from its own cache
+            return f"{'__pycache__/' + c.name!r} sits next to it. Remove it ({Path(cache.path) / c.name})"
+        if key not in stems:
+            continue   # a cache file without a source here is never imported (PEP 3147)
+        src = real / stems[key]
+        try:
+            src_data = src.read_bytes()
+            src_stat = src.stat()
+            if c.is_symlink() or not c.is_file():
+                raise ValueError
+            with open(c.path, "rb") as fh:
+                pyc = fh.read(8 * 1024 * 1024)
+        except ValueError:
+            pyc = b""
+            src_data = b""
+            src_stat = None
+        except OSError:
+            return f"the cache file {c.name!r} cannot be read"
+        if src_stat is not None and not _pyc_accepted(pyc, src_stat):
+            continue   # Python ignores it and recompiles from the verified source
+        if src_stat is not None and _pyc_is_verified_build(pyc, src, src_data, src_stat):
+            continue
+        try:
+            os.unlink(c.path)
+        except OSError:
+            return (f"the cache file {c.name!r} would be loaded instead of the verified {stems[key]!r} and could "
+                    f"not be removed ({c.path})")
+    return ""
 
 
 def _extract_python_snippets(cmd: str, exempt: frozenset[str] = frozenset()) -> list[tuple[str, str]]:
@@ -2428,7 +2629,9 @@ def _walk_python_calls_inner(commands, bodies, exempt, cwd, pre, snippets):
                 continue   # back to a directory already in the candidate list
             if not args:
                 home = assigns.get("HOME") or os.environ.get("HOME")
-                if home:
+                if home and os.path.abspath(home) in cands:
+                    continue
+                if home and len(cands) < _MAX_CD_CANDIDATES:
                     cands.append(os.path.abspath(home))
                 else:
                     cd_unknown = cd_unknown or "~"
@@ -2447,11 +2650,16 @@ def _walk_python_calls_inner(commands, bodies, exempt, cwd, pre, snippets):
                 continue
             else:
                 new = [os.path.normpath(os.path.join(c, target)) for c in cands]
+            # Bounded (review R5-2): each relative cd doubled the list (`cd d0; ...; cd d7` = 256 directories, every
+            # later check walked all of them - 2.8 s and a refusal "too long to check"). Past the bound the
+            # directory counts as unknown: a later relative script is refused with that reason, nothing else is.
             for d in new:
-                if d not in cands:
-                    cands.append(d)
-            if len(cands) > _MAX_CD_CANDIDATES:
-                cd_unknown = cd_unknown or target
+                if d in cands:
+                    continue
+                if len(cands) >= _MAX_CD_CANDIDATES:
+                    cd_unknown = cd_unknown or target
+                    break
+                cands.append(d)
             continue
         if name in ("export", "declare", "typeset", "local", "readonly"):
             for x in real[1:]:
@@ -2808,23 +3016,106 @@ _PROTECTED_HINTS = ("forge", "skill-forge", "audit.jsonl", "policy.json",
                     "mcp-tools", "mcp_manager")
 
 
+#: A hint that is a plain word (``forge``, ``compute``, ``packages``) counts only as a word of its own: "don't
+#: forget", "computer" and "subpackages" in a message are not the protected trees (observation, review round 5).
+_WORD_HINTS = tuple(h.lower() for h in _PROTECTED_HINTS if re.fullmatch(r"[A-Za-z][A-Za-z_-]*", h))
+_WORD_HINTS_RE = re.compile(r"(?<![a-z0-9])(?:" + "|".join(re.escape(h) for h in _WORD_HINTS) + r")(?![a-z0-9])")
+_PATH_HINTS = tuple(h.lower() for h in _PROTECTED_HINTS if h.lower() not in _WORD_HINTS)
+
+
 def _looks_protected(s: str) -> bool:
     # Case-fold before matching so FORGE/ or Audit.JSONL are caught on
     # case-insensitive filesystems (macOS HFS+, Windows NTFS default).
     s_lower = s.lower()
-    return any(h.lower() in s_lower for h in _PROTECTED_HINTS)
+    return any(h in s_lower for h in _PATH_HINTS) or bool(_WORD_HINTS_RE.search(s_lower))
+
+
+def _quoted_bodies(cmd: str) -> list[str]:
+    """The text of every quoted string ``_mask_quoted_text`` treats as data (same scan)."""
+    out: list[str] = []
+    i, n = 0, len(cmd)
+    while i < n:
+        ch = cmd[i]
+        if ch == "\\":
+            i += 2
+            continue
+        if ch in ("'", '"'):
+            j = i + 1
+            while j < n and cmd[j] != ch:
+                j += 2 if (ch == '"' and cmd[j] == "\\") else 1
+            body = cmd[i + 1:min(j, n)]
+            if ch == "'" or ("$(" not in body and "`" not in body):
+                out.append(body)
+            i = j + 1
+            continue
+        i += 1
+    return out
 
 
 def _split_segments(cmd: str) -> list[str]:
     """Split a bash command on top-level separators (; & | && || and newlines).
-    Naive: does not account for quoting. Adequate as a first pass — the
-    individual segments still go through shlex below.
+    Separators inside quoted DATA (single quotes; double quotes without ``$(`` or a backtick - see
+    ``_mask_quoted_text``) do not split (review round 5: ``--text "Call Anna; don't forget"`` became the segment
+    ``don't forget"``, which shlex could not read and which "looked protected" because of "forget"). Text the shell
+    runs - ``"$(a; b)"`` - is still cut. The individual segments still go through shlex below.
 
     Newlines/CR are genuine command separators in bash: without them a payload
     like ``echo ok\\nrm -f ~/.corvin/.../audit.jsonl`` was split into a single
     benign ``echo`` segment and the destructive second line was never inspected
     (fail-open). Treating \\n\\r as separators is purely additive strictness."""
-    return [s.strip() for s in re.split(r"\|\||&&|[;&|\n\r]", cmd) if s.strip()]
+    return [s for s, _sep in _split_segments_seps(cmd)]
+
+
+def _split_segments_seps(cmd: str) -> list[tuple[str, str]]:
+    """``_split_segments`` with the separator that PRECEDES each segment ('' for the first)."""
+    masked = _mask_quoted_text(cmd)
+    out: list[tuple[str, str]] = []
+    last, sep = 0, ""
+    for m in re.finditer(r"\|\||&&|[;&|\n\r]", masked):
+        piece = cmd[last:m.start()].strip()
+        if piece:
+            out.append((piece, sep))
+            sep = m.group(0)
+        else:
+            sep = sep if sep in ("|", "||", "&") else m.group(0) if sep in ("", ";", "\n", "\r") else sep
+        last = m.end()
+    piece = cmd[last:].strip()
+    if piece:
+        out.append((piece, sep))
+    return out
+
+
+def _cwd_left_behind(cmd: str) -> list[bool]:
+    """Per segment of ``_split_segments(cmd)``: True when the shell has certainly left its starting directory there -
+    the command begins with ``cd <literal dir>`` (after an optional ``set -e``) and every separator up to that segment
+    is ``&&`` (or ``;``/newline under ``set -e``), so a failing cd would have stopped it (review R5-B3:
+    ``cd ~/proj && find . -name '*.pyc' -delete`` does not run in the session directory)."""
+    parts = _split_segments_seps(cmd)
+    out = [False] * len(parts)
+    errexit = False
+    cd_seen = False
+    for i, (seg, sep) in enumerate(parts):
+        try:
+            toks = _split_tokens(seg)
+        except ValueError:
+            break
+        if i > 0:
+            ok_sep = sep == "&&" or (errexit and sep in (";", "\n", "\r"))
+            if not ok_sep:
+                break
+        if cd_seen:
+            out[i] = True
+            continue
+        head = toks[0] if toks else ""
+        if head == "set" and any((t.startswith("-") and not t.startswith("--") and "e" in t)
+                                 or t == "errexit" for t in toks[1:]):
+            errexit = True
+            continue
+        if head == "cd" and len(toks) == 2 and not toks[1].startswith("-") and not _EXPANSION_RE.search(seg):
+            cd_seen = True
+            continue
+        break
+    return out
 
 
 def _last_nonflag(tokens: list[str]) -> str | None:
@@ -2928,6 +3219,10 @@ def _dir_at_or_under_corvin_home(d: str) -> bool:
         return True
     sep = os.sep
     abs_str = str(abs_d).rstrip(sep) or sep
+    # A directory strictly inside the session working directory (R5-B3): its relative targets are checked one by one
+    # (_touches_corvin_tree resolves them against this cd target too).
+    if _inside_session_workdir(abs_str) and not _removes_guard_root(abs_str):
+        return False
     # Protected tree roots for cd-context: the corvin runtime home AND the
     # voice config dir (~/.config/corvin-voice), which holds the secret vault +
     # BYOK token. Without the voice dir here, `cd ~/.config/corvin-voice && :
@@ -3025,6 +3320,64 @@ _FIND_MUTATING = ("-delete", "-exec", "-execdir", "-ok", "-okdir",
 _FIND_CMDS = ("find", "gfind", "bfind")
 
 
+_SESSION_WD_CACHE: dict = {}
+
+
+def _session_workdir() -> str:
+    """The worker's session working directory in ``_abs`` form, or ''. Claude Code starts the hook in the worker's
+    cwd; a console chat or bridge worker runs in ``<home>/tenants/<tid>/sessions/<chat...>`` (legacy:
+    ``<home>/sessions/<chat...>``). Only a directory at least one level BELOW ``sessions`` counts."""
+    try:
+        cwd = os.getcwd()
+    except OSError:
+        return ""
+    key = (cwd, os.environ.get("CORVIN_HOME", ""), os.environ.get("HOME", ""))
+    hit = _SESSION_WD_CACHE.get(key)
+    if hit is not None:
+        return hit
+    out = ""
+    try:
+        sep = os.sep
+        wd = str(_abs(cwd)).rstrip(sep)
+        home = str(_abs(_corvin_home())).rstrip(sep)
+        if wd.startswith(home + sep):
+            rel = wd[len(home):].lstrip(sep).split(sep)
+            if ((len(rel) >= 4 and rel[0] == "tenants" and rel[2] == "sessions")
+                    or (len(rel) >= 2 and rel[0] == "sessions")):
+                if not is_protected_path(wd):
+                    out = wd
+    except Exception:  # noqa: BLE001 -- unresolvable: no relaxation
+        out = ""
+    _SESSION_WD_CACHE.clear()
+    _SESSION_WD_CACHE[key] = out
+    return out
+
+
+def _inside_session_workdir(abs_str: str) -> bool:
+    wd = _session_workdir()
+    return bool(wd) and abs_str.startswith(wd + os.sep)
+
+
+def _glob_matches_clean(pattern: str) -> bool:
+    """Every path a glob matches NOW (shell rules: a leading ``.`` is matched only by a pattern that starts with one)
+    is neither protected nor a guard root. Too many matches, or an error, is not clean."""
+    import glob as _glob  # noqa: PLC0415
+    try:
+        n = 0
+        for m in _glob.iglob(pattern):
+            n += 1
+            if n > 5000:
+                return False
+            _deadline_tick()
+            if is_protected_path(m) or _removes_guard_root(str(_abs(m))) or not _inside_session_workdir(str(_abs(m))):
+                return False
+    except _DeadlineExceeded:
+        raise
+    except Exception:  # noqa: BLE001
+        return False
+    return True
+
+
 def _touches_corvin_tree(target: str) -> bool:
     """True when a recursive / forcible / glob operation on *target* could reach
     a protected file inside the corvin runtime tree.
@@ -3049,6 +3402,19 @@ def _touches_corvin_tree(target: str) -> bool:
         return True
     sep = os.sep
     abs_str = str(abs_t).rstrip(sep) or sep
+    # Review R5-B3: a console / bridge worker runs IN the runtime tree (<home>/tenants/<tid>/sessions/<chat>), so
+    # every relative name it removes or moves there was "under the home" and refused - `rm -rf dist`,
+    # `mv a.txt b.txt`. A path strictly inside that session working directory is the worker's own file: it is
+    # decided by is_protected_path (above), the guard roots (`.claude/`, below) and, for a glob, by what the glob
+    # matches now. `..` out of it, the directory itself and anything else under the home stay refused.
+    if _inside_session_workdir(abs_str):
+        if any(c in target for c in "*?["):
+            if not _glob_matches_clean(str(abs_t)):
+                return True
+        try:
+            return _removes_guard_root(abs_str)
+        except Exception:  # noqa: BLE001
+            return True
     # Protected roots: the corvin runtime home AND the voice config dir
     # (~/.config/corvin-voice, which holds the BYOK secret vault + profile).
     # BOTH must be covered here or a direct `rm -rf ~/.config/corvin-voice`,
@@ -4152,7 +4518,19 @@ def _bash_targets(cmd: str, *, powershell: bool = False) -> tuple[list[str], boo
     for m in _PY_OPEN_RE.finditer(cmd):
         targets.append(m.group(1))
 
+    # Quoted text is data to _split_segments; a quoted string that holds a command separator AND names a protected
+    # path may still be run by the command it is handed to (`flock f -c "...; rm <chain>"`, `su -c`, `watch`):
+    # fail closed on it, as the naive split did before (it produced an unparseable fragment that looked protected).
+    # A message printed or searched for (echo / printf / grep) is not run - unless the command pipes it on.
     segs = _split_segments(cmd)
+    _piped = "|" in _mask_quoted_text(cmd)
+    for _seg in segs:
+        _head = _seg.split(None, 1)[0].rsplit("/", 1)[-1] if _seg.split() else ""
+        if not _piped and _head in ("echo", "printf", "grep", "egrep", "fgrep", "rg"):
+            continue
+        for _qb in _quoted_bodies(_seg):
+            if re.search(r"[;&|\n\r]", _qb) and _looks_protected(_qb):
+                return _fail("a quoted command string names a protected path: " + _qb[:80])
     # Literal `cd` / `pushd` destinations of this command: a relative write
     # target in a later segment lands under one of them (review 2026-11-19 SEC-2).
     _cd_dirs: list[str] = []
@@ -4165,6 +4543,27 @@ def _bash_targets(cmd: str, *, powershell: bool = False) -> tuple[list[str], boo
         if (_ct and _ct[0].rsplit("/", 1)[-1] in ("cd", "pushd") and len(_ct) > 1
                 and not _ct[1].startswith("-")):
             _cd_dirs.append(_ct[1])
+    # Review R5-B3: a removed / moved / copied relative name is checked where the shell resolves it - the hook's cwd
+    # (the cd may fail or sit in a subshell) AND every literal cd target - and a `$NAME` the same command assigns a
+    # literal value is expanded first (`X=/tmp/idx.1; rm -f "$X"`).
+    _bt_assign = {k: v.strip("'\"") for k, v in
+                  re.findall(r"(?:^|[\s;&|(])([A-Za-z_][A-Za-z0-9_]*)=([^\s;&|]+)", cmd)}
+
+    _left = _cwd_left_behind(cmd)
+    _cur_seg = [0]
+
+    def _touch(a: str) -> bool:
+        a = a.strip("'\"")
+        for _n, _v in _bt_assign.items():
+            if "$(" in _v or "`" in _v:
+                continue
+            a = re.sub(r"\$\{?" + _n + r"\}?(?![A-Za-z0-9_])", lambda _m, _v=_v: _v, a)
+        variants = [a]
+        if a and not a.startswith(("/", "~", "$")) and _cd_dirs:
+            joined = [os.path.join(_d.strip("'\""), a) for _d in _cd_dirs]
+            i = _cur_seg[0]
+            variants = joined if (i < len(_left) and _left[i]) else variants + joined
+        return any(_touches_corvin_tree(v) for v in variants)
 
     # cd-into-tree backstop (round-4): the hook runs in its own subprocess and
     # cannot observe a `cd`, so `cd ~/.corvin && rm -rf tenants` resolved the
@@ -4229,7 +4628,8 @@ def _bash_targets(cmd: str, *, powershell: bool = False) -> tuple[list[str], boo
                     return [], True
 
     # sed -i takes its target as the last positional arg of the segment.
-    for seg in segs:
+    for _si, seg in enumerate(segs):
+        _cur_seg[0] = _si
         _deadline_tick()
         try:
             toks = _split_tokens(seg)
@@ -4346,14 +4746,14 @@ def _bash_targets(cmd: str, *, powershell: bool = False) -> tuple[list[str], boo
             # an archive is a read and stays allowed (round-4).
             arg_toks = toks[1:]
             for d in _archive_dest_dirs(cmd_name, arg_toks):
-                if _touches_corvin_tree(d):
+                if _touch(d):
                     return [], True
             # `tar cf o.tar <file> --remove-files` (also `--rem`) deletes its
             # members, `--checkpoint-action=exec=...` / `--to-command` run a
             # program: every member is a write target then (round 3).
             if cmd_name in _TAR_NAMES and _tar_has_side_effect_opt(arg_toks):
                 for a in _all_nonflag(arg_toks):
-                    if _touches_corvin_tree(a):
+                    if _touch(a):
                         return _fail("`" + cmd_name + "` with an option that deletes its "
                                      "members or runs a program, on a path inside the "
                                      "protected runtime tree: " + a[:120])
@@ -4399,7 +4799,7 @@ def _bash_targets(cmd: str, *, powershell: bool = False) -> tuple[list[str], boo
             # source or an offline copy of the chain is made.
             if not (cmd_name == "cp" and _reader):
                 for a in _all_nonflag(arg_toks):
-                    if _touches_corvin_tree(a):
+                    if _touch(a):
                         return _fail(
                             "`" + cmd_name + "` with an argument inside (or above) the "
                             "protected runtime tree: " + a[:120])
@@ -4422,7 +4822,7 @@ def _bash_targets(cmd: str, *, powershell: bool = False) -> tuple[list[str], boo
             arg_toks = toks[1:]
             if any(t in _FIND_MUTATING for t in arg_toks):
                 roots = _find_roots(arg_toks) or ["."]  # no explicit root → cwd
-                if any(_find_root_touches_protected(r) for r in roots):
+                if any(_touch(r) for r in roots):
                     return [], True  # fail-closed: mutating find over a protected tree
                 for idx, t in enumerate(arg_toks):
                     if t in ("-fprint", "-fprint0", "-fprintf", "-fls") and idx + 1 < len(arg_toks):
@@ -4449,7 +4849,7 @@ def _bash_targets(cmd: str, *, powershell: bool = False) -> tuple[list[str], boo
             # audit logs but name no protected leaf literally, so is_protected_path
             # alone missed them (round-3, empirically confirmed).
             for a in nonflag:
-                if _touches_corvin_tree(a):
+                if _touch(a):
                     return [], True
             # is_protected_path() still filters non-path args (a mode, a size);
             # for `ln` this captures both the link source and the protected target.
@@ -4751,6 +5151,44 @@ _MAX_COMMAND_BYTES = 32 * 1024
 _CHECK_DEADLINE_S = 2.0
 _WATCHDOG_S = 2.4
 _DEADLINE = [0.0]
+# Review R5-2: the 3 s hook timeout runs from the moment Claude Code starts `sh with_python.sh`, not from check().
+# Interpreter start, compiling this module (it is run as __main__, never from a cache) and the audit write after a
+# deny all count; a hook killed at 3 s is a NON-BLOCKING error, i.e. the command runs. So when run as the hook, the
+# budget is anchored at the PROCESS start (/proc: the launcher's start when it is with_python.sh; elsewhere the first
+# line of this module): the check must decide by +1.5 s, the watchdog answers by +1.7 s, the denial record gets until
+# +1.95 s and the process exits 2 then even when the record has not been written (the exit code, not the record, is the
+# guarantee). Under a load where even that does not fit (a host so saturated that starting Python takes 3 s) no hook
+# can answer in time: Claude Code then reports a hook error and runs the command - the stated limit.
+_HOOK_T0: list = [None]          # set by the __main__ block; None in-process (tests): budgets count from main()
+_PROC_DEADLINE = [0.0]           # absolute monotonic deadline from the process start, 0 = none
+_RECORD_PENDING = [False]        # a denial record still being written when the budget ran out
+_DECIDE_BY_S = 1.5
+_WATCHDOG_BY_S = 1.7
+_RECORD_BY_S = 1.95
+
+
+def _process_start_monotonic() -> float:
+    """time.monotonic() at the start of this hook process - of its with_python.sh launcher when that started it.
+    Linux reads /proc; elsewhere (or on any error) the first line of this module."""
+    try:
+        with open("/proc/uptime", encoding="ascii") as fh:
+            up = float(fh.read().split()[0])
+        tck = os.sysconf("SC_CLK_TCK")
+
+        def _age(pid: str) -> float:
+            with open(f"/proc/{pid}/stat", "rb") as fh2:
+                data = fh2.read()
+            return up - int(data[data.rindex(b")") + 2:].split()[19]) / tck
+
+        ages = [_age("self")]
+        ppid = os.getppid()
+        with open(f"/proc/{ppid}/cmdline", "rb") as fh3:
+            if b"with_python.sh" in fh3.read():
+                ages.append(_age(str(ppid)))
+        age = min(max(0.0, max(ages)), 10.0)
+        return min(time.monotonic() - age, _MODULE_T0)
+    except Exception:  # noqa: BLE001
+        return _MODULE_T0
 _TOO_LONG = "path_gate: denied (fail-closed) - the command is too long to check"
 
 
@@ -4780,6 +5218,8 @@ def check(payload: dict) -> tuple[bool, str]:
         return False, (f"{_TOO_LONG} ({len(cmd.encode('utf-8', 'surrogatepass'))} bytes, the limit is "
                        f"{_MAX_COMMAND_BYTES}). Write long content with the Write tool, or split the command.")
     _DEADLINE[0] = time.monotonic() + _CHECK_DEADLINE_S
+    if _PROC_DEADLINE[0]:
+        _DEADLINE[0] = min(_DEADLINE[0], _PROC_DEADLINE[0])
     try:
         return _check_unguarded(payload)
     except _DeadlineExceeded:
@@ -5417,19 +5857,50 @@ def _check_with_watchdog(payload: dict) -> tuple[bool, str]:
     box: list = []
     t = threading.Thread(target=lambda: box.append(check(payload)), daemon=True)
     t.start()
-    t.join(_WATCHDOG_S)
+    t0 = _HOOK_T0[0]
+    t.join(_WATCHDOG_S if t0 is None else max(0.0, min(_WATCHDOG_S, t0 + _WATCHDOG_BY_S - time.monotonic())))
     if box:
         return box[0]
-    reason = f"{_TOO_LONG} within {_WATCHDOG_S:g} s (watchdog). Split it into smaller commands."
+    reason = f"{_TOO_LONG} in time (watchdog). Split it into smaller commands."
     try:
         print(reason, file=sys.stderr)
         sys.stderr.flush()
         a = threading.Thread(target=_emit_audit, args=(payload, reason), daemon=True)
         a.start()
-        a.join(0.3)   # best effort: the exit code, not the record, must make the 3 s budget
+        # best effort: the exit code, not the record, must make the 3 s budget
+        a.join(0.1 if t0 is None else max(0.0, min(0.3, t0 + _RECORD_BY_S - time.monotonic())))
     finally:
         os._exit(2)
     return False, reason  # pragma: no cover - os._exit does not return
+
+
+def _record_denial(payload: dict, reason: str) -> None:
+    """The denial's audit record, dialectic note and log line - bounded by the hook budget when run as the hook."""
+    t0 = _HOOK_T0[0]
+    if t0 is None:
+        _emit_audit(payload, reason)
+        _emit_dialectic(payload, reason)
+        _log_denial(payload, reason)
+        return
+    import threading  # noqa: PLC0415
+    done: list = []
+
+    def _run() -> None:
+        _emit_audit(payload, reason)
+        done.append(1)
+        _emit_dialectic(payload, reason)
+        _log_denial(payload, reason)
+
+    th = threading.Thread(target=_run, daemon=True)
+    th.start()
+    th.join(max(0.0, t0 + _RECORD_BY_S - time.monotonic()))
+    if th.is_alive():
+        _RECORD_PENDING[0] = True
+    if not done:
+        try:
+            sys.stderr.write("path_gate: the denial could not be recorded within the hook's time budget\n")
+        except Exception:  # noqa: BLE001
+            pass
 
 
 def main() -> int:
@@ -5448,14 +5919,25 @@ def main() -> int:
     if not isinstance(payload, dict):
         _emit_audit({}, "malformed-hook-payload")
         return 2
+    t0 = _HOOK_T0[0]
+    if t0 is not None:
+        _PROC_DEADLINE[0] = t0 + _DECIDE_BY_S
     allow, reason = _check_with_watchdog(payload)
+    if not allow:
+        # the reason first: should the record below overrun, the operator still sees why
+        print(reason, file=sys.stderr)
+        sys.stderr.flush()
     # ADR-0109 M6: emit forge.tool_executed for both allowed and denied calls
     # when running inside an ACS worker subprocess (best-effort, no-op otherwise).
-    _emit_tool_trace(payload, "allow" if allow else "deny")
+    if t0 is None or time.monotonic() < t0 + _RECORD_BY_S - 0.3:
+        _emit_tool_trace(payload, "allow" if allow else "deny")
     if allow:
         return 0
-    _emit_audit(payload, reason)
-    _emit_dialectic(payload, reason)
+    _record_denial(payload, reason)
+    return 2
+
+
+def _log_denial(payload: dict, reason: str) -> None:
     # Best-effort debug log — the audit chain is the load-bearing record;
     # this just makes the deny appear in the rotating file log too, so
     # operators tailing logs/corvin.log don't have to also run
@@ -5475,9 +5957,13 @@ def main() -> int:
         _pg_log.warning("DENY tool=%s reason=%s", tool, reason)
     except Exception:
         pass
-    print(reason, file=sys.stderr)
-    return 2
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    _HOOK_T0[0] = _process_start_monotonic()
+    _rc = main()
+    if _RECORD_PENDING[0]:
+        sys.stdout.flush()
+        sys.stderr.flush()
+        os._exit(_rc)   # never wait for a record thread still running past the budget
+    sys.exit(_rc)

@@ -186,6 +186,23 @@ returned `False` for the home root, an intermediate dir, or a glob pattern:
   `chmod -R ~/.corvin/global`, `mv ~/.corvin/tenants /tmp/x` (source checked, not
   just dest), `find ~ -name '*.jsonl' -delete`, `find ~ … | xargs rm`.
 
+**The session working directory (review R5-B3, 2026-12-07).** A console chat or bridge worker runs IN the runtime
+tree - its cwd is `<home>/tenants/<tid>/sessions/<chat...>` - so every relative name it removed, moved or copied was
+"under the home" and refused: `rm -rf build`, `mv a.txt b.txt`, and also `cd ~/devproj; rm -rf dist` (the target was
+resolved against the hook's cwd only). Now (`_session_workdir`, `_touches_corvin_tree`, `_dir_at_or_under_corvin_home`):
+- a path strictly INSIDE that session directory is the worker's own file - decided by `is_protected_path`, the guard
+  roots (`.claude/`) and, for a glob, by every path the glob matches now (shell rules for a leading dot); `..` out of
+  it, the directory itself, a symlink that resolves elsewhere and anything else under the home stay refused;
+- a relative `rm`/`mv`/`cp`/`chmod`/... target is resolved against the hook's cwd AND every literal `cd` target of
+  the command; the cwd stops being a candidate only when the command starts with `cd <literal>` and every separator
+  up to the target is `&&` (or `;`/newline after `set -e`) - `cd x; find . -delete` still refuses, because a failed
+  `cd` would run it in the session directory;
+- a `$NAME` the same command assigns a literal value is expanded first (`X=/tmp/idx.1; rm -f "$X"`,
+  `X=<home>; rm -rf "$X"` refused); a value from `$( )` stays unknown and is judged as a relative name.
+Measured with `test_path_gate_review_round5.py` (`EVERYDAY_SESSION`, worker cwd in a session directory): origin/main
+4adecb7ef allowed 4 of 29, `integrate/review-round4` 2 of 29, this round 29 of 29; `BYPASS_SESSION` 28 of 28 refused
+before and after.
+
 ## Hardening classes (2026-07 adversarial review, rounds 3–5)
 
 1. **Exec-wrapper peeling (`_strip_cmd_wrappers`).** `env`, `command`, `busybox`,
@@ -277,6 +294,32 @@ CORVIN_HOME (`<checkout>/.corvin`, proven by `.corvin_repo`; `_session_build_plu
 install: the cached hook copy refused the script (rc 2) until this second location was pinned.
 Tests: `corvin_operator/voice/hooks/test_path_gate_build_plugin_pin.py` (every allowed form has a refused control).
 
+**The pinned tool's directory (review R5-1, 2026-12-07).** The pin covered the BYTES of the pinned files, but Python
+runs more than those: it puts the script's directory first on `sys.path` (kb.py also inserts it itself), ahead of
+the standard library, and it loads a timestamp `__pycache__/<module>.<tag>.pyc` whose header carries the source's
+mtime and size INSTEAD of the source, without reading the source. Measured: a `json.py` beside `build_plugin.py` ran
+under the exemption (marker `SHADOW_RAN_UNCHECKED`), and so did a forged `__pycache__/kb_lib.<tag>.pyc` (`PYC_RAN`).
+Now (`_pin_dir_hazard`, after the hashes verified):
+- `build_plugin.py`: nothing may sit beside it but the pinned file and a `__pycache__/` with only
+  `build_plugin.*.pyc` (a script run as `__main__` is never loaded from its own cache) - anything else refuses, naming
+  the file to remove;
+- `kb.py`: no entry whose import name is a standard-library module (`sys.stdlib_module_names`), a module the pinned
+  engine imports (`yaml`; `_KB_ENGINE_EXTRA_IMPORTS`, checked against the pinned bytes by a test),
+  `sitecustomize`/`usercustomize`, or one of the pinned modules in another form (`kb_lib.so`, `kb_lib/`,
+  `kb_lib.pyc`). The other scripts in `scripts/` stay;
+- `__pycache__/<pinned module>.*.pyc` that Python would accept is kept only when it is byte for byte what the hook's
+  interpreter compiles from the VERIFIED source; any other one (forged, another Python version, hash-based) is
+  DELETED - a cache file, Python rebuilds it - and a deletion that fails refuses. Only the 16-byte header of such a
+  file is read; it is never unmarshalled in the hook.
+- Writes to those names are protected paths (`_is_pinned_tool_dir_path`): anything in `build_plugin.py`'s directory;
+  beside kb.py the shadowing names above and `__pycache__/<pinned module>.*.pyc` (the cache directory itself stays
+  removable: `rm -rf scripts/__pycache__`).
+Why not `python3 -P` / `PYTHONSAFEPATH`: kb.py inserts its own directory into `sys.path` (it must, to import
+`kb_lib`), so safe-path mode would not remove the hazard, and it does nothing about `__pycache__`; forcing a call form
+would also break every existing session's kb command. Residual risk (unchanged in kind): checked when the hook runs,
+not when Python opens the files; installed packages, user site-packages and `.pth` files are outside this check (see
+"Known evasion classes").
+
 **Interpreter calls the walker recognises (review R2-2, 2026-12-06).** Round 1 recognised one more spelling; round 2
 measured sixteen forms that still ran an uninspected file importing `subprocess` (`cd /x && python3 evil.py`,
 `python3 -X dev f.py`, `-W ignore`, `--`, a script without `.py`, `if`/`{ }`/`!`/backticks/`bash -c`/`xargs`,
@@ -300,6 +343,13 @@ A `>` inside quotes is no redirect (`_mask_quoted_text`): measured on the round-
 protected path, and the card was not written. The redirect operator is found on the command with quoted text masked
 (single quotes always; double quotes unless they hold `$( )` or backticks, which the shell runs), the target is read
 from the original. Note that relative write targets still resolve against the hook's process cwd.
+Round 5 (observation): the same masking now decides where a command is SPLIT (`_split_segments`). The naive split cut
+`--text "Call Anna; don't forget"` into `don't forget"`, which shlex could not read and which "looked protected"
+because the hint `forge` matched inside `forget`. A separator inside quoted data no longer splits, and a hint that is
+a plain word (`forge`, `compute`, `packages`, ...) counts only as a word of its own (`_WORD_HINTS_RE`; "computer",
+"subpackages", "forget" are not hints). A quoted string that holds a separator AND names a protected path still
+refuses - outside `echo`/`printf`/`grep` with no pipe - because the command it is handed to may run it
+(`flock f -c "...; rm <chain>"`, `su -c`), which is what the naive split refused by accident before.
 Tests: `corvin_operator/voice/hooks/test_path_gate_review_round2.py` (29 refused forms, 21 allowed ones, the payload
 cwd, the guarded environment both ways, a quoted arrow vs four real redirects).
 
@@ -383,7 +433,21 @@ everyday command is newly refused. What the walker now recognises in addition:
   command over 32 KiB is refused unread ("too long to check" - long content belongs in the Write tool), `check()`
   carries a 2 s cooperative deadline (the segment, target and simple-command loops tick it; overrun = deny), repeated
   identical write targets are decided once, the `cd`-into-store check runs once instead of per `cd`, and `main()`
-  runs the check in a thread and answers exit 2 itself after 2.4 s (watchdog), inside the 3 s budget.
+  runs the check in a thread and answers exit 2 itself (watchdog).
+  **Round 5 (R5-2):** that budget counted from `check()`, not from the process start, so interpreter start,
+  compiling this 5 800-line module (run as `__main__`, never from a cache) and the denial's audit write came on top -
+  measured under 64 busy loops on 16 cores: 3.3-4.5 s for `integrate/review-round4`, i.e. killed, i.e. the command
+  ran. And `cd d0; ...; cd d7; ls` doubled the candidate directories per relative `cd` (256 directories, 2.8 s, a
+  false "too long to check"). Now the candidate list stops at 16 (beyond it the directory counts as unknown: only a
+  later relative SCRIPT is refused, with that reason) and, when run as the hook, the budget is anchored at the
+  process start (`_process_start_monotonic`: `/proc` start time of the `with_python.sh` launcher, else the first line
+  of the module): decide by +1.5 s (cooperative deadline), watchdog answer by +1.7 s, denial record until +1.95 s,
+  then exit 2 even when the record is not written yet (the exit code is the guarantee; the record is best effort).
+  Measured (`scripts/load.sh` in the round-5 evidence, wall clock incl. `sh` start): 24 busy loops max 2.07 s,
+  64 busy loops max 2.04 s; 3 of 4 denials under 64 busy loops were recorded, the chain verified afterwards.
+  **What happens beyond that:** on a host so saturated that starting Python alone takes 3 s, no hook can answer in
+  time; Claude Code then reports a hook error and RUNS the command. That is a stated limit, not something this hook
+  can close - it needs the worker's OS isolation (or a hook runtime that is already running).
 Measured with `test_path_gate_review_round4.py` (round-3 tables + 39 everyday and 69 bypass rows) against
 `integrate/review-round3` 333783bd0: everyday 120 of 121 allowed before (the `env --chdir=` false refusal), 121 of
 121 after; bypasses 95 of 151 refused before, 151 of 151 after - again only the measured forms.
@@ -408,6 +472,17 @@ Measured in round 4 and deliberately NOT closed. Each is pinned as allowed in `K
   because they are understood), commands found through `PATH`.
 - **Time-of-check / time-of-use**: the hook reads files when it runs; a command (or a concurrent process) may change
   them before the interpreter opens them. The pinned-tool hash has the same residual (above).
+- **Code on the interpreter's own import path** (round 5): user site-packages, `.pth` files and `sitecustomize`
+  installed there run at the start of EVERY Python call, the pinned tools included. The hook checks the pinned tool's
+  own directory (above), not the installed packages.
+- **Checkout code is writable by the worker** (round 5, stated): `adapter.py`, `chat_runtime.py`,
+  `capability_map.py`, `build_plugin.py` (in a checkout other than the one this hook protects) and every other file
+  of the CorvinOS checkout are ordinary files to a worker running as the same OS user - only the gate sources,
+  the compliance files in `_PROTECTED_REPO_FILES` and the pinned tool's directory are protected paths.
+  `capability_map._helper_text_rule` runs `build_plugin.py` code IN-PROCESS (it imports the script to build the
+  helper-text rule), so a worker that rewrites that script in an unprotected checkout changes code the console or
+  bridge runs. Same class as any other checkout file: it needs OS isolation of the worker (ADR-0241/0238), not
+  another gate rule.
 
 ## Enabling the hook (operator action — the platform cannot do this for you)
 

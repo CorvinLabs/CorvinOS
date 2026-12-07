@@ -896,10 +896,14 @@ def _settings(c: Console, s: dict) -> tuple[dict, list[str]]:
     return dict(pl.get("settings") or {}), fields
 
 
-def _save(c: Console, s: dict, new: dict) -> None:
+def _save(c: Console, s: dict, new: dict, header: str | None = None) -> None:
+    """Save the card's fields; ``header`` is printed only AFTER the console accepted them (review R5-6: "Lesson kept"
+    used to be printed before the save, so a refused save still read as a kept lesson)."""
     code, res = c.call("POST", f"/plugins/{s['plugin_id']}/settings", {"settings": new})
     if code != 200:
         raise Fail(1, f"fields not saved (HTTP {code}): {_detail(res)}")
+    if header:
+        out(header)
     for k, v in ((res or {}).get("settings") or new).items():
         out(f"  {k}: {v}")
 
@@ -1132,8 +1136,8 @@ def cmd_feedback(c: Console, pid: str, run_id: str, rating: int, lesson: str | N
             kept.append(lesson)
         while len(LESSON_SEP.join(kept)) > LESSONS_MAX and len(kept) > 1:
             kept.pop(0)
-        out(f"Lesson kept in '{a['lessons_field']}' (read before the next run):")
-        _save(c, s, {**cur, a["lessons_field"]: LESSON_SEP.join(kept)})
+        _save(c, s, {**cur, a["lessons_field"]: LESSON_SEP.join(kept)},
+              header=f"Lesson kept in '{a['lessons_field']}' (read before the next run):")
     return 0
 
 

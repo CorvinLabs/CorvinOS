@@ -185,6 +185,26 @@ def test_a_lesson_is_kept_only_with_a_counted_rating(sb, capsys):
     assert _lessons_field(sb) == "shorter please"
 
 
+def test_lesson_kept_is_printed_only_after_the_card_was_saved(sb, capsys, monkeypatch):
+    """Review R5-6: "Lesson kept" was printed BEFORE the save; a refused save still read as a kept lesson."""
+    mod = _bp(sb)
+    _build(sb, mod, capsys=capsys)
+    assert mod.main(["run", "--plugin", PID]) == 0
+    rid = _run_id(capsys.readouterr().out)
+    real = mod.Console.call
+
+    def call(self, method, path, body=None, timeout=60):
+        if method == "POST" and path.endswith("/settings"):
+            return 500, {"detail": "disk full"}
+        return real(self, method, path, body, timeout)
+
+    monkeypatch.setattr(mod.Console, "call", call)
+    rc = mod.main(["feedback", "--plugin", PID, "--run-id", rid, "--rating", "4", "--lesson", "shorter please"])
+    out = capsys.readouterr().out
+    assert rc != 0 and "RATING COUNTED 4/5" in out and "fields not saved" in out, out
+    assert "Lesson kept" not in out, out
+
+
 # ============================================================================================ R2-1 / R2-8 map
 def _capmap(monkeypatch):
     lib = REPO / "corvin_operator" / "cowork" / "lib"
