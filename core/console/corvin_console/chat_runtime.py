@@ -2166,6 +2166,27 @@ _PANEL_NEGATION_RE = re.compile(
     re.IGNORECASE)
 _PANEL_SENTENCE_END_RE = re.compile(r"[.!?;:\n]")
 _PANEL_MAX_GAP_WORDS = 4
+#: Review R4-7: the verb must introduce a NEW thing - an indefinite article (or "new"), optionally after the
+#: recipient ("me a", "mir ein") and up to three describing words. "I want to know why the panel is broken",
+#: "make the dashboard faster", "add a test for the widget", "add logging to the dashboard code" are about an
+#: existing thing (definite article, a function word in between, another noun first) and no request.
+_PANEL_ARTICLE = r"(?:a|an|another|one|new|some|ein|eine|einen|einem|einer|neue|neues|neuen|neuer|noch ein\w*)"
+_PANEL_FUNCTION_WORDS = frozenset(
+    "the to of for in on with that this these those about from my your our their its at by into why what how which "
+    "is are was be der die das den dem des f\u00fcr fuer von mit zu zum zur im in auf \u00fcber ueber meine meinen "
+    "mein dein deine unser unsere dieses diese dieser warum wie was".split())
+_PANEL_GOVERN_RE = re.compile(r"^\s*(?:(?:me|us|mir|uns|dir)\s+)?" + _PANEL_ARTICLE + r"((?:\s+[\w-]+){0,3}?)\s*$",
+                              re.IGNORECASE)
+_PANEL_ARTICLE_BEFORE_RE = re.compile(r"\b" + _PANEL_ARTICLE + r"((?:\s+[\w-]+){0,3}?)\s*$", re.IGNORECASE)
+
+
+def _panel_governs(gap: str, *, before_noun: str = "") -> bool:
+    """True when ``gap`` (the words between a creation verb and the panel noun) introduces a new thing (R4-7). For a
+    German verb-final sentence, ``before_noun`` is the text right before the noun, which must end in an article."""
+    m = (_PANEL_ARTICLE_BEFORE_RE.search(before_noun) if before_noun else _PANEL_GOVERN_RE.match(gap))
+    if not m:
+        return False
+    return not any(w.lower() in _PANEL_FUNCTION_WORDS for w in re.findall(r"[\w-]+", m.group(1)))
 
 
 def _panel_own_text(prompt: str) -> str:
@@ -2197,11 +2218,13 @@ def panel_requested(prompt: str) -> bool:
             for v in verbs:
                 if v.end() <= m.start():
                     gap = text[v.end():m.start()]
+                    governs = _panel_governs(gap)
                 elif _PANEL_CREATE_DE_RE.match(v.group(0)) and v.start() >= m.end():
                     gap = text[m.end():v.start()]   # German verb-final: "ein Panel für die Läufe bauen"
+                    governs = _panel_governs("", before_noun=text[max(0, m.start() - 60):m.start()])
                 else:
                     continue
-                if (not _PANEL_SENTENCE_END_RE.search(gap)
+                if (governs and not _PANEL_SENTENCE_END_RE.search(gap)
                         and len(re.findall(r"\w+", gap)) <= _PANEL_MAX_GAP_WORDS):
                     return True
     return False

@@ -275,3 +275,32 @@ def test_the_tryout_removes_only_its_own_entry_never_the_users():
         r = client.post("/v1/console/daily-start/command", json={"text": sentence, "source": "prompt", "lang": "en",
                                                                  "request_id": "corvin-skill-example-en"}, headers=h)
         assert r.json().get("repeated") is True and mod.tryout_ids(r.json()) == []
+
+
+# ------------------------------------------------------------------- R4-7 the verb must introduce a NEW panel
+R4_PANEL_TABLE = [
+    # measured as false requests in review round 4
+    ("I want to know why the panel is broken", False),
+    ("I need the dashboard numbers explained", False),
+    ("I'd like to understand the dashboard", False),
+    ("make the dashboard faster please", False),
+    ("add a test for the widget", False),
+    ("please add logging to the dashboard code", False),
+    ("I need to fix the widget in the console", False),
+    ("build the dashboard tests and run them", False),
+    ("Ich möchte wissen, warum das Panel leer ist", False),
+    ("mach das Dashboard schneller", False),
+    # real requests, including the article forms
+    ("I want a dashboard of my costs", True),
+    ("I need a new widget in the sidebar for my reminders", True),
+    ("build a new dashboard for the nightly runs", True),
+    ("make me a small widget that shows the queue", True),
+    ("create an overview dashboard of my sessions", True),
+    ("Ich möchte ein Panel für meine Läufe", True),
+    ("Kannst du mir noch ein Widget bauen?", True),
+]
+
+
+@pytest.mark.parametrize("prompt, want", R4_PANEL_TABLE)
+def test_panel_requested_round4(env, prompt, want):
+    assert env.cr.panel_requested(prompt) is want

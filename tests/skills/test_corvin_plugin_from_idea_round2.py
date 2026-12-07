@@ -372,3 +372,39 @@ def test_ready_build_sends_no_zone_of_the_host(monkeypatch):
     cmd = next(b for m, p, b in sent if p == "/daily-start/command")
     assert ex is None and "tz" not in cmd, sent
     assert not hasattr(mod, "local_tz")
+
+
+def test_the_spawn_env_marks_the_owner_only_on_the_private_turn_verdict(monkeypatch, tmp_path):
+    """R4-9: CORVIN_SENDER_ROLE=owner (what build_plugin.py requires) follows the SAME verdict as the helper list -
+    a group chat or an observed chat of the owner is "owner_shared", which the script refuses like a non-owner.
+    Through the adapter's real spawn-env builder; the turn's verdict reaches it in the profile (process_one)."""
+    sys.path.insert(0, str(REPO / "corvin_operator" / "bridges" / "shared"))
+    import adapter  # noqa: PLC0415
+    import roles  # noqa: PLC0415
+    settings = tmp_path / "discord-settings.json"
+    settings.write_text(json.dumps({"whitelist": ["111"]}), encoding="utf-8")
+    monkeypatch.setattr(roles, "_channel_settings_path", lambda channel: settings)
+    key = adapter.OWNER_PRIVATE_KEY
+
+    def role(sender, profile):
+        return adapter._build_spawn_env(bridge="discord", chat_key="42", sender=sender, profile=profile,
+                                        base={"PATH": os.environ.get("PATH", "")})["CORVIN_SENDER_ROLE"]
+    private = adapter._owner_private_turn({"chat_type": "private"}, "discord", "42", "111", [])
+    observed = adapter._owner_private_turn({"chat_type": "private"}, "discord", "42", "111", [{"uid": "333"}])
+    group = adapter._owner_private_turn({"chat_type": "group"}, "discord", "42", "111", [])
+    assert role("111", {key: private}) == "owner"            # positive control
+    assert role("111", {key: observed}) == "owner_shared"
+    assert role("111", {key: group}) == "owner_shared"
+    assert role("111", {}) == "owner_shared"                 # no verdict: never the owner's authority
+    assert role("111", None) == "owner_shared"
+    assert role("222", {key: True}) == "none"                # a guest stays none even with a (forged) marker
+    # process_one hands the verdict on (the fake-claude test path returns before the spawn env is built, so the
+    # wiring is pinned in the source: the marker is set from _owner_private_turn right before the spawn)
+    src = (REPO / "corvin_operator" / "bridges" / "shared" / "adapter.py").read_text(encoding="utf-8")
+    assert "_owner_turn = _owner_private_turn(msg, channel, chat_key, sender, observer_entries)" in src
+    assert "profile[OWNER_PRIVATE_KEY] = _owner_turn" in src
+    # and the script refuses the shared marker like any non-owner
+    bp = _mod()
+    monkeypatch.setenv("CORVIN_SENDER_ROLE", "owner_shared")
+    monkeypatch.setenv("CORVIN_CHANNEL_ID", "discord:42")
+    assert bp.sender_refusal() and "owner_shared" in bp.sender_refusal()

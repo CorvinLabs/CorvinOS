@@ -52,6 +52,7 @@ import os
 import re
 import shlex
 import sys
+import time
 from pathlib import Path
 
 # ADR-0141 Tier 3 — capability version, parsed (without import) by
@@ -889,6 +890,9 @@ _AST_BLOCKLIST_IMPORTS: frozenset[str] = frozenset({
     # dynamic import / deserialization-exec (R3: importlib.import_module was an
     # uninspected route to subprocess/os; marshal/pickle execute arbitrary code)
     "importlib", "marshal",
+    # review R4-5 (2026-12-07): stdlib modules whose job is to run other code - a file (runpy), a string (code,
+    # pdb), a shell command (pydoc.pipepager) or a script under a profiler/tracer (cProfile, profile, trace).
+    "runpy", "code", "pdb", "pydoc", "cProfile", "profile", "trace",
 })
 
 _AST_BLOCKLIST_BUILTINS: frozenset[str] = frozenset({
@@ -911,6 +915,11 @@ _AST_BLOCKLIST_ATTRS: frozenset[str] = frozenset({
     "rmtree",
     # dynamic import (R3: importlib.import_module / loader.exec_module bypass)
     "import_module", "exec_module", "load_module",
+    # review R4-5: the rest of os' exec/spawn family, asyncio's subprocess API (reached through an `asyncio` import
+    # the gate allows), runpy/code entry points by attribute (an alias import still names the method)
+    "execv", "execl", "posix_spawn", "posix_spawnp", "spawnl", "spawnle", "spawnlp", "spawnlpe", "spawnv",
+    "spawnve", "spawnvp", "spawnvpe", "startfile", "create_subprocess_exec", "create_subprocess_shell",
+    "run_path", "run_module", "runsource", "runcode", "pipepager",
 })
 
 # Detect `python3 -c 'code'` or `python3 -c "code"` (no nested quotes).
@@ -1271,8 +1280,12 @@ def _extract_python_snippets(cmd: str, exempt: frozenset[str] = frozenset()) -> 
 # variables (PYTHONSTARTUP / PYTHONPATH / PYTHONHOME) that make an inspected call load other code (R3-1).
 # This walker reads the command the way the shell splits it (shlex, every simple command, through subshells, groups,
 # negation, `$( )`, backticks, `<( )`/`>( )`, `bash -c`, `eval`, `env -S`, `xargs`, `find -exec` and the usual
-# wrappers) and decides every interpreter call FAIL-CLOSED: the code that will run is read and AST-checked like
-# inline code, or the command is refused when that code cannot be known.
+# wrappers) and decides each interpreter call it RECOGNISES fail-closed: the code that will run is read and AST-checked
+# like inline code, or the command is refused when that code cannot be known. What it does not recognise runs: this is
+# a syntactic guard, not a sandbox (layer-10-path-gate.md, "Known evasion classes"). Round 4 (R4-1..R4-5) added `-i` /
+# PYTHONINSPECT (stdin is read as code after the script), descriptor and read-write stdin redirects, unresolvable or
+# chained command words, wrapper options and chdir wrappers, stdlib runners (`-m cProfile f`) and `#!python` files run
+# directly; R4-6 bounds the time (_CHECK_DEADLINE_S, _WATCHDOG_S) and the command length (_MAX_COMMAND_BYTES).
 #   * A `cd`/`pushd` to a literal directory is followed: a relative script is read in EVERY directory the command may
 #     be in at that point (its cwd and each cd target - a cd inside `( )` or a pipe does not outlive it, so all are
 #     candidates) and every existing copy is checked. A cd to a target the hook cannot know (`cd "$(mktemp -d)"`)
@@ -1307,13 +1320,25 @@ _UV_OPTS = {"--with", "--python", "-p", "--project", "--directory", "--env-file"
             "--index", "--index-url", "--extra-index-url", "--from", "--with-requirements", "--cache-dir",
             "--config-file", "--only-group", "--no-group", "--with-editable", "--constraints", "--overrides"}
 _ARG_OPTS = {
-    "exec": {"-a"}, "sudo": {"-u", "-g", "-C", "-D", "-h", "-p", "-r", "-t", "-T", "-U"},
-    "nice": {"-n"}, "timeout": {"-s", "-k", "--signal", "--kill-after"}, "stdbuf": {"-i", "-o", "-e"},
+    "exec": {"-a"},
+    "sudo": {"-u", "-g", "-C", "-D", "-h", "-p", "-r", "-t", "-T", "-U", "-R", "--user", "--group", "--close-from",
+             "--chdir", "--host", "--prompt", "--role", "--type", "--command-timeout", "--other-user", "--chroot"},
+    "doas": {"-u", "-C"},
+    "nice": {"-n", "--adjustment"}, "timeout": {"-s", "-k", "--signal", "--kill-after"},
+    "stdbuf": {"-i", "-o", "-e", "--input", "--output", "--error"},
+    "ionice": {"-c", "-n", "-p", "-P", "-u", "--class", "--classdata", "--pid", "--pgid", "--uid"},
+    "time": {"-f", "-o", "--format", "--output"},
+    "setsid": set(), "nohup": set(),
     "xargs": {"-I", "-i", "-n", "-P", "-L", "-l", "-s", "-d", "-a", "-E", "-e", "--max-args", "--max-procs",
               "--delimiter", "--arg-file", "--replace", "--max-lines"},
     "env": {"-u", "--unset", "-C", "--chdir"},
     "uv": _UV_OPTS,
 }
+#: Wrapper commands that start their argument as a command (matched by basename: `/usr/bin/time`, review R4-4).
+_WRAPPER_BASES = frozenset({"exec", "sudo", "doas", "nice", "timeout", "stdbuf", "env", "command", "xargs", "chrt",
+                            "taskset", "ionice", "time", "nohup", "setsid"})
+#: Options that change the working directory of the wrapped command (review R4-4): `env -C d`, `sudo -D d`.
+_CHDIR_OPTS = {"env": ("-C", "--chdir"), "sudo": ("-D", "--chdir")}
 
 
 class _Word(str):
@@ -1357,6 +1382,8 @@ def _expand_known(w: str, assigns: dict[str, str], unknown: frozenset[str] = fro
             m = re.match(r"\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))", s[i:])
             if m:
                 name = m.group(1) or m.group(2)
+                if name.startswith(_CMDSUB_NAME):
+                    return None   # a command substitution: its output is not known here
                 if used is not None:
                     used.add(name)
                 val = None if name in unknown else (assigns[name] if name in assigns else os.environ.get(name))
@@ -1423,6 +1450,53 @@ def _cmd_substitutions(raw: str) -> list[str]:
             continue
         i += 1
     return found
+
+
+_CMDSUB_NAME = "__CORVIN_CMDSUB_"
+
+
+def _cut_cmdsubs(text: str) -> tuple[str, list[str]]:
+    """``text`` with every command substitution the shell runs (``$( )``, backticks; not in single quotes, not
+    arithmetic ``$(( ))``) replaced by the live word ``$__CORVIN_CMDSUB_<n>__``, plus the bodies.
+
+    Review R4-3: unquoted, ``$(echo python3) evil.py`` used to fall apart into the words ``$``, ``(``, ... so the
+    command word was lost; as one live expansion it is an unresolvable command word (``_python_call_of``: opaque)
+    and a value that ``_expand_known`` never resolves (a cd to it is unknown, code built from it is refused)."""
+    bodies: list[str] = []
+    out: list[str] = []
+    i, n, quote = 0, len(text), ""
+    while i < n:
+        ch = text[i]
+        if quote == "'":
+            out.append(ch)
+            if ch == "'":
+                quote = ""
+            i += 1
+            continue
+        if ch == "\\" and i + 1 < n:
+            out.append(text[i:i + 2])
+            i += 2
+            continue
+        if ch == "'" and not quote:
+            quote = "'"
+        elif ch == '"':
+            quote = "" if quote == '"' else '"'
+        elif ch == "`":
+            j = text.find("`", i + 1)
+            j = n if j < 0 else j
+            bodies.append(text[i + 1:j])
+            out.append(f"${_CMDSUB_NAME}{len(bodies) - 1}__")
+            i = j + 1
+            continue
+        elif ch == "$" and i + 1 < n and text[i + 1] == "(" and not text.startswith("$((", i):
+            end = _matching_paren(text, i + 1)
+            bodies.append(text[i + 2:end - 1] if text[end - 1:end] == ")" else text[i + 2:end])
+            out.append(f"${_CMDSUB_NAME}{len(bodies) - 1}__")
+            i = end
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out), bodies
 
 
 def _matching_paren(text: str, i: int) -> int:
@@ -1660,7 +1734,8 @@ def _simple_commands(text: str, depth: int = 0):
     text, procs = _cut_procsubs(text)
     for body in procs:
         yield from _simple_commands(body, depth + 1)
-    for sub in _cmd_substitutions(text):
+    text, subs = _cut_cmdsubs(text)
+    for sub in subs:
         yield from _simple_commands(sub, depth + 1)
     cur: list[str] = []
     redirs: list[tuple[str, str]] = []
@@ -1719,16 +1794,15 @@ def _strip_wrappers(words: list[str], assigns: dict[str, str]) -> tuple[list[str
             facts["assigned"].append(m.group(1))
             w = w[1:]
             continue
-        if head in _KEYWORD_PREFIX:
-            w = w[1:]
-            if head == "time" and w[:1] == ["-p"]:
-                w = w[1:]
-            continue
         base = head.rsplit("/", 1)[-1]
-        if base in ("exec", "sudo", "nice", "timeout", "stdbuf", "env", "command", "xargs", "chrt", "taskset", "ionice"):
+        if head in _KEYWORD_PREFIX and base not in _WRAPPER_BASES:
+            w = w[1:]
+            continue
+        if base in _WRAPPER_BASES:
             facts["xargs"] = facts["xargs"] or base == "xargs"
             w = w[1:]
             opts = _ARG_OPTS.get(base, set())
+            chdir_opts = _CHDIR_OPTS.get(base, ())
             while w and w[0].startswith("-") and w[0] != "-":
                 o = w.pop(0)
                 if o == "--":
@@ -1741,6 +1815,14 @@ def _strip_wrappers(words: list[str], assigns: dict[str, str]) -> tuple[list[str
                         # `env -S 'python3 x.py' args`: the string is split into the command (review R3-1)
                         facts["nested"].append(" ".join([split, *(shlex.quote(x) for x in w)]))
                         return [], facts
+                # review R4-4: `env -C d` / `--chdir=d` / `-Cd`, `sudo -D d`: the wrapped command runs in d
+                for co in chdir_opts:
+                    if o == co:
+                        facts["chdir"] = w[0] if w else ""
+                    elif co.startswith("--") and o.startswith(co + "="):
+                        facts["chdir"] = _sub_word(o, len(co) + 1)
+                    elif not co.startswith("--") and o.startswith(co) and len(o) > len(co):
+                        facts["chdir"] = _sub_word(o, len(co))
                 if o in opts and w:
                     w.pop(0)
             if base == "env":
@@ -1778,6 +1860,8 @@ def _resolve_var_word(word: str, assigns: dict[str, str]) -> str | None:
     if not m:
         return word
     name = m.group(1) or m.group(2)
+    if name.startswith(_CMDSUB_NAME):
+        return None
     if name in assigns:
         return assigns[name]
     return os.environ.get(name)
@@ -1798,26 +1882,118 @@ def _skip_uv_opts(rest: list[str]) -> list[str]:
     return rest
 
 
-def _python_call_of(words: list[str], assigns: dict[str, str]) -> tuple[str, str] | None:
+#: `python -m <runner> <file>` runs <file> (review R4-5): options of each runner that take an argument.
+_PY_FILE_RUNNERS: dict[str, frozenset[str]] = {
+    "runpy": frozenset(),
+    "cProfile": frozenset({"-o", "-s", "--outfile", "--sort"}),
+    "profile": frozenset({"-o", "-s", "--outfile", "--sort"}),
+    "trace": frozenset({"-f", "--file", "-C", "--coverdir", "--ignore-module", "--ignore-dir"}),
+    "pdb": frozenset({"-c", "--command"}),
+}
+#: `python -m timeit [-s SETUP] STMT...` runs SETUP and every STMT as Python code.
+_TIMEIT_ARG_OPTS = frozenset({"-n", "--number", "-r", "--repeat", "-u", "--unit"})
+_TIMEIT_CODE_OPTS = frozenset({"-s", "--setup"})
+_POSITIONAL_HEAD_RE = re.compile(r"^\$(?:\{?[@*]\}?|\{?[1-9]\}?)$")
+_POSITIONAL_KEY = "\x00positional"
+_POSITIONAL_UNKNOWN = "\x00unknown"
+
+
+def _brace_expand(word: str, limit: int = 32) -> list[str] | None:
+    """Bash brace expansion of a single word (``{a,b}`` lists, nested by repetition), or None when it has none."""
+    m = re.match(r"^(.*?)\{([^{}]*,[^{}]*)\}(.*)$", word, re.DOTALL)
+    if not m:
+        return None
+    out: list[str] = []
+    for alt in m.group(2).split(","):
+        w = m.group(1) + alt + m.group(3)
+        more = _brace_expand(w, limit)
+        out.extend(more if more is not None else [w])
+        if len(out) > limit:
+            break
+    return out[:limit]
+
+
+def _python_call_of(words: list[str], assigns: dict[str, str], info: "dict | None" = None,
+                    _depth: int = 0) -> tuple[str, str] | None:
     """``(kind, value)`` when ``words`` start a Python interpreter: kind script|code|module|stdin|norun; else None.
 
     An interpreter named by an unset variable counts as Python (fail closed); a variable that resolves to something
     else (``$EDITOR`` -> vim) does not. ``uv run``, ``uv tool run`` and ``uvx`` run their tool: Python when it is an
-    interpreter (or, for ``uv run``, a script path); the ``py`` launcher (Windows) is an interpreter (R3-1)."""
-    if not words:
+    interpreter (or, for ``uv run``, a script path); the ``py`` launcher (Windows) is an interpreter (R3-1).
+
+    ``info`` (review R4) receives what the caller must also look at: ``interactive`` (``-i``: stdin is read as code
+    after the script), ``chdir`` (``uv --directory``), ``codes`` (``-m timeit`` statements) and ``opaque`` (the
+    command word is an expansion the hook cannot resolve: ``$(...)``, ``${X:-y}``, ``$'...'``, a backtick)."""
+    if info is None:
+        info = {}
+    if not words or _depth > 6:
         return None
     head = words[0]
     rest = words[1:]
+    raw_head = getattr(head, "raw", head)
     base = head.rsplit("/", 1)[-1]
+    if _POSITIONAL_HEAD_RE.match(raw_head):
+        # `set -- python3 f; "$@"` (review R4-3): the positional parameters the command set, else none (bash -c)
+        pos = assigns.get(_POSITIONAL_KEY)
+        if pos == _POSITIONAL_UNKNOWN:
+            info["opaque"] = True    # `set -- $(...)`: the words cannot be known
+            return None
+        parts = shlex.split(pos) if pos else []
+        if raw_head.strip("${}") not in ("@", "*"):
+            n = int(raw_head.strip("${}"))
+            parts = parts[n - 1:n]
+        return _python_call_of([_word(x) for x in parts] + list(rest), assigns, info, _depth + 1)
+    if _CMDSUB_NAME in raw_head:
+        info["opaque"] = True     # `$(echo python3) f`, `` `echo python3` f `` (review R4-3)
+        return None
     if _SHELL_VAR_WORD_RE.match(head) and _live_expansion(head):
         val = _resolve_var_word(head, assigns)
         if val is not None:
+            # `A=python3; B=$A; $B f` (review R4-3): resolve a value that is itself an expansion
+            for _ in range(4):
+                if "$" not in val and "`" not in val:
+                    break
+                nxt = _expand_known(val, assigns)
+                if nxt is None:
+                    info["opaque"] = True   # `PY="$(command -v python3)"; "$PY" f`
+                    return None
+                val = nxt
+            else:
+                info["opaque"] = True
+                return None
             parts = val.split()
             if not parts or not (_is_interpreter(parts[0]) or parts[0].rsplit("/", 1)[-1] in ("uv", "uvx")):
                 return None
-            return _python_call_of(parts + rest, assigns)
+            return _python_call_of([_word(x) for x in parts] + list(rest), assigns, info, _depth + 1)
+    elif "$" in raw_head or "`" in raw_head:
+        info["opaque"] = True     # `$(echo python3) f`, `${PY:-python3} f`, `$'\x70ython3' f` (review R4-3)
+        return None
+    elif "{" in head and "," in head and "}" in head:
+        exp = _brace_expand(str(head))       # `{python3,evil.py}` (review R4-3)
+        if exp:
+            return _python_call_of([_word(x) for x in exp] + list(rest), assigns, info, _depth + 1)
+        return None
+    elif any(c in head for c in "*?[") and not _is_interpreter(head):
+        import glob as _glob  # noqa: PLC0415
+        if not os.path.isabs(head):
+            info["opaque"] = True
+            return None
+        hits = sorted(_glob.glob(str(head)))[:32]     # `/usr/bin/pytho? f` (review R4-3)
+        if not hits:
+            return None
+        return _python_call_of([_word(x) for x in hits] + list(rest), assigns, info, _depth + 1)
     elif base in ("uv", "uvx"):
+        rest = list(rest)
         if base == "uv":
+            # global options may stand before the subcommand (`uv --directory d run ...`, review R4-4)
+            while rest and rest[0].startswith("-") and rest[0] != "--":
+                o = rest.pop(0)
+                if o == "--directory" and rest:
+                    info["chdir"] = rest[0]
+                elif o.startswith("--directory="):
+                    info["chdir"] = _sub_word(o, len("--directory="))
+                if o in _UV_OPTS and rest:
+                    rest.pop(0)
             if rest[:1] == ["run"]:
                 rest, script_ok = rest[1:], True
             elif rest[:2] == ["tool", "run"]:
@@ -1826,6 +2002,13 @@ def _python_call_of(words: list[str], assigns: dict[str, str]) -> tuple[str, str
                 return None
         else:
             script_ok = False
+        for k, o in enumerate(rest):
+            if not o.startswith("-"):
+                break
+            if o == "--directory" and k + 1 < len(rest):
+                info["chdir"] = rest[k + 1]
+            elif o.startswith("--directory="):
+                info["chdir"] = _sub_word(o, len("--directory="))
         rest = _skip_uv_opts(rest)
         if not rest:
             return None
@@ -1836,6 +2019,8 @@ def _python_call_of(words: list[str], assigns: dict[str, str]) -> tuple[str, str
             return None
         head, rest = rest[0], rest[1:]
     elif not _is_interpreter(head):
+        if "/" in head:
+            info["direct"] = head   # `./tool`, `scripts/x.py`: a file run by its shebang (the walker reads it)
         return None
     i = 0
     while i < len(rest):
@@ -1852,9 +2037,18 @@ def _python_call_of(words: list[str], assigns: dict[str, str]) -> tuple[str, str
         if a.startswith("-") and len(a) > 1:
             body = a[1:]
             for j, ch in enumerate(body):
-                if ch in ("c", "m"):
+                if ch == "c":
                     val = _sub_word(a, j + 2) if body[j + 1:] else (rest[i + 1] if i + 1 < len(rest) else "")
-                    return ("code" if ch == "c" else "module", val)
+                    return ("code", val)
+                if ch == "m":
+                    if body[j + 1:]:
+                        val, after = _sub_word(a, j + 2), list(rest[i + 1:])
+                    else:
+                        val = rest[i + 1] if i + 1 < len(rest) else ""
+                        after = list(rest[i + 2:])
+                    return _runner_call(str(val), after, info)
+                if ch == "i":
+                    info["interactive"] = True   # review R4-1: stdin is read as code after the script / -c / -m
                 if ch in ("X", "W", "Q"):
                     if not body[j + 1:]:
                         i += 1  # the argument is the next word
@@ -1867,6 +2061,48 @@ def _python_call_of(words: list[str], assigns: dict[str, str]) -> tuple[str, str
             continue
         return ("script", a)
     return ("stdin", "")
+
+
+def _runner_call(module: str, args: list[str], info: dict) -> tuple[str, str]:
+    """``python -m <module> args``: a stdlib runner names the file (or code) it runs (review R4-5); any other module
+    stays a module call (uninspected, the named boundary)."""
+    if module in _PY_FILE_RUNNERS:
+        takes = _PY_FILE_RUNNERS[module]
+        k = 0
+        while k < len(args):
+            a = args[k]
+            if a in ("-m", "--module"):
+                return ("module", args[k + 1] if k + 1 < len(args) else "")
+            if a == "--":
+                return ("script", args[k + 1]) if k + 1 < len(args) else ("module", module)
+            if a.startswith("-"):
+                k += 2 if a in takes else 1
+                continue
+            return ("script", a)
+        return ("module", module)
+    if module == "timeit":
+        codes: list[str] = []
+        k = 0
+        while k < len(args):
+            a = args[k]
+            if a in _TIMEIT_CODE_OPTS and k + 1 < len(args):
+                codes.append(args[k + 1])
+                k += 2
+                continue
+            if a.startswith(("--setup=",)):
+                codes.append(_sub_word(a, len("--setup=")))
+            elif a.startswith("-s") and len(a) > 2:
+                codes.append(_sub_word(a, 2))
+            elif a in _TIMEIT_ARG_OPTS:
+                k += 1
+            elif a == "--":
+                codes.extend(args[k + 1:])
+                break
+            elif not a.startswith("-"):
+                codes.append(a)
+            k += 1
+        info["codes"] = codes
+    return ("module", module)
 
 
 _MAX_CD_CANDIDATES = 16
@@ -1980,8 +2216,167 @@ def _walk_python_calls_inner(commands, bodies, exempt, cwd, pre, snippets):
             return [], f"the Python script {value!r} is named through a variable that is not set - it cannot be inspected"
         return [os.path.expanduser(exp)], ""
 
+    exec_stdin = final.get("exec_stdin", "")  # `exec < f` / `exec 0< f`: the shell's own stdin was replaced
+
+    def _stdin_source(redirs, piped, piped_from, facts):
+        """What the interpreter reads on stdin: ``(("code"|"file", text, label) | None, refusal)``. Only "no
+        redirect and no pipe" (and no earlier `exec <`) counts as nothing on stdin (review R4-2)."""
+        if facts["xargs"]:
+            return None, "the Python script comes from xargs' input - it cannot be inspected"
+        src = None
+        for op, target in redirs:
+            if "<" not in op:
+                continue
+            hd = _HEREDOC_TOKEN_RE.match(target)
+            if op == "<<" and hd and int(hd.group(1)) < len(bodies):
+                body, quoted = bodies[int(hd.group(1))]
+                if not quoted:
+                    body = _expand(_heredoc_word(body))
+                    if body is None:
+                        return None, ("the Python code in the heredoc contains a shell expansion that cannot be known "
+                                      "($( ), backticks or an unset variable) - quote its delimiter (<<'EOF')")
+                src = ("code", body, "heredoc-stdin")
+            elif op == "<<<":
+                code = _expand(target) if _live_expansion(target) else str(target)
+                if code is None:
+                    return None, "the Python code in the here-string contains shell expansions"
+                src = ("code", code, "herestring-stdin")
+            elif op == "<":
+                if _PROCSUB_TOKEN_RE.search(target):
+                    return None, "Python reads its code from a process substitution <( ) - it cannot be inspected"
+                src = ("file", target, "file")
+            else:
+                # `<&3`, `<>`, `<&-`: stdin from a descriptor or a read-write open (review R4-2)
+                return None, (f"Python reads stdin through the redirect {op!r} {target!r} (a file descriptor or a "
+                              "read-write open) - the code on it cannot be inspected")
+        if src is None and piped:
+            prod, _pf = _strip_wrappers(piped_from or [], dict(assigns))
+            pname = prod[0].rsplit("/", 1)[-1] if prod else ""
+            if pname in ("echo", "printf"):
+                args = [x for x in prod[1:] if not (pname == "echo" and x in ("-n", "-e", "-E"))]
+                parts = [(_expand(x) if _live_expansion(x) else str(x)) for x in args]
+                if any(p is None for p in parts):
+                    return None, "the Python code piped in is built from a shell expansion - it cannot be inspected"
+                src = ("code", " ".join(parts).replace("\\n", "\n"), "pipe-stdin")
+            elif pname == "cat" and len(prod) == 2:
+                src = ("file", prod[1], "file")
+            else:
+                return None, (f"Python reads its code from the output of another command ({pname or '?'}) - "
+                              "it cannot be inspected")
+        if src is None and exec_stdin:
+            return None, (f"the shell's stdin was redirected earlier in the command ({exec_stdin}) - the Python "
+                          "code read from it cannot be inspected")
+        return src, ""
+
+    def _inspect_script(value, where: "list[str] | None" = None, where_unknown: str = "") -> str:
+        """AST-check the script file(s) ``value`` names; return a refusal reason or ""."""
+        if value in exempt:
+            return ""
+        names, why = _script_names(value)
+        if why:
+            return why
+        dirs = cands if where is None else where
+        for fname in names:
+            if fname in exempt:
+                continue
+            if os.path.isabs(fname):
+                paths = [Path(fname)]
+            elif where_unknown or (where is None and cd_unknown):
+                return (f"the Python script {value!r} is a relative path after a 'cd' to "
+                        f"{where_unknown or cd_unknown!r}, a directory not known here - write its absolute path")
+            else:
+                paths = [Path(c) / fname for c in dirs]
+            found = False
+            for p in paths:
+                try:
+                    if not p.exists():
+                        continue
+                    if not p.is_file():
+                        return f"the Python script {value!r} ({p}) is not a regular file - it cannot be inspected"
+                    if p.stat().st_size > _PY_FILE_SIZE_LIMIT:
+                        return f"the Python script {value!r} is too large to inspect (over {_PY_FILE_SIZE_LIMIT} bytes)"
+                    snippets.append((p.read_text(encoding="utf-8", errors="replace"), "file"))
+                    found = True
+                except OSError:
+                    return f"the Python script {value!r} cannot be read - it cannot be inspected"
+            if not found:
+                where_s = ", ".join(str(p) for p in paths[:3])
+                return (f"the Python script {value!r} does not exist (looked for {where_s}) - nothing to inspect; "
+                        "check the path")
+        return ""
+
+    def _opaque_candidates(real, redirs, dirs) -> str:
+        """Review R4-3: the command word is an expansion the hook cannot resolve (``$(echo python3)``,
+        ``${PY:-python3}``, ``$'\\x70ython3'``). It may be Python, so every existing file it is handed that holds
+        Python code (parses) is AST-checked, and so is a ``-c`` value that parses. A file that is not Python
+        (data.json parses too and passes; a shell script does not parse) and an unknown argument stay allowed:
+        refusing every such command would refuse `${EDITOR:-vi} notes.md` (documented boundary)."""
+        import ast as _ast  # noqa: PLC0415
+        args = list(real[1:])
+        files: list[str] = [t for op, t in redirs if op == "<"]
+        k = 0
+        while k < len(args):
+            a = args[k]
+            if a == "-c" and k + 1 < len(args):
+                code = _expand(args[k + 1]) if _live_expansion(args[k + 1]) else str(args[k + 1])
+                if code is not None:
+                    try:
+                        _ast.parse(code)
+                        snippets.append((code, "inline-c"))
+                    except SyntaxError:
+                        pass
+                k += 2
+                continue
+            if not a.startswith("-"):
+                files.append(a)
+            k += 1
+        for f in files:
+            exp = _expand(f) if _live_expansion(f) else str(f)
+            if exp is None:
+                continue
+            exp = os.path.expanduser(exp)
+            for p in ([Path(exp)] if os.path.isabs(exp) else [Path(c) / exp for c in dirs]):
+                try:
+                    if not p.is_file() or p.stat().st_size > _PY_FILE_SIZE_LIMIT:
+                        continue
+                    text = p.read_text(encoding="utf-8", errors="replace")
+                    _ast.parse(text)
+                except (OSError, SyntaxError, ValueError):
+                    continue
+                snippets.append((text, "file"))
+        return ""
+
+    def _shebang_python(head, dirs) -> None:
+        """A file run directly (``./tool``) whose ``#!`` line names Python is a Python script: AST-check it. A file
+        that is not there or has another interpreter is not this gate's business (PATH lookups are not followed)."""
+        exp = _expand(head) if _live_expansion(head) else str(head)
+        if exp is None:
+            return
+        exp = os.path.expanduser(exp)
+        for p in ([Path(exp)] if os.path.isabs(exp) else [Path(c) / exp for c in dirs]):
+            try:
+                if not p.is_file():
+                    continue
+                with p.open("rb") as fh:
+                    first = fh.readline(256)
+                if not (first.startswith(b"#!") and re.search(rb"\b(?:python|pypy)[\d.]*\b", first)):
+                    continue
+                if p.stat().st_size > _PY_FILE_SIZE_LIMIT:
+                    snippets.append(("(", "file"))   # too large to read: refused as unparseable
+                    continue
+                snippets.append((p.read_text(encoding="utf-8", errors="replace"), "file"))
+            except OSError:
+                continue
+
     while pending:
+        _deadline_tick()
         (words, redirs, piped, piped_from), depth = pending.pop(0)
+        if words[:1] == ["exec"] and all(re.fullmatch(r"\d+", x) for x in words[1:]):
+            # `exec 3< f` / `exec < f`: a redirect of the shell itself; fd 0 changes stdin for the rest (R4-2)
+            for op, target in redirs:
+                if "<" in op and (op != "<" or not words[1:] or words[1:] == ["0"]):
+                    exec_stdin = exec_stdin or f"exec {' '.join(words[1:])}{op} {target}".replace("  ", " ")
+            continue
         real, facts = _strip_wrappers(words, assigns)
         for n in facts["assigned"]:
             _write(n)
@@ -2017,6 +2412,15 @@ def _walk_python_calls_inner(commands, bodies, exempt, cwd, pre, snippets):
             if name != "set" or any(a.startswith(("-a", "+a")) or a == "-o" for a in real[1:]):
                 wild = wild or " ".join(real[:2])
             if name == "set":
+                args = list(real[1:])
+                if "--" in args:
+                    args = args[args.index("--") + 1:]
+                elif args and args[0].startswith(("-", "+")):
+                    args = None
+                if args is not None and (args or "--" in real[1:]):
+                    # `set -- python3 f; "$@"` (review R4-3): the positional parameters
+                    assigns[_POSITIONAL_KEY] = (_POSITIONAL_UNKNOWN if any(_live_expansion(x) for x in args)
+                                                else shlex.join(str(x) for x in args))
                 continue
         if name in ("cd", "pushd", "popd"):
             args = [a for a in real[1:] if not (a.startswith("-") and a != "-")]
@@ -2061,14 +2465,57 @@ def _walk_python_calls_inner(commands, bodies, exempt, cwd, pre, snippets):
         vm = _SHELL_VAR_WORD_RE.match(real[0])
         if vm and _live_expansion(real[0]):
             _note_use(vm.group(1) or vm.group(2))
-        call = _python_call_of(real, assigns)
+        info: dict = {}
+        call = _python_call_of(real, assigns, info)
+        # the directory the call runs in: a chdir wrapper (`env -C d`, `sudo -D d`, `uv --directory d`, R4-4)
+        where: "list[str] | None" = None
+        where_unknown = ""
+        chdir = info.get("chdir", facts.get("chdir"))
+        if chdir is not None:
+            d = _expand(chdir) if _live_expansion(chdir) else str(chdir)
+            if d is None or not d:
+                where, where_unknown = [], str(chdir) or "?"
+            else:
+                d = os.path.expanduser(d)
+                where = [os.path.normpath(d)] if os.path.isabs(d) else [os.path.normpath(os.path.join(c, d))
+                                                                        for c in cands]
+                if not os.path.isabs(d) and cd_unknown:
+                    where_unknown = cd_unknown
+        if info.get("opaque"):
+            _opaque_candidates(real, redirs, where if where else cands)
+            continue
+        if info.get("direct"):
+            _shebang_python(info["direct"], where if where else cands)
+            continue
         if call is None:
             continue
         kind, value = call
+        assigned_py = persistent_py | {n for n in facts["assigned"] if n.startswith("PYTHON")}
+        interactive = bool(info.get("interactive") or "PYTHONINSPECT" in assigned_py
+                           or os.environ.get("PYTHONINSPECT"))
+        if interactive:
+            # review R4-1: `python3 -i f.py < code` runs f.py, then reads stdin as Python (also after SystemExit)
+            if kind == "script" and (value in exempt or str(value) in exempt):
+                return [], ("a pinned tool is never run with -i / PYTHONINSPECT: after the tool, the interpreter "
+                            "would run whatever stdin holds"), None
+            src, why = _stdin_source(redirs, piped, piped_from, facts)
+            if why:
+                return [], f"-i reads stdin as Python after the script: {why}", None
+            if src is not None:
+                if src[0] == "code":
+                    snippets.append((src[1], src[2]))
+                else:
+                    why = _inspect_script(src[1], where, where_unknown)
+                    if why:
+                        return [], why, None
+        for code in info.get("codes", ()):
+            c = _expand(code) if _live_expansion(code) else str(code)
+            if c is None:
+                return [], "the `-m timeit` statement is built from a shell expansion - it cannot be inspected", None
+            snippets.append((c, "inline-c"))
         if kind in ("module", "norun"):
             continue
-        py_env = sorted(n for n in persistent_py | {n for n in facts["assigned"] if n.startswith("PYTHON")}
-                        if n not in _PY_SAFE_ENV)
+        py_env = sorted(n for n in assigned_py if n not in _PY_SAFE_ENV)
         if py_env:
             return [], (f"{', '.join(py_env)} is set for a Python call: it makes the interpreter load code the gate "
                         "does not read (only PYTHONIOENCODING, PYTHONUNBUFFERED, PYTHONUTF8 and "
@@ -2087,83 +2534,22 @@ def _walk_python_calls_inner(commands, bodies, exempt, cwd, pre, snippets):
         if kind == "script" and facts["xargs"] and value in ("{}", "%", "_"):
             return [], "the Python script comes from xargs' input - it cannot be inspected", None
         if kind == "stdin":
-            if facts["xargs"]:
-                return [], "the Python script comes from xargs' input - it cannot be inspected", None
-            src = None
-            for op, target in redirs:
-                hd = _HEREDOC_TOKEN_RE.match(target)
-                if op == "<<" and hd and int(hd.group(1)) < len(bodies):
-                    body, quoted = bodies[int(hd.group(1))]
-                    if not quoted:
-                        body = _expand(_heredoc_word(body))
-                        if body is None:
-                            return [], ("the Python code in the heredoc contains a shell expansion that cannot be known "
-                                        "($( ), backticks or an unset variable) - quote its delimiter (<<'EOF')"), None
-                    src = ("code", body, "heredoc-stdin")
-                elif op == "<<<":
-                    code = _expand(target) if _live_expansion(target) else str(target)
-                    if code is None:
-                        return [], "the Python code in the here-string contains shell expansions", None
-                    src = ("code", code, "herestring-stdin")
-                elif op == "<":
-                    if _PROCSUB_TOKEN_RE.search(target):
-                        return [], "Python reads its code from a process substitution <( ) - it cannot be inspected", None
-                    src = ("file", target, "file")
-            if src is None and piped:
-                prod, _pf = _strip_wrappers(piped_from or [], dict(assigns))
-                pname = prod[0].rsplit("/", 1)[-1] if prod else ""
-                if pname in ("echo", "printf"):
-                    args = [x for x in prod[1:] if not (pname == "echo" and x in ("-n", "-e", "-E"))]
-                    parts = [(_expand(x) if _live_expansion(x) else str(x)) for x in args]
-                    if any(p is None for p in parts):
-                        return [], "the Python code piped in is built from a shell expansion - it cannot be inspected", None
-                    src = ("code", " ".join(parts).replace("\\n", "\n"), "pipe-stdin")
-                elif pname == "cat" and len(prod) == 2:
-                    src = ("file", prod[1], "file")
-                else:
-                    return [], (f"Python reads its code from the output of another command ({pname or '?'}) - "
-                                "it cannot be inspected"), None
+            if interactive:
+                continue   # stdin was inspected above
+            src, why = _stdin_source(redirs, piped, piped_from, facts)
+            if why:
+                return [], why, None
             if src is None:
-                continue  # an interpreter with nothing on stdin runs nothing
+                continue  # an interpreter with no redirect and no pipe has nothing on stdin
             if src[0] == "code":
                 snippets.append((src[1], src[2]))
                 continue
             kind, value = "script", src[1]
-        # a script file
-        if value in exempt:
-            continue
-        names, why = _script_names(value)
+        why = _inspect_script(value, where, where_unknown)
         if why:
             return [], why, None
-        for fname in names:
-            if fname in exempt:
-                continue
-            if os.path.isabs(fname):
-                paths = [Path(fname)]
-            elif cd_unknown:
-                return [], (f"the Python script {value!r} is a relative path after a 'cd' to {cd_unknown!r}, a "
-                            "directory not known here - write its absolute path"), None
-            else:
-                paths = [Path(c) / fname for c in cands]
-            found = False
-            for p in paths:
-                try:
-                    if not p.exists():
-                        continue
-                    if not p.is_file():
-                        return [], f"the Python script {value!r} ({p}) is not a regular file - it cannot be inspected", None
-                    if p.stat().st_size > _PY_FILE_SIZE_LIMIT:
-                        return [], f"the Python script {value!r} is too large to inspect (over {_PY_FILE_SIZE_LIMIT} bytes)", None
-                    snippets.append((p.read_text(encoding="utf-8", errors="replace"), "file"))
-                    found = True
-                except OSError:
-                    return [], f"the Python script {value!r} cannot be read - it cannot be inspected", None
-            if not found:
-                where = ", ".join(str(p) for p in paths[:3])
-                return [], (f"the Python script {value!r} does not exist (looked for {where}) - nothing to inspect; "
-                            "check the path"), None
     state = {"persistent_py": set(persistent_py), "cands": list(cands), "cd_unknown": cd_unknown, "loops": loops,
-             "writes": dict(writes), "wild": wild}
+             "writes": dict(writes), "wild": wild, "exec_stdin": exec_stdin}
     return snippets, "", state
 
 
@@ -3771,6 +4157,7 @@ def _bash_targets(cmd: str, *, powershell: bool = False) -> tuple[list[str], boo
     # target in a later segment lands under one of them (review 2026-11-19 SEC-2).
     _cd_dirs: list[str] = []
     for _seg in segs:
+        _deadline_tick()
         try:
             _ct = _split_tokens(_seg)
         except ValueError:
@@ -3795,9 +4182,11 @@ def _bash_targets(cmd: str, *, powershell: bool = False) -> tuple[list[str], boo
             _ct = _split_tokens(_seg)
         except ValueError:
             continue
+        _deadline_tick()
         if (_ct and _ct[0].rsplit("/", 1)[-1] in ("cd", "pushd") and len(_ct) > 1
                 and _is_read_only_tree(_ct[1])):
             for _other in segs:
+                _deadline_tick()
                 try:
                     _ot = _strip_cmd_wrappers(_strip_shell_keywords(_split_tokens(_other)))
                 except ValueError:
@@ -3811,11 +4200,13 @@ def _bash_targets(cmd: str, *, powershell: bool = False) -> tuple[list[str], boo
                         "`cd` into a read-only store (audit chain / session ledger / "
                         "protected runtime tree) followed by `" + _ot[0][:40] + "`, which the "
                         "gate cannot prove to be a read")
+            break   # every other segment was checked once: a second such cd checks the same (review R4-6)
     _cd_into_tree = any(_seg_chdirs_into_tree(_seg) for _seg in segs)
     if _cd_into_tree:
         _DESTRUCTIVE_ALL = (_TARGET_ALL_CMDS + _DEST_LAST_CMDS + _FIND_CMDS
                             + _ARCHIVE_CMDS + ("dd", "tee"))
         for _seg in segs:
+            _deadline_tick()
             try:
                 _st = _strip_cmd_wrappers(_split_tokens(_seg))
             except ValueError:
@@ -3839,6 +4230,7 @@ def _bash_targets(cmd: str, *, powershell: bool = False) -> tuple[list[str], boo
 
     # sed -i takes its target as the last positional arg of the segment.
     for seg in segs:
+        _deadline_tick()
         try:
             toks = _split_tokens(seg)
         except ValueError:
@@ -4346,6 +4738,32 @@ _MCP_SERVER_SELF_START_HINT = (
     "Use the mcp__skill_forge__* / mcp__forge__* tools this session already has.")
 
 
+# ----- time and size bounds (review R4-6, 2026-12-07) ------------------------------------------------------------
+# hooks.json gives this hook 3 s. A hook that overruns is killed and Claude Code treats that as a NON-blocking error:
+# the tool call runs. Round 4 measured 40 KB of `cp a b; ` at 4.3 s and 80 KB at 16 s. So the gate bounds itself:
+#   * a Bash/PowerShell command over _MAX_COMMAND_BYTES is refused unread ("too long to check") - commands that long
+#     are generated file contents, which belong in the Write tool;
+#   * check() carries a cooperative deadline (_CHECK_DEADLINE_S): the loops over segments, targets and simple
+#     commands tick it, and an overrun is a DENY;
+#   * main() runs check() in a worker thread and answers exit 2 itself when it has not returned after _WATCHDOG_S
+#     (a backstop for work between ticks), still inside the 3 s budget.
+_MAX_COMMAND_BYTES = 32 * 1024
+_CHECK_DEADLINE_S = 2.0
+_WATCHDOG_S = 2.4
+_DEADLINE = [0.0]
+_TOO_LONG = "path_gate: denied (fail-closed) - the command is too long to check"
+
+
+class _DeadlineExceeded(BaseException):
+    """The check ran past its deadline. A BaseException so no `except Exception` on the way swallows it."""
+
+
+def _deadline_tick() -> None:
+    d = _DEADLINE[0]
+    if d and time.monotonic() > d:
+        raise _DeadlineExceeded()
+
+
 def check(payload: dict) -> tuple[bool, str]:
     """Return (allow, reason). allow=False means deny.
 
@@ -4355,10 +4773,21 @@ def check(payload: dict) -> tuple[bool, str]:
     treats as a *non-blocking* hook error — i.e. the protected write went
     through. ``docs/claude-ref/layer-10-path-gate.md``: "Don't fail-open".
     """
+    inp = payload.get("tool_input") if isinstance(payload, dict) else None
+    cmd = inp.get("command") if isinstance(inp, dict) else None
+    if (isinstance(payload, dict) and payload.get("tool_name") in ("Bash", "PowerShell") and isinstance(cmd, str)
+            and len(cmd.encode("utf-8", "surrogatepass")) > _MAX_COMMAND_BYTES):
+        return False, (f"{_TOO_LONG} ({len(cmd.encode('utf-8', 'surrogatepass'))} bytes, the limit is "
+                       f"{_MAX_COMMAND_BYTES}). Write long content with the Write tool, or split the command.")
+    _DEADLINE[0] = time.monotonic() + _CHECK_DEADLINE_S
     try:
         return _check_unguarded(payload)
+    except _DeadlineExceeded:
+        return False, (f"{_TOO_LONG} within {_CHECK_DEADLINE_S:g} s. Split it into smaller commands.")
     except Exception as exc:  # noqa: BLE001 — a gate that cannot decide denies
         return False, f"path_gate internal error ({type(exc).__name__}) — fail-closed deny"
+    finally:
+        _DEADLINE[0] = 0.0
 
 
 def _check_unguarded(payload: dict) -> tuple[bool, str]:
@@ -4406,7 +4835,12 @@ def _check_unguarded(payload: dict) -> tuple[bool, str]:
         # Shell assignments in the same command (`D=…; echo x >> $D/f`): the
         # shell expands them, so the hook must too (review R5-1).
         _assign = dict(re.findall(r"(?:^|[\s;&|(])([A-Za-z_][A-Za-z0-9_]*)=([^\s;&|]+)", cmd))
+        _seen_targets: set[str] = set()
         for t in targets:
+            _deadline_tick()
+            if t in _seen_targets:
+                continue   # `> a; > a; ...`: one decision per distinct target (review R4-6)
+            _seen_targets.add(t)
             # The shell removes quotes and backslashes before it opens a path:
             # `session""_ledger` and `sess\ion_ledger` name the protected
             # directory (review R6-2).
@@ -4976,6 +5410,28 @@ def _utf8_stdio() -> None:
             pass
 
 
+def _check_with_watchdog(payload: dict) -> tuple[bool, str]:
+    """check() in a worker thread; past _WATCHDOG_S the hook answers DENY (exit 2) itself instead of being killed
+    by the 3 s hook timeout, which Claude Code would treat as a non-blocking error (review R4-6)."""
+    import threading  # noqa: PLC0415
+    box: list = []
+    t = threading.Thread(target=lambda: box.append(check(payload)), daemon=True)
+    t.start()
+    t.join(_WATCHDOG_S)
+    if box:
+        return box[0]
+    reason = f"{_TOO_LONG} within {_WATCHDOG_S:g} s (watchdog). Split it into smaller commands."
+    try:
+        print(reason, file=sys.stderr)
+        sys.stderr.flush()
+        a = threading.Thread(target=_emit_audit, args=(payload, reason), daemon=True)
+        a.start()
+        a.join(0.3)   # best effort: the exit code, not the record, must make the 3 s budget
+    finally:
+        os._exit(2)
+    return False, reason  # pragma: no cover - os._exit does not return
+
+
 def main() -> int:
     _utf8_stdio()
     raw = sys.stdin.read()
@@ -4992,7 +5448,7 @@ def main() -> int:
     if not isinstance(payload, dict):
         _emit_audit({}, "malformed-hook-payload")
         return 2
-    allow, reason = check(payload)
+    allow, reason = _check_with_watchdog(payload)
     # ADR-0109 M6: emit forge.tool_executed for both allowed and denied calls
     # when running inside an ACS worker subprocess (best-effort, no-op otherwise).
     _emit_tool_trace(payload, "allow" if allow else "deny")

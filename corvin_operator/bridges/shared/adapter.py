@@ -2287,6 +2287,29 @@ def _owner_kw(owner_turn: bool) -> dict:
     return {"owner_turn": True} if owner_turn else {}
 
 
+#: Profile key carrying ``_owner_private_turn``'s verdict from process_one to the spawn env (review R4-9).
+OWNER_PRIVATE_KEY = "_owner_private_turn"
+
+
+def _sender_role_marker(bridge: str, chat_key: str, sender, profile) -> str:
+    """CORVIN_SENDER_ROLE for a bridge turn. "owner" ONLY when the turn is the owner's alone - the same verdict as
+    the helper list (``_owner_private_turn``, carried in the profile under OWNER_PRIVATE_KEY): a private chat, the
+    sender on the whitelist, no observer reading along. The owner in a group or an observed chat is
+    "owner_shared" - an observer's words reach the worker there, and the corvin-plugin-from-idea script treats
+    anything but "owner" like a non-owner (review R4-9: before, an observer's text could drive build_plugin.py
+    with the owner's authority). Unknown or unresolvable: "none" (least privilege)."""
+    role = "none"
+    if sender:
+        try:
+            import roles as _roles  # noqa: PLC0415
+            role = str(_roles.effective_role(bridge, str(chat_key), str(sender)) or "none")
+        except Exception:  # noqa: BLE001 - unresolvable: the least privilege
+            role = "none"
+    if role == "owner" and not (isinstance(profile, dict) and profile.get(OWNER_PRIVATE_KEY) is True):
+        role = "owner_shared"
+    return role
+
+
 def _owner_private_turn(msg: dict, channel: str, chat_key: str, sender, observer_entries) -> bool:
     """True only for a private chat (``chat_type == "private"``) whose sender is the owner (channel whitelist) and
     that no observer reads along. Anything unknown is False - the helper list stays out of the prompt."""
@@ -4783,14 +4806,8 @@ def _build_spawn_env(*, bridge: str, chat_key: str,
     # OPERATOR's authority: the corvin-plugin-from-idea script logs into the console (local-login is the
     # operator's session) and refuses a bridge turn of anyone but the owner (review A18). Always set on a
     # bridge turn - "none" when unknown or unresolvable - so a stale value can never leak in from the parent.
-    role = "none"
-    if sender:
-        try:
-            import roles as _roles  # noqa: PLC0415
-            role = str(_roles.effective_role(bridge, str(chat_key), str(sender)) or "none")
-        except Exception:  # noqa: BLE001 - unresolvable: the least privilege
-            role = "none"
-    env["CORVIN_SENDER_ROLE"] = role
+    # "owner" only for the owner's private, unobserved turn (review R4-9, ``_sender_role_marker``).
+    env["CORVIN_SENDER_ROLE"] = _sender_role_marker(bridge, chat_key, sender, profile)
     if profile:
         caller = (
             profile.get("_auto_routed")
@@ -13846,6 +13863,8 @@ def process_one(inbox_file: Path, settings: dict) -> None:
     # → Allrounder. Wed hier vor dem Logging/Spawnen angewandt, so that das
     # Log already die finale Persona zeigt.
     profile = _apply_persona_identity(channel, chat_key, profile, settings, owner_turn=_owner_turn)
+    # the spawn env marks the owner's authority (CORVIN_SENDER_ROLE=owner) on exactly this verdict (review R4-9)
+    profile[OWNER_PRIVATE_KEY] = _owner_turn
 
     # Phase 1 — Outcome-grounded grading. If the previous turn auto-graded
     # any skills, check whether THIS turn's text carries an approval /

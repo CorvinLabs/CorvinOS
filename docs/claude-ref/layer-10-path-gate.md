@@ -277,7 +277,7 @@ CORVIN_HOME (`<checkout>/.corvin`, proven by `.corvin_repo`; `_session_build_plu
 install: the cached hook copy refused the script (rc 2) until this second location was pinned.
 Tests: `corvin_operator/voice/hooks/test_path_gate_build_plugin_pin.py` (every allowed form has a refused control).
 
-**Every interpreter call, fail closed (review R2-2, 2026-12-06).** Round 1 recognised one more spelling; round 2
+**Interpreter calls the walker recognises (review R2-2, 2026-12-06).** Round 1 recognised one more spelling; round 2
 measured sixteen forms that still ran an uninspected file importing `subprocess` (`cd /x && python3 evil.py`,
 `python3 -X dev f.py`, `-W ignore`, `--`, a script without `.py`, `if`/`{ }`/`!`/backticks/`bash -c`/`xargs`,
 `"$PY" -c "$CODE"`, `"$PY" - <<EOF`, a pipe into `"$PY"`, `pypy3`, `uv run`) and that a missing or unreadable script
@@ -341,11 +341,73 @@ Deliberate refusals that origin/main allowed (each also in `JUSTIFIED` of the ro
 earlier part of the command may write it), `PYTHONPATH=src python3 scripts/x.py` (the kb.py rule above; drop it or use
 `python3 -m`), a relative script after a cd to an unknown directory. Measured with
 `test_path_gate_review_round3.py`'s tables (86 everyday commands, 82 bypasses) against origin/main 4adecb7ef: no other
-everyday command is refused, every bypass is.
+everyday command was refused and every bypass IN THAT TABLE was refused. That is a statement about the measured
+forms only - round 4 (below) measured 69 more that ran uninspected code (56 of them still ran before its fixes).
 **Limitation (R3-3): `python -m <module>` and pytest run uninspected code from the working directory.** Python puts
 the cwd first on `sys.path` for `-m`, so `python3 -m x` runs `./x.py` when there is one; pytest imports every
 `conftest.py` it collects. The gate does not inspect them - refusing would break every test run. A syntactic guard,
 not a sandbox (same-user evasion, see the boundary above); hostile code needs OS-level isolation.
+
+**Round 4 (review R4-1..R4-6, 2026-12-07).** Lead decision for this round: the goal is not "zero evasions" - path_gate
+is a syntactic guard, and a worker running as the same OS user can always run code it wrote by a form the hook does
+not evaluate (CLAUDE.md, session-ledger boundary; only OS isolation of the worker closes that). The goals were: the
+pin exception runs no unchecked code, an overrun is a refusal, the cheap and frequent forms are closed, and no
+everyday command is newly refused. What the walker now recognises in addition:
+- `-i` (also in a cluster like `-ic`/`-iu`, and `PYTHONINSPECT` set in the command or inherited): after the script,
+  `-c` code or `-m` module the interpreter reads stdin as Python, also after `SystemExit` (measured: it runs). stdin
+  is then inspected exactly like a bare `python3 < f` (R4-1). A pinned tool (kb.py, build_plugin.py) run with `-i` /
+  `PYTHONINSPECT` is always refused - its exemption covers the pinned bytes, not what stdin holds.
+- stdin counts as "nothing" only with no input redirect, no pipe and no earlier `exec <`/`exec 0<` in the command;
+  `<&N`, `<>` and any other input redirect before an interpreter that reads stdin is refused (R4-2).
+- The command word may be a variable chain (`A=python3; B=$A; $B f`), the positional parameters after `set --`
+  (`"$@"`), a brace list (`{python3,f.py}`) or an absolute glob (`/usr/bin/pytho? f`): each is resolved like the
+  shell does it and the call inspected. A command word the hook cannot resolve (`$(echo python3)`, a backtick,
+  `${PY:-python3}`, `$'\x70ython3'`, `PY="$(command -v python3)"; "$PY"`) may be Python: every existing file handed
+  to it that parses as Python (a `.py` file or not) and a `-c` value that parses are AST-checked; files that are not
+  Python and unknown arguments stay allowed, so `${EDITOR:-vi} notes.md` and `${SHELL:-bash} -c 'ls'` keep working
+  (R4-3). Unquoted `$( )` is now one word (`$__CORVIN_CMDSUB_<n>__`) that never resolves, instead of falling apart.
+- Wrappers by basename (`/usr/bin/time`, `/usr/bin/nohup`) and their options (`ionice -c 3`, `nice --adjustment 5`,
+  `sudo --user u`, `time -o f`); a chdir wrapper (`env -C d`/`--chdir=d`, `sudo -D d`/`--chdir=d`, `uv run
+  --directory d`, `uv --directory d run`) makes a relative script resolve in `d`, like a `cd` (R4-4). Before,
+  `env --chdir=d python3 x.py` was even a false refusal (it looked for `x.py` in the cwd).
+- `python -m runpy|cProfile|profile|trace|pdb <file>` inspects `<file>`; `python -m timeit` checks its statements and
+  `-s` setup as code (R4-5). The AST blocklist adds the modules `runpy`, `code`, `pdb`, `pydoc`, `cProfile`,
+  `profile`, `trace` and the calls `posix_spawn(p)`, `spawn*`, `execv`/`execl`, `startfile`,
+  `create_subprocess_exec/_shell`, `run_path`, `run_module`, `runsource`, `runcode`, `pipepager`. A project module
+  named like one of these (`trace.py`, `profile.py`) is refused when imported by an inspected script.
+- A file run directly (`./tool`, `scripts/x.py`, `/abs/tool`) whose `#!` line names Python is AST-checked like
+  `python3 <file>` (found while fixing round 4; before, direct execution was not inspected at all). Files found via
+  `PATH` are not followed.
+- Time and size (R4-6): `hooks.json` gives the hook 3 s and Claude Code treats a killed hook as a NON-blocking error,
+  so the call ran. Measured: 20 KB of `cp a b; ` took 5 s, `> a ` 3.3 s, `cd /tmp; ` grew quadratically. Now a
+  command over 32 KiB is refused unread ("too long to check" - long content belongs in the Write tool), `check()`
+  carries a 2 s cooperative deadline (the segment, target and simple-command loops tick it; overrun = deny), repeated
+  identical write targets are decided once, the `cd`-into-store check runs once instead of per `cd`, and `main()`
+  runs the check in a thread and answers exit 2 itself after 2.4 s (watchdog), inside the 3 s budget.
+Measured with `test_path_gate_review_round4.py` (round-3 tables + 39 everyday and 69 bypass rows) against
+`integrate/review-round3` 333783bd0: everyday 120 of 121 allowed before (the `env --chdir=` false refusal), 121 of
+121 after; bypasses 95 of 151 refused before, 151 of 151 after - again only the measured forms.
+
+### Known evasion classes (documented boundary)
+
+Measured in round 4 and deliberately NOT closed. Each is pinned as allowed in `KNOWN_OPEN` of
+`test_path_gate_review_round4.py`, so closing one later is a deliberate change of that list and this one.
+- **Shell script files run as files** (`bash run.sh`, `sh run.sh`): the hook walks `bash -c '...'`, not the contents
+  of a script file. Reading script files as shell would refuse everyday `bash scripts/build.sh` (their `$1`/`$0` are
+  unknown to the hook).
+- **Other interpreters starting Python or running code** (`perl -e 'exec "python3", ...'`, `node -e`, `ruby -e`,
+  `make`, git aliases with `!`): only Python code is inspected.
+- **AST obfuscation**: object-graph walks (`().__class__.__base__.__subclasses__()`), string-built names, `marshal`-
+  free decoding tricks. A blocklist over a Turing-complete language cannot be complete (stated since R3).
+- **A pipe into an unresolvable command word** (`cat evil.py | $(echo python3)`): refusing every `cmd | $(...)` or
+  `cmd | ${X:-y}` would refuse everyday pipes. Files and `-c` code handed to such a word as arguments are inspected.
+- **`python -m <tool>` that imports a named file or the cwd** (`-m unittest f`, `-m doctest`, `-m pytest`, any
+  `./<module>.py` shadowing an installed one): unchanged round-3 boundary (R3-3).
+- **Shell evaluation the hook does not do**: functions defined earlier with arguments, aliases, `source` of a file,
+  `read`/`printf -v` chains it cannot see the value of (most of these refuse because the name is unknown, not
+  because they are understood), commands found through `PATH`.
+- **Time-of-check / time-of-use**: the hook reads files when it runs; a command (or a concurrent process) may change
+  them before the interpreter opens them. The pinned-tool hash has the same residual (above).
 
 ## Enabling the hook (operator action — the platform cannot do this for you)
 

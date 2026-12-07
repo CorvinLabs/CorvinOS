@@ -277,6 +277,8 @@ def _quiet(monkeypatch, tmp_path):
     for name in ("PY", "CODE", "X", "D", "g", "f", "PYTHONPATH", "PYTHONSTARTUP", "PYTHONHOME"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("HOME", str(tmp_path))
+    # relative write targets resolve against the process cwd: run outside the checkout (its hook dir is protected)
+    monkeypatch.chdir(tmp_path)
 
 
 def _pins_match(fx) -> bool:
