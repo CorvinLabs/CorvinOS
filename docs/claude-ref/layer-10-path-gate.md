@@ -194,13 +194,15 @@ resolved against the hook's cwd only). Now (`_session_workdir`, `_touches_corvin
   roots (`.claude/`) and, for a glob, by every path the glob matches now (shell rules for a leading dot); `..` out of
   it, the directory itself, a symlink that resolves elsewhere and anything else under the home stay refused;
 - a relative `rm`/`mv`/`cp`/`chmod`/... target is resolved against the hook's cwd AND every literal `cd` target of
-  the command; the cwd stops being a candidate only when the command starts with `cd <literal>` and every separator
-  up to the target is `&&` (or `;`/newline after `set -e`) - `cd x; find . -delete` still refuses, because a failed
-  `cd` would run it in the session directory;
+  the command; the cwd stops being a candidate only when the command starts with `cd <literal>` and either that
+  directory exists and is enterable now (the cd succeeds; `;`, `&&` and newlines up to the target) or every separator
+  up to the target is `&&` (or `;`/newline after `set -e`); a `|`, `||` or `&` in between keeps the cwd - so
+  `cd ~/devproj; find . -name '*.pyc' -delete` is allowed, `cd <missing>; find . -delete` and `cd x || true; rm -rf
+  ./*` still refuse, because a failed `cd` would run them in the session directory (`_cwd_left_behind`);
 - a `$NAME` the same command assigns a literal value is expanded first (`X=/tmp/idx.1; rm -f "$X"`,
   `X=<home>; rm -rf "$X"` refused); a value from `$( )` stays unknown and is judged as a relative name.
 Measured with `test_path_gate_review_round5.py` (`EVERYDAY_SESSION`, worker cwd in a session directory): origin/main
-4adecb7ef allowed 4 of 29, `integrate/review-round4` 2 of 29, this round 29 of 29; `BYPASS_SESSION` 28 of 28 refused
+4adecb7ef allowed 4 of 31, `integrate/review-round4` 2 of 31, this round 31 of 31; `BYPASS_SESSION` 30 of 30 refused
 before and after.
 
 ## Hardening classes (2026-07 adversarial review, rounds 3–5)

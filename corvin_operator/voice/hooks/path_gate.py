@@ -3086,22 +3086,27 @@ def _split_segments_seps(cmd: str) -> list[tuple[str, str]]:
 
 
 def _cwd_left_behind(cmd: str) -> list[bool]:
-    """Per segment of ``_split_segments(cmd)``: True when the shell has certainly left its starting directory there -
-    the command begins with ``cd <literal dir>`` (after an optional ``set -e``) and every separator up to that segment
-    is ``&&`` (or ``;``/newline under ``set -e``), so a failing cd would have stopped it (review R5-B3:
-    ``cd ~/proj && find . -name '*.pyc' -delete`` does not run in the session directory)."""
+    """Per segment of ``_split_segments(cmd)``: True when the shell has certainly left its starting directory there.
+    The command begins with ``cd <literal dir>`` (after an optional ``set -e``) to a directory that EXISTS and is
+    enterable now - so the cd succeeds - or every separator up to the segment is ``&&`` (or ``;``/newline under
+    ``set -e``), so a failing cd would have stopped it; and no ``|``, ``||`` or ``&`` lies in between (a pipe or a
+    background job runs in a subshell, ``||`` runs on failure). Review R5-B3 (also measured in the round-5 E2E:
+    ``cd ~/devproj && git ls-files '*.pyc'; find . -name '*.pyc' -delete`` was refused): the session directory is not
+    where such a command deletes. Same time-of-check boundary as every file the hook reads."""
     parts = _split_segments_seps(cmd)
     out = [False] * len(parts)
     errexit = False
     cd_seen = False
+    cd_sure = False
     for i, (seg, sep) in enumerate(parts):
         try:
             toks = _split_tokens(seg)
         except ValueError:
             break
         if i > 0:
-            ok_sep = sep == "&&" or (errexit and sep in (";", "\n", "\r"))
-            if not ok_sep:
+            if sep in ("|", "||", "&"):
+                break
+            if not (cd_sure or sep == "&&" or (errexit and sep in (";", "\n", "\r"))):
                 break
         if cd_seen:
             out[i] = True
@@ -3113,6 +3118,11 @@ def _cwd_left_behind(cmd: str) -> list[bool]:
             continue
         if head == "cd" and len(toks) == 2 and not toks[1].startswith("-") and not _EXPANSION_RE.search(seg):
             cd_seen = True
+            try:
+                d = os.path.expanduser(toks[1])
+                cd_sure = os.path.isdir(d) and os.access(d, os.X_OK)
+            except (OSError, ValueError):
+                cd_sure = False
             continue
         break
     return out
