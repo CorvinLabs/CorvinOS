@@ -25,20 +25,28 @@ if str(SHARED) not in sys.path:
     sys.path.insert(0, str(SHARED))
 
 
-def _env_for(monkeypatch, tmp_path, sender, whitelist):
+def _env_for(monkeypatch, tmp_path, sender, whitelist, private=True):
     import adapter  # noqa: PLC0415
     import roles  # noqa: PLC0415
 
     settings = tmp_path / "discord-settings.json"
     settings.write_text(json.dumps({"whitelist": whitelist}), encoding="utf-8")
     monkeypatch.setattr(roles, "_channel_settings_path", lambda channel: settings)
+    # review R4-9: "owner" only on process_one's _owner_private_turn verdict, carried in the profile
     return adapter._build_spawn_env(bridge="discord", chat_key="42", sender=sender,
+                                    profile={adapter.OWNER_PRIVATE_KEY: private},
                                     base={"PATH": "/usr/bin", "CORVIN_SENDER_ROLE": "owner"})
 
 
 def test_the_owner_is_named_owner(monkeypatch, tmp_path):
     env = _env_for(monkeypatch, tmp_path, "111", ["111"])
     assert env["CORVIN_SENDER_ROLE"] == "owner" and env["CORVIN_CHANNEL_ID"] == "discord:42"
+
+
+def test_the_owner_in_a_group_or_observed_chat_is_not_the_owners_authority(monkeypatch, tmp_path):
+    """Review R4-9: an observer's words reach the worker there - the script must treat it like a non-owner."""
+    env = _env_for(monkeypatch, tmp_path, "111", ["111"], private=False)
+    assert env["CORVIN_SENDER_ROLE"] == "owner_shared", env.get("CORVIN_SENDER_ROLE")
 
 
 def test_anyone_else_is_never_owner_and_a_stale_value_does_not_survive(monkeypatch, tmp_path):
@@ -50,11 +58,13 @@ def test_anyone_else_is_never_owner_and_a_stale_value_does_not_survive(monkeypat
 
 def test_the_script_refuses_the_non_owner_worker_env(monkeypatch, tmp_path):
     """The env the adapter builds for a non-owner, handed to the real script as a subprocess: exit 7."""
-    env = _env_for(monkeypatch, tmp_path, "222", ["111"])
-    env = {**{k: v for k, v in os.environ.items() if not k.startswith("CORVIN_")}, **env,
-           "CORVIN_URL": "http://127.0.0.1:9", "CORVIN_PLUGIN_SOURCE": str(tmp_path / "plugins")}
-    p = subprocess.run([sys.executable, str(SCRIPT), "helpers"], env=env, capture_output=True, text=True, timeout=60)
-    assert p.returncode == 7 and "not the owner" in p.stdout, p.stdout
+    for env in (_env_for(monkeypatch, tmp_path, "222", ["111"]),
+                _env_for(monkeypatch, tmp_path, "111", ["111"], private=False)):
+        env = {**{k: v for k, v in os.environ.items() if not k.startswith("CORVIN_")}, **env,
+               "CORVIN_URL": "http://127.0.0.1:9", "CORVIN_PLUGIN_SOURCE": str(tmp_path / "plugins")}
+        p = subprocess.run([sys.executable, str(SCRIPT), "helpers"], env=env, capture_output=True, text=True,
+                           timeout=60)
+        assert p.returncode == 7 and "not the owner" in p.stdout, p.stdout
     owner = _env_for(monkeypatch, tmp_path, "111", ["111"])
     env.update(CORVIN_SENDER_ROLE=owner["CORVIN_SENDER_ROLE"])
     p = subprocess.run([sys.executable, str(SCRIPT), "helpers"], env=env, capture_output=True, text=True, timeout=60)
