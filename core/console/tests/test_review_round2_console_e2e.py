@@ -304,3 +304,27 @@ R4_PANEL_TABLE = [
 @pytest.mark.parametrize("prompt, want", R4_PANEL_TABLE)
 def test_panel_requested_round4(env, prompt, want):
     assert env.cr.panel_requested(prompt) is want
+
+
+# ------------------------------------------------------------------- R5-4 filler words around the recipient
+R5_PANEL_TABLE = [
+    ("Erstelle bitte ein Dashboard für die Kosten", True),
+    ("Bau mir bitte ein Dashboard", True),
+    ("Mach mir mal ein Panel", True),
+    ("Bau uns doch mal ein Dashboard", True),
+    ("build me please a panel", True),
+    ("could you just quickly build me a dashboard of my runs?", True),
+    ("Kannst du mir bitte ein Panel für die Läufe bauen?", True),
+    ("Bau uns doch bitte mal ein kleines Dashboard", True),
+    # still no request
+    ("Mach bitte das Dashboard schneller", False),
+    ("please just check the dashboard", False),
+    ("Bau bitte keinen Dashboard-Kram, erklär es nur", False),
+    ("make please the dashboard faster", False),
+    ("Erstelle bitte eine Zusammenfassung, kein Panel", False),
+]
+
+
+@pytest.mark.parametrize("prompt, want", R5_PANEL_TABLE)
+def test_panel_requested_round5(env, prompt, want):
+    assert env.cr.panel_requested(prompt) is want

@@ -1395,6 +1395,15 @@ paragraph wins:
   negated verb ("don't build anything, but is the panel slow?") and quoted or pasted text (code fences, `>` quotes,
   quotation marks, the middle of a message over five lines) are no request; nor "solar panel". A discarded
   `corvin-panel.html` is said in the turn and kept in the stored answer (`PANEL_DISCARDED_NOTE`).
+  Round 4 (R4-7): the verb must introduce a NEW thing (an indefinite article or "new" after an optional recipient).
+  Round 5 (R5-4): filler words around the recipient - bitte, mal, doch, eben, kurz, schnell, gern(e), einfach,
+  please, quickly, just, also, kindly - are skipped and not counted against the four-word gap ("Erstelle bitte ein
+  Dashboard", "Mach mir mal ein Panel", "Bau uns doch mal ein Dashboard", "build me please a panel").
+- *Plugin list (R5-5).* `GET /v1/console/plugins` reads the `corvin.plugins` entry-point names ONCE per request in a
+  worker thread (`_entry_point_names`, `asyncio.to_thread`) for the data-only check (`_has_no_code`); it used to scan
+  the installed distributions once per listed plugin, on the event loop.
+- *Lesson output (R5-6).* `feedback` prints "Lesson kept ..." only after the console accepted the card's fields; a
+  refused save prints the error and no such line.
 Proof: `tests/skills/test_corvin_plugin_from_idea_round2.py`, `core/console/tests/test_review_round2_console_e2e.py`
 (real chat WebSocket turn with the fake CLI, real Daily Start routes), `corvin_operator/voice/hooks/
 test_path_gate_review_round2.py`; mutations of each fix recorded in the round's evidence.

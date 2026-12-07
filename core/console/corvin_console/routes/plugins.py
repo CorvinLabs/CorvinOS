@@ -11,6 +11,8 @@ Tenant resolution: ALWAYS ``rec.tenant_id`` from the authenticated
 """
 from __future__ import annotations
 
+import asyncio
+
 import logging
 import sys
 from pathlib import Path
@@ -316,22 +318,35 @@ def _runtime_state(plugin_id: str) -> tuple[bool, str | None]:
         return False, None
 
 
-def _has_no_code(record: Any) -> bool:
+def _entry_point_names() -> "frozenset[str] | None":
+    """The names of every ``corvin.plugins`` entry point (None when they cannot be read). Scanning the installed
+    distributions costs tens of milliseconds: a request reads them ONCE, off the event loop (review R5-5 - it used to
+    be once per listed plugin, inside the async handler)."""
+    try:
+        import importlib.metadata as _md  # noqa: PLC0415
+
+        return frozenset(ep.name for ep in _md.entry_points(group="corvin.plugins"))
+    except Exception:  # noqa: BLE001 - unknown: do not claim "data-only"
+        return None
+
+
+_EP_UNSET: Any = object()
+
+
+def _has_no_code(record: Any, ep_names: "frozenset[str] | None | Any" = _EP_UNSET) -> bool:
     """True for a data-only plugin: no ``class_path`` and no ``corvin.plugins`` entry point of that id - the two
     ways the loader finds code (corvin_plugins.loader). Entry-point NAMES only, nothing is imported."""
     if getattr(record, "class_path", None):
         return False
-    try:
-        import importlib.metadata as _md  # noqa: PLC0415
-
-        return all(ep.name != record.plugin_id for ep in _md.entry_points(group="corvin.plugins"))
-    except Exception:  # noqa: BLE001 - unknown: do not claim "data-only"
+    names = _entry_point_names() if ep_names is _EP_UNSET else ep_names
+    if names is None:
         return False
+    return record.plugin_id not in names
 
 
-def _to_out(record: Any) -> PluginOut:
+def _to_out(record: Any, ep_names: "frozenset[str] | None | Any" = _EP_UNSET) -> PluginOut:
     runtime_loaded, contained_by = _runtime_state(record.plugin_id)
-    if not runtime_loaded and contained_by == "not_loaded" and _has_no_code(record):
+    if not runtime_loaded and contained_by == "not_loaded" and _has_no_code(record, ep_names):
         # A data-only plugin (a corvin-plugin-from-idea card) has nothing to load: "restart the console or
         # enable it again" was a wrong instruction for it (review C12).
         contained_by = "no_code"
@@ -639,7 +654,8 @@ async def list_plugins(
     rec: Annotated[Any, Depends(require_surface)],
 ) -> PluginListOut:
     registry = _load(rec.tenant_id)
-    records = [_to_out(r) for r in sorted(registry.records.values(), key=lambda r: r.plugin_id)]
+    ep_names = await asyncio.to_thread(_entry_point_names)
+    records = [_to_out(r, ep_names) for r in sorted(registry.records.values(), key=lambda r: r.plugin_id)]
     # Merge in builtins running in THIS process that are not already an explicit
     # registry.yaml record (dedup by plugin_id; the registry record wins).
     records.extend(_running_builtins({r.plugin_id for r in records}))

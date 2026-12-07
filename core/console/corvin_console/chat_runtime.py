@@ -2175,7 +2175,13 @@ _PANEL_FUNCTION_WORDS = frozenset(
     "the to of for in on with that this these those about from my your our their its at by into why what how which "
     "is are was be der die das den dem des f\u00fcr fuer von mit zu zum zur im in auf \u00fcber ueber meine meinen "
     "mein dein deine unser unsere dieses diese dieser warum wie was".split())
-_PANEL_GOVERN_RE = re.compile(r"^\s*(?:(?:me|us|mir|uns|dir)\s+)?" + _PANEL_ARTICLE + r"((?:\s+[\w-]+){0,3}?)\s*$",
+#: Review R5-4: filler words around the recipient ("Erstelle bitte ein Dashboard", "Mach mir mal ein Panel", "Bau uns
+#: doch mal ein Dashboard", "build me please a panel") do not change who the verb governs; they are skipped (and not
+#: counted against _PANEL_MAX_GAP_WORDS).
+_PANEL_FILLERS = frozenset("bitte mal doch eben kurz schnell gerne gern einfach please quickly just also kindly".split())
+_PANEL_FILL = r"(?:(?:" + "|".join(sorted(_PANEL_FILLERS)) + r")\s+){0,4}"
+_PANEL_GOVERN_RE = re.compile(r"^\s*" + _PANEL_FILL + r"(?:(?:me|us|mir|uns|dir)\s+)?" + _PANEL_FILL + _PANEL_ARTICLE
+                              + r"((?:\s+[\w-]+){0,3}?)\s*$",
                               re.IGNORECASE)
 _PANEL_ARTICLE_BEFORE_RE = re.compile(r"\b" + _PANEL_ARTICLE + r"((?:\s+[\w-]+){0,3}?)\s*$", re.IGNORECASE)
 
@@ -2225,7 +2231,8 @@ def panel_requested(prompt: str) -> bool:
                 else:
                     continue
                 if (governs and not _PANEL_SENTENCE_END_RE.search(gap)
-                        and len(re.findall(r"\w+", gap)) <= _PANEL_MAX_GAP_WORDS):
+                        and len([w for w in re.findall(r"\w+", gap) if w.lower() not in _PANEL_FILLERS])
+                        <= _PANEL_MAX_GAP_WORDS):
                     return True
     return False
 
