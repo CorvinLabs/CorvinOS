@@ -163,6 +163,7 @@ function Invoke-Native {
         $script:LastOutput = @("$($_.Exception.Message)")
     }
     foreach ($l in $script:LastOutput) { Write-LogFile "  $l" }
+    Write-LogFile "  exit: $code"
     return $code
 }
 
@@ -442,6 +443,19 @@ Write-Host "  log: $LogFile"
 if (-not (Enter-SetupLock)) {
     Write-Host "  [xx] another CorvinOS install/update is running (lock: $SetupLockDir)" -ForegroundColor Red
     exit 3
+}
+
+# Keep the machine out of idle standby while the update runs: a laptop that fell
+# asleep 3 s after the new console started (2026-12-05) woke 50 minutes later and
+# rolled back a healthy update. ES_CONTINUOUS | ES_SYSTEM_REQUIRED holds for this
+# thread until the process exits; Windows drops it by itself. A closed lid or the
+# power button still suspends -- Wait-Live tolerates that below.
+try {
+    Add-Type -Namespace CorvinUpdate -Name Power -MemberDefinition '[DllImport("kernel32.dll")] public static extern uint SetThreadExecutionState(uint esFlags);' -ErrorAction Stop
+    $null = [CorvinUpdate.Power]::SetThreadExecutionState([uint32]2147483649)
+    Write-LogFile "standby blocked for the duration of the update"
+} catch {
+    Write-LogFile "could not block standby: $($_.Exception.Message)"
 }
 
 $UvBin = Join-Path $env:USERPROFILE ".local\bin"
@@ -1232,9 +1246,16 @@ function Wait-Live {
     if (Test-Path -LiteralPath (Join-Path $Dist "index.html")) {
         $want = [regex]::Match((Get-Content -LiteralPath (Join-Path $Dist "index.html") -Raw), 'assets/index-[^"]*\.js').Value
     }
-    $deadline = (Get-Date).AddSeconds($Seconds)
+    # Patience is counted per poll, never as a wall-clock deadline: a standby
+    # during the wait advanced Get-Date by 50 minutes (2026-12-05), the deadline
+    # read as expired after ONE probe of a console that had not answered yet, and
+    # a healthy update was rolled back. One round counts at most $maxStep seconds,
+    # so a suspend gap costs one round of patience whichever clock includes it.
+    $maxStep = 15.0
+    $spent = 0.0
     $got = ""
-    while ((Get-Date) -lt $deadline) {
+    while ($spent -lt $Seconds) {
+        $round = [System.Diagnostics.Stopwatch]::StartNew()
         $state = Get-PortState -TargetPort $Port
         if ($state -eq "foreign") { $script:ForeignPort = $true; return $false }
         if ($state -eq "mine") {
@@ -1242,6 +1263,12 @@ function Wait-Live {
             if ($got -and (-not $want -or $got -eq $want)) { return $true }
         }
         Start-Sleep -Seconds 2
+        $took = $round.Elapsed.TotalSeconds
+        if ($took -gt $maxStep) {
+            Write-LogFile ("one wait round took {0:N0}s (standby or a stalled machine) -- counted as {1}s" -f $took, $maxStep)
+            $took = $maxStep
+        }
+        $spent += $took
     }
     Write-LogFile "served '$got', expected '$want'"
     return $false
@@ -1340,6 +1367,16 @@ if ($PrevRev -and (Test-Path -LiteralPath (Join-Path $Src ".git")) -and $Kind -e
             Write-Host "  The code is still the updated revision $newShort, with your changes intact."
             Write-Host "  To go back to ${oldShort}:  git -C `"$Src`" stash; git -C `"$Src`" reset --keep $oldShort"
             Write-Host "  then run update.ps1 -ConsoleOnly (and git stash pop). Log: $LogFile"
+            Start-ConsoleAgain
+            Exit-SetupLock
+            exit 2
+        }
+        # 2026-12-05: the log said "reset --keep" and the reflog holds no reset --
+        # the code stayed new while the run reported a rollback. Never claim it.
+        $after = "$(Get-Rev)"
+        Write-LogFile "rollback reset: HEAD is now '$after', wanted '$PrevRev'"
+        if ($after -ne $PrevRev) {
+            Write-Host "  Not rolled back: HEAD is $after after the reset, not $PrevRev. Log: $LogFile" -ForegroundColor Red
             Start-ConsoleAgain
             Exit-SetupLock
             exit 2

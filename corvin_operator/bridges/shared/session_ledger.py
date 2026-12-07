@@ -1176,6 +1176,10 @@ def records_from_turn_log(turns: list[dict[str, Any]],
                          if isinstance(p, dict) and p.get("kind") == "text")
 
     for t in turns:
+        if not isinstance(t, dict):
+            # A torn line that is still valid JSON (``null``, a number) made the
+            # whole render fail with AttributeError and re-supplied nothing.
+            continue
         role = t.get("role")
         if t.get("notice"):
             # PLAN-0958 P2: a system notice (interruption / resume / ending) is the UI's record of

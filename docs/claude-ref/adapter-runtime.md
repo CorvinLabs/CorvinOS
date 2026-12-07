@@ -1362,7 +1362,11 @@ The console web-chat applies the same renderer to its existing append-only
 `turns.jsonl` (`chat_runtime._session_ledger_block`, `render_turn_log_context`)
 — one rule, two surfaces, no second store. A console turn without a text answer
 (cancelled, failed, artifact-only) is kept, marked "(no text answer)"; only the
-in-flight last message is left out. Console slash commands the dispatcher answers
+in-flight last message is left out. A `turns.jsonl` line that decodes to anything
+but an object (`null`, a number, a list — a torn write after an unclean exit) is
+dropped by `read_turns` AND by `records_from_turn_log`; until 2026-12-07 one such line
+made the whole render fail (`session_ledger.append_failed`, `record_kind: render`,
+`AttributeError`) and nothing was re-supplied. Console slash commands the dispatcher answers
 (`routes/chat.py` → `chat_runtime.record_side_turn`) are recorded before the reply is
 sent, gated like a turn, `cli_spawned=False`. A turn `turn_recovery` re-runs after a host restart is
 recorded as the user's own words — the request as typed — with the marker `recovery: {attempt,

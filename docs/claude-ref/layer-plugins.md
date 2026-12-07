@@ -1929,6 +1929,12 @@ false display. Consequences worth knowing:
 stronger statement of intent than a Console click; a plugin present in both loads
 once, from the declaration, and the registry pass logs it as already-registered.
 
+**Builtin discovery keeps only the OUTERMOST `plugin.yaml`.** `_builtin_plugin_dirs`
+walks a root recursively; a manifest inside another plugin's directory is that
+plugin's data (the `project_templates` scaffold under `src/fragments/` is full of
+`{{project.id}}` placeholders and raised a YAML `ConstructorError` on every boot until
+2026-12-07). Guard: `core/plugins/tests/test_builtin_dirs_skip_nested_manifests.py`.
+
 `auto_discover_entry_points: true` additionally loads every installed
 `corvin.plugins` entry point. It stays default-false — on a machine with
 third-party packages around, flipping it means loading code nobody listed.

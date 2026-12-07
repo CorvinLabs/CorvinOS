@@ -1141,10 +1141,20 @@ def _builtin_plugin_dirs(root: Path) -> list[Path]:
     organised as ``buildin/<category>/<name>/plugin.yaml`` is therefore invisible
     to it. This walk finds the load manifest wherever it is nested, which is the
     layout the ADR-0598 plugin actually ships in.
+
+    A ``plugin.yaml`` INSIDE another plugin's directory is that plugin's data, not
+    a plugin: ``project_templates`` ships a scaffold manifest full of
+    ``{{project.id}}`` placeholders under ``src/fragments/``, and loading it raised
+    a YAML ``ConstructorError`` on every boot. Only the outermost manifest counts.
     """
     if not root.is_dir():
         return []
-    return sorted({p.parent for p in root.rglob("plugin.yaml")})
+    found = sorted({p.parent for p in root.rglob("plugin.yaml")}, key=lambda d: len(d.parts))
+    roots: list[Path] = []
+    for d in found:
+        if not any(r in d.parents for r in roots):
+            roots.append(d)
+    return sorted(roots)
 
 
 def _load_builtin_class(plugin_dir: Path, plugin_id: str) -> type | None:

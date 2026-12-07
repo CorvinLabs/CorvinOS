@@ -307,6 +307,23 @@ corvinos-serve
 .\install.ps1
 ```
 
+### Update Failed: "the updated console did not verify"
+
+`update.ps1` starts the new console and gives it up to 420 seconds of patience to
+serve the new build; only then does it roll back. Three rules keep a sleeping laptop
+from rolling back a healthy update:
+
+- **Standby is blocked while the update runs** (`SetThreadExecutionState`, released
+  when the script exits). Closing the lid or pressing the power button still suspends.
+- **Patience is counted per poll, not by the wall clock.** One poll round counts at
+  most 15 seconds, so a suspend during the wait costs one round instead of the whole
+  budget. The log then says `one wait round took ...s (standby or a stalled machine)`.
+- **A rollback proves itself.** Every native command logs its `exit:` code, and after
+  `git reset --keep` the script logs the resulting `HEAD`; if it did not move back,
+  the run says "Not rolled back" instead of claiming a rollback.
+
+The full log of each run is `%TEMP%\corvinos-update-<timestamp>\update.log`.
+
 ### "PATH not found" or Commands Not Working
 
 Open a **NEW PowerShell window** — PATH updates need a fresh session:

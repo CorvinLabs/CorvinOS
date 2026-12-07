@@ -5163,9 +5163,13 @@ def read_turns(tenant_id: str, sid: str, *, limit: int | None = None) -> list[di
                 if not line:
                     continue
                 try:
-                    out.append(json.loads(line))
+                    rec = json.loads(line)
                 except json.JSONDecodeError:
                     continue
+                # A torn or foreign line can still be valid JSON (``null``, a
+                # number, a list); every reader calls ``.get`` on a turn.
+                if isinstance(rec, dict):
+                    out.append(rec)
     except OSError:
         return []
     if limit is not None and len(out) > limit:
