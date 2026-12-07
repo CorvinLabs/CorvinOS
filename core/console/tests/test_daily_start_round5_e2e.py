@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import sys
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -49,12 +50,16 @@ class DailyStartRound5ThroughHttp(_r3.DailyStartRound3ThroughHttp):
             self.assertIn("UTC offset", r.text)
             self.assertEqual(client.get(f"{_P}/state", headers=h).json()["entries"].__len__(), 6)
 
-            # what the 1.2.4 panel sends instead: the browser's UTC offset - placed, and the example fixed in it
-            r = client.post(f"{_P}/command", json={"text": "Remind me tomorrow at 9 to call", "tz": "-08:00"}, headers=h)
+            # what the 1.2.4 panel sends instead: the browser's UTC offset - placed, and the example fixed in it.
+            # The offset is chosen so the local time is around noon: "tomorrow" said 00:00-04:00 is a note by design
+            # (R5-B5), so a fixed offset made this test fail for four hours of every day.
+            off_h = (12 - datetime.now(timezone.utc).hour + 11) % 24 - 11
+            off = f"{'+' if off_h >= 0 else '-'}{abs(off_h):02d}:00"
+            r = client.post(f"{_P}/command", json={"text": "Remind me tomorrow at 9 to call", "tz": off}, headers=h)
             self.assertEqual(r.status_code, 201, r.text)
-            self.assertTrue(r.json()["entries"][0]["due"].endswith("T09:00-08:00"), r.json()["entries"][0])
+            self.assertTrue(r.json()["entries"][0]["due"].endswith(f"T09:00{off}"), r.json()["entries"][0])
             rem = self._reminder(r.json()["state"])
-            self.assertRegex(rem["due"], r"T15:00-08:00$", rem)
+            self.assertTrue(rem["due"].endswith(f"T15:00{off}"), rem)
 
             # a malformed zone is still a bad request
             self.assertEqual(client.post(f"{_P}/sync", json={"tz": "Etc/Unknown;x"}, headers=h).status_code, 422)
