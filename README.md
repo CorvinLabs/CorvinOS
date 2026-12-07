@@ -19,6 +19,7 @@
 
 <p align="center">
   <a href="https://www.youtube.com/@CorvinLabs" target="_blank" rel="noopener noreferrer"><img src="https://img.shields.io/badge/YouTube-%40CorvinLabs-FF0000?style=for-the-badge&logo=youtube&logoColor=white" alt="CorvinLabs on YouTube"/></a>
+  <a href="https://discord.gg/sMaUmrRw" target="_blank" rel="noopener noreferrer"><img src="https://img.shields.io/badge/Discord-Join%20the%20community-5865F2?style=for-the-badge&logo=discord&logoColor=white" alt="Join the CorvinLabs community on Discord"/></a>
   <a href="https://corvin-labs.com" target="_blank" rel="noopener noreferrer"><img src="https://img.shields.io/badge/Website-corvin--labs.com-f0b429?style=for-the-badge&logo=googlechrome&logoColor=white" alt="Website: corvin-labs.com"/></a>
 </p>
 
