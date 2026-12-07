@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { entryDue, formatDue, groupEntries, mirrorNote, needsZoneFix, replyLang, retryOutcome, showRetry, type Entry } from "@/lib/api/daily-start";
+import {
+  browserTimeZone, entryDue, formatDue, groupEntries, mirrorNote, needsZoneFix, replyLang, retryOutcome, serverTimeZone, showRetry,
+  utcOffset, type Entry,
+} from "@/lib/api/daily-start";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { videoErrorText } from "@/components/chat/ChatVideo";
@@ -46,9 +49,9 @@ describe("Daily Start panel logic", () => {
 
   it("the panel sends the browser's zone when examples float", () => {
     const page = readFileSync(resolve(__dirname, "../../src/pages/daily-start.tsx"), "utf8");
-    expect(page).toMatch(/needsZoneFix\(state\.data, tz\)/);
-    // the load effect itself (the retry button also passes tz, so the plain call would prove nothing)
-    expect(page).toMatch(/zoneFixSent\.current = true;\s*syncMirrors\(csrf, tz\)\.then\(\(r\) => put\(r\.state\)\)/);
+    expect(page).toMatch(/needsZoneFix\(state\.data, serverTz\)/);
+    // the load effect itself (the retry button also passes the zone, so the plain call would prove nothing)
+    expect(page).toMatch(/zoneFixSent\.current = true;\s*syncMirrors\(csrf, serverTz\)\.then\(\(r\) => put\(r\.state\)\)/);
     expect(page).toMatch(/entryDue\(e, new Date\(\), tz\)/);
   });
 
@@ -109,7 +112,23 @@ describe("Daily Start panel logic", () => {
   it("the panel shows the Retry outcome and seeds examples in the browser's zone (R2-12, R2-B10)", () => {
     const page = readFileSync(resolve(__dirname, "../../src/pages/daily-start.tsx"), "utf8");
     expect(page).toContain("retryOutcome(");
-    expect(page).toContain("seedExamples(csrf, tz)");
+    expect(page).toContain("seedExamples(csrf, serverTz)");
+  });
+
+  it("drops 'Etc/Unknown' and sends the UTC offset instead (R5-3)", () => {
+    expect(browserTimeZone("Europe/Berlin")).toBe("Europe/Berlin");
+    expect(browserTimeZone("Etc/Unknown")).toBeUndefined();
+    expect(serverTimeZone("Etc/Unknown", -60)).toBe("+01:00");      // Berlin in winter: 60 minutes EAST of UTC
+    expect(serverTimeZone("Etc/Unknown", 420)).toBe("-07:00");      // Los Angeles in summer
+    expect(serverTimeZone("Etc/Unknown", -330)).toBe("+05:30");
+    expect(serverTimeZone("America/Los_Angeles", 480)).toBe("America/Los_Angeles");
+    expect(utcOffset(0)).toBe("+00:00");
+    const page = readFileSync(resolve(__dirname, "../../src/pages/daily-start.tsx"), "utf8");
+    for (const call of ["sendCommand(csrf, vars.t, vars.via, lang, serverTz)", "syncMirrors(csrf, serverTz)",
+      "getOverview(lang, serverTz)"]) {
+      expect(page).toContain(call);
+    }
+    expect(page).toContain("entryDue(e, new Date(), tz)");          // display: the browser's own clock
   });
 
   it("the panel's visible text is English (C5)", () => {

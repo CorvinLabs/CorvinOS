@@ -77,14 +77,30 @@ export const KIND_LABEL: Record<EntryKind, string> = {
   note: "Notes",
 };
 
-/** The browser's IANA zone — the server resolves "tomorrow at nine" in the person's own time. */
-export function browserTimeZone(): string | undefined {
+/** The browser's IANA zone — the server resolves "tomorrow at nine" in the person's own time. Chromium reports
+ *  "Etc/Unknown" when the host has no zone name; that is no zone (the server cannot resolve it). */
+export function browserTimeZone(resolved?: string): string | undefined {
   try {
-    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
-    return tz && /^[A-Za-z0-9/_+-]{1,64}$/.test(tz) ? tz : undefined;
+    const tz = resolved ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
+    return tz && tz !== "Etc/Unknown" && /^[A-Za-z0-9/_+-]{1,64}$/.test(tz) ? tz : undefined;
   } catch {
     return undefined;
   }
+}
+
+/** The browser's current UTC offset as "+01:00" / "-07:00" (`Date.getTimezoneOffset` is minutes WEST of UTC). */
+export function utcOffset(offsetMinutesWest: number = new Date().getTimezoneOffset()): string {
+  const east = -offsetMinutesWest;
+  const abs = Math.abs(east);
+  const two = (n: number) => String(n).padStart(2, "0");
+  return `${east < 0 ? "-" : "+"}${two(Math.floor(abs / 60))}:${two(abs % 60)}`;
+}
+
+/** The zone sent to the server: the IANA name, else (no usable name, e.g. "Etc/Unknown") the current UTC offset - the
+ *  server places "tomorrow at nine" at 09:00 of that offset (a daylight-saving change before then is not known to it).
+ *  Display keeps `browserTimeZone()` (undefined = the browser's own clock). Review round 5, R5-3. */
+export function serverTimeZone(resolved?: string, offsetMinutesWest?: number): string {
+  return browserTimeZone(resolved) ?? utcOffset(offsetMinutesWest);
 }
 
 /** Daily Start answers in English whatever the browser language: replies, the read-aloud overview and the panel. */

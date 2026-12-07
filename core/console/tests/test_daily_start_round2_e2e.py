@@ -126,7 +126,7 @@ class DailyStartRound2ThroughHttp(_base.DailyStartKbMirrorThroughHttp):
                 for _ in range(2):
                     client.post(f"{_P}/sync", headers=h)
             tasks = self.kb.tasks(ds / "docs")
-            self.assertEqual([t for t in tasks.values() if t[0] == "written once"].__len__(), 1, tasks)
+            self.assertEqual([t for t in tasks.values() if t[0] == "Written once"].__len__(), 1, tasks)
             self.assertEqual(len(self._new_task_calls(calls)), 1, "no second 'kb new task' for the same entry")
             st = client.get(f"{_P}/state").json()
             (got,) = st["entries"]
@@ -190,7 +190,7 @@ class DailyStartRound2ThroughHttp(_base.DailyStartKbMirrorThroughHttp):
             subprocess.run(["git", "-C", str(docs), "commit", "-qm", "epic gone"], env=_git_env(), check=True)
             e2 = self._cmd(client, h, "Note: fresh epic")["entries"][0]
             self.assertEqual(e2["kb"]["state"], "ok", e2)
-            self.assertEqual(sum(1 for t in self.kb.tasks(docs).values() if t[0] == "fresh epic"), 1)
+            self.assertEqual(sum(1 for t in self.kb.tasks(docs).values() if t[0] == "Fresh epic"), 1)
 
     # ── R2-5 ────────────────────────────────────────────────────────────────
     def _old_plugin(self) -> Path:
@@ -333,7 +333,9 @@ class DailyStartRound2ThroughHttp(_base.DailyStartKbMirrorThroughHttp):
             self.assertEqual(r.status_code, 201, r.text)
             rem = next(e for e in r.json()["state"]["entries"] if e["kind"] == "reminder")
             self.assertRegex(rem["due"], r"T15:00\+13:00$", rem)
-            self.assertEqual(client.post(f"{_P}/examples", json={"tz": "Mars/Olympus"}, headers=h).status_code, 422)
+            # a zone the host cannot resolve is "no zone" since round 5 (R5-3): seeded floating, named back
+            r = client.post(f"{_P}/examples", json={"tz": "Mars/Olympus"}, headers=h)
+            self.assertEqual((r.status_code, r.json()["zone_unknown"]), (201, "Mars/Olympus"), r.text)
             # the panel of an older console sends no body: still accepted (host zone)
             self.assertEqual(client.post(f"{_P}/examples", headers=h).status_code, 201)
 

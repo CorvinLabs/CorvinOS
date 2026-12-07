@@ -25,7 +25,8 @@ import { useVoiceInput } from "@/hooks/use-voice-input";
 import { ttsBlob } from "@/lib/api/memory";
 import {
   KIND_LABEL, KIND_ORDER, browserTimeZone, deleteEntry, entryDue, getOverview, getState, groupEntries,
-  mirrorNote, needsZoneFix, removeExamples, replyLang, retryOutcome, seedExamples, sendCommand, setDone, showRetry, syncMirrors, type Entry,
+  mirrorNote, needsZoneFix, removeExamples, replyLang, retryOutcome, seedExamples, sendCommand, serverTimeZone, setDone, showRetry,
+  syncMirrors, type Entry,
   type DailyStartState,
 } from "@/lib/api/daily-start";
 
@@ -40,7 +41,8 @@ export function DailyStartPage() {
   const { session } = useAuth();
   const csrf = session?.csrf_token ?? "";
   const qc = useQueryClient();
-  const tz = useMemo(() => browserTimeZone(), []);
+  const tz = useMemo(() => browserTimeZone(), []);           // display: undefined = the browser's own clock
+  const serverTz = useMemo(() => serverTimeZone(), []);     // sent: the IANA name, else the UTC offset (R5-3)
   const lang = useMemo(() => replyLang(typeof navigator !== "undefined" ? navigator.language : undefined), []);
   const [text, setText] = useState("");
   const [reply, setReply] = useState<string | null>(null);
@@ -55,16 +57,16 @@ export function DailyStartPage() {
   const put = (st: DailyStartState) => qc.setQueryData(QK, st);
 
   const command = useMutation({
-    mutationFn: (vars: { t: string; via: "panel" | "voice" }) => sendCommand(csrf, vars.t, vars.via, lang, tz),
+    mutationFn: (vars: { t: string; via: "panel" | "voice" }) => sendCommand(csrf, vars.t, vars.via, lang, serverTz),
     onSuccess: (r) => { put(r.state); setReply(r.reply); setError(null); setText(""); },
     onError: (e) => { setReply(null); setError(errText(e)); },
   });
-  const seed = useMutation({ mutationFn: () => seedExamples(csrf, tz), onSuccess: (r) => put(r.state), onError: (e) => setError(errText(e)) });
+  const seed = useMutation({ mutationFn: () => seedExamples(csrf, serverTz), onSuccess: (r) => put(r.state), onError: (e) => setError(errText(e)) });
   const unseed = useMutation({ mutationFn: () => removeExamples(csrf), onSuccess: (r) => put(r.state), onError: (e) => setError(errText(e)) });
   const done = useMutation({ mutationFn: (v: { id: string; done: boolean }) => setDone(csrf, v.id, v.done), onSuccess: (r) => put(r.state), onError: (e) => setError(errText(e)) });
   const del = useMutation({ mutationFn: (id: string) => deleteEntry(csrf, id), onSuccess: (r) => put(r.state), onError: (e) => setError(errText(e)) });
   const retry = useMutation({
-    mutationFn: () => syncMirrors(csrf, tz),
+    mutationFn: () => syncMirrors(csrf, serverTz),
     onMutate: () => setRetryNote(null),
     onSuccess: (r) => { put(r.state); setRetryNote(retryOutcome(r)); },
     onError: (e) => setError(errText(e)),
@@ -73,11 +75,11 @@ export function DailyStartPage() {
   // examples a chat build seeded on the server have no zone yet: fix them once in the browser's zone (R3-B5)
   const zoneFixSent = useRef(false);
   useEffect(() => {
-    if (!state.data || !csrf || zoneFixSent.current || !needsZoneFix(state.data, tz)) return;
+    if (!state.data || !csrf || zoneFixSent.current || !needsZoneFix(state.data, serverTz)) return;
     zoneFixSent.current = true;
-    syncMirrors(csrf, tz).then((r) => put(r.state)).catch((e) => setError(errText(e)));
+    syncMirrors(csrf, serverTz).then((r) => put(r.state)).catch((e) => setError(errText(e)));
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [state.data, csrf, tz]);
+  }, [state.data, csrf, serverTz]);
 
   const dictatedVia = useRef<"panel" | "voice">("panel");
   const { recording, startRecording, stopRecording } = useVoiceInput({
@@ -99,7 +101,7 @@ export function DailyStartPage() {
     setError(null);
     let ov: string;
     try {
-      ov = (await getOverview(lang, tz)).text;
+      ov = (await getOverview(lang, serverTz)).text;
     } catch (e) {
       setError(errText(e));
       return;
@@ -120,7 +122,7 @@ export function DailyStartPage() {
       setSpeaking(false);
       setError(`Read-aloud is not available here (${errText(e)}); the overview is shown below.`);
     }
-  }, [csrf, lang, tz]);
+  }, [csrf, lang, serverTz]);
 
   if (state.isLoading) {
     return <div className="flex items-center gap-2 p-6 text-sm text-muted-foreground"><Loader2 className="h-4 w-4 animate-spin" /> Loading Daily Start…</div>;

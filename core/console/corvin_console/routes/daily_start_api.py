@@ -647,7 +647,26 @@ def _tz(name: Optional[str]):
             raise HTTPException(status_code=422, detail=(
                 f"tz: this machine has no time-zone database, so {name!r} cannot be resolved; install the Python "
                 "package tzdata (pip install tzdata) - until then only UTC and offsets such as +01:00 work")) from None
-        raise HTTPException(status_code=422, detail=f"tz: unknown time zone {name!r}") from None
+        raise HTTPException(status_code=422, detail=(
+            f"tz: unknown time zone {name!r} - the browser did not name a time zone this console knows (Chromium "
+            "reports 'Etc/Unknown' on some hosts), so a time such as 'tomorrow at 9' cannot be placed; reload the "
+            "panel (Daily Start 1.2.4's panel sends the browser's UTC offset instead) or send an offset such as "
+            "+01:00")) from None
+
+
+def _tz_if_known(name: Optional[str]):
+    """``(zone or None, ignored name or None)`` for a request where the zone is only a HINT - ``POST /sync`` and ``POST
+    /examples`` fix floating examples in it. A well-formed name this host cannot resolve (``Etc/Unknown``, which
+    Chromium reports on some hosts, R5-3) is "no zone": nothing is fixed (the example stays "15:00, your time"), the
+    sync still runs - it used to answer 422 and the panel's first load failed. A malformed name stays 422."""
+    if not name:
+        return None, None
+    try:
+        return _tz(name), None
+    except HTTPException:
+        if len(name) > 64 or not all(c.isalnum() or c in "/_-+:" for c in name):
+            raise
+        return None, name
 
 
 def _input_error(mods: Dict[str, Any], exc: Exception) -> HTTPException:
@@ -816,14 +835,14 @@ def post_examples(body: Optional[ExamplesBody] = None,
     keeps the example reminder ``floating`` and out of the knowledge base until the panel sends its zone (``POST /sync
     {"tz"}`` on its first load) - R3-B5; an older plugin puts it in the host's own zone, as before."""
     svc, host, mods = _service(rec.tenant_id)
-    tz = _tz(body.tz) if body and body.tz else None
+    tz, ignored = _tz_if_known(body.tz if body else None)
     with _audited(rec.tenant_id, "daily_start.examples_seeded"):
         try:
             out = svc.seed_examples(tz=tz) if tz is not None and _takes_tz(svc.seed_examples) else svc.seed_examples()
         except mods["textsafe"].InputError as exc:
             raise _input_error(mods, exc) from None
     _pin_floating(rec.tenant_id, svc, tz)                  # seeded earlier without a zone: fixed now that one is known
-    return {**out, "state": _state(svc, host)}
+    return {**out, **({"zone_unknown": ignored} if ignored else {}), "state": _state(svc, host)}
 
 
 @router.delete("/examples")
@@ -843,11 +862,13 @@ class SyncBody(BaseModel):
 def post_sync(body: Optional[SyncBody] = None,
               rec: session_auth.SessionRecord = Depends(_require_enabled)) -> Dict[str, Any]:
     """Write what is still owed. With ``tz`` (the panel sends the browser's zone on its first load) the examples a chat
-    build seeded without a zone are fixed in it first - and only then written to the knowledge base (R3-B5)."""
+    build seeded without a zone are fixed in it first - and only then written to the knowledge base (R3-B5). A zone this
+    host cannot resolve (``Etc/Unknown``) fixes nothing and is named back as ``zone_unknown``; the sync runs (R5-3)."""
     svc, host, _ = _service(rec.tenant_id)
-    pinned = _pin_floating(rec.tenant_id, svc, _tz(body.tz)) if body and body.tz else 0
+    tz, ignored = _tz_if_known(body.tz if body else None)
+    pinned = _pin_floating(rec.tenant_id, svc, tz) if tz is not None else 0
     out = svc.sync()
-    return {**out, "pinned": pinned, "state": _state(svc, host)}
+    return {**out, "pinned": pinned, **({"zone_unknown": ignored} if ignored else {}), "state": _state(svc, host)}
 
 
 @router.post("/welcome-video", status_code=201)

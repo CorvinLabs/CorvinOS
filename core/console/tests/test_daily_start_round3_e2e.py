@@ -79,7 +79,10 @@ class DailyStartRound3ThroughHttp(_base.DailyStartKbMirrorThroughHttp):
             self.assertRegex(self._reminder(r.json()["state"])["due"], r"T15:00\+13:00$")
             # a sync without a zone, a bad zone
             self.assertEqual(client.post(f"{_P}/sync", headers=h).json()["pinned"], 0)
-            self.assertEqual(client.post(f"{_P}/sync", json={"tz": "Mars/Olympus"}, headers=h).status_code, 422)
+            # a zone the host cannot resolve is "no zone" since round 5 (R5-3): the sync runs, nothing is fixed
+            r = client.post(f"{_P}/sync", json={"tz": "Mars/Olympus"}, headers=h)
+            self.assertEqual((r.status_code, r.json()["pinned"], r.json()["zone_unknown"]), (200, 0, "Mars/Olympus"))
+            self.assertEqual(client.post(f"{_P}/sync", json={"tz": "Mars/Olympus;rm"}, headers=h).status_code, 422)
 
     def test_a_command_with_the_browsers_zone_fixes_floating_examples_too(self):
         with _sandbox(self.tmp / "s") as (client, csrf, home, _):
