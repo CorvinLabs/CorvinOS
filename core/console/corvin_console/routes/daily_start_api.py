@@ -667,16 +667,30 @@ def _state(svc, host) -> Dict[str, Any]:
     return st
 
 
+#: How long fixing floating examples waits for a running sync (a sync is bounded by the plugin's SYNC_MAX_SECONDS).
+_PIN_WAIT_S = 30.0
+
+
 def _pin_floating(tenant_id: str, svc, tz) -> int:
     """Fix examples seeded without the person's zone (``floating``: a chat build on the server) in the zone the browser
     sent (R3-B5). Only with a zone the PERSON sent - never the host's own, which is exactly the wrong one. A plugin
     before 1.2.2 has no floating entries (and no ``pin_floating``): nothing to do."""
     if tz is None or not hasattr(svc, "pin_floating"):
         return 0
-    if not int(svc.state().get("floating") or 0):
+    # Check and fix under the store's mirror lock (the order every sync takes: mirror, then store), so two panel loads at
+    # once audit ONE "zone_fixed": the second waits, finds nothing floating and writes nothing (review round 4). Busy for
+    # longer than a sync may take: nothing is fixed now and nothing audited - the next load fixes it.
+    lock = getattr(svc, "mirror_lock", None)
+    if lock is not None and not lock.acquire(timeout=_PIN_WAIT_S):
         return 0
-    with _audited(tenant_id, "daily_start.entry_changed", to="zone_fixed", via="sync"):
-        return int(svc.pin_floating(tz) or 0)
+    try:
+        if not int(svc.state().get("floating") or 0):
+            return 0
+        with _audited(tenant_id, "daily_start.entry_changed", to="zone_fixed", via="sync"):
+            return int(svc.pin_floating(tz) or 0)
+    finally:
+        if lock is not None:
+            lock.release()
 
 
 # ── routes ──────────────────────────────────────────────────────────────────
