@@ -1070,7 +1070,7 @@ def _checkout_root() -> Path:
 #: PATH): the pin is on the SCRIPT path and bytes, not on the interpreter. Re-pinned 2026-12-07 (review R5-6: the
 #: "Lesson kept" line is printed after the save). Its directory must hold nothing else (R5-1, _pin_dir_hazard).
 _BUILD_PLUGIN_PIN: dict[str, str] = {
-    "build_plugin.py": "3f055d10ee37dbf6e455874f6df1f3f8364feacdf866feacbb82f011fbbecf8c",
+    "build_plugin.py": "7a6a57d3951999c312edb072116447c756a557bd933e65057b46ac152f06b69d",
 }
 _BUILD_PLUGIN_REL = (".claude", "skills", "corvin-plugin-from-idea", "scripts", "build_plugin.py")
 

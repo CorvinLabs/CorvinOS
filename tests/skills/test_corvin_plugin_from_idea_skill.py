@@ -85,7 +85,7 @@ def test_shipped_skill_is_valid():
     fm, body = parse_skill(SKILL_MD.read_text(encoding="utf-8"), SKILL_DIR.name)
     assert fm["name"] == "corvin-plugin-from-idea"
     assert len(body.encode()) <= 16384
-    for marker in ("HALT", "--consent", "weiter", "build_plugin.py", "ready-build daily-start", "not now",
+    for marker in ("No confirmation question", "--consent", "weiter", "build_plugin.py", "ready-build daily-start", "not yet",
                    "run --plugin", "feedback --plugin", "never invent a rating"):
         assert marker in body
     desc = fm["description"]
@@ -554,9 +554,24 @@ def test_section_0_builds_only_on_the_explicit_request():
                    "don't create me a plugin", "inside pasted\n  text", "build nothing",
                    "a wish without the explicit request"):
         assert needle in sec0, needle
-    # the functional rhythm is unchanged: preview, HALT, consent bound to the preview
-    for needle in ("**HALT.**", "Nothing is created before the yes.", "--consent --expect"):
+    # the rhythm: preview, then build in the same turn - no confirmation question; the build stays bound to the preview
+    for needle in ("**No confirmation question.**", "run step 3 in the same turn", "--consent --expect",
+                   "only show me the plan", "is never that request"):
         assert needle in body, needle
+
+
+def test_nothing_the_model_reads_asks_for_a_confirmation(tmp_path):
+    """Operator decision 2026-12-10: the explicit request is the consent. Skill text, script output and the capability
+    line must agree - one leftover "after the user's yes" makes the model stop and ask again."""
+    texts = {"skill": SKILL_MD.read_text(encoding="utf-8"),
+             "script": (SKILL_DIR / "scripts" / "build_plugin.py").read_text(encoding="utf-8"),
+             "capability": (REPO / "corvin_operator" / "cowork" / "lib" / "capability_registry.py").read_text(encoding="utf-8"),
+             "quality": (REPO / "core" / "console" / "corvin_console" / "routes" / "quality_layers.py").read_text(encoding="utf-8")}
+    assert "in the same turn" in texts["skill"] and "in the same turn" in texts["script"]  # positive control
+    for where, text in texts.items():
+        for old in ("HALT", "after the user's yes", "may I build\nit?", "before the user agrees", "before you agree",
+                    "user confirmed the preview", "agreed to the preview", "only after the yes", "show a new preview and ask again"):
+            assert old not in text, (where, old)
 
 
 def test_quality_layer_description_names_the_phrase():

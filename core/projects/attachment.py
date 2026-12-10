@@ -331,6 +331,7 @@ def spawn_parts(tenant_id: str, sid: str, *, l34_allows=None, class_allows=None)
     return {
         "project_id": pid,
         "title": title,
+        "template": str(entry.get("template") or ""),     # tenant state (registry), not the editable project.yaml
         "add_dir": abs_root,
         "env": {RULES_ENV: "1"},
         "mcp_config": str(mcp) if mcp_ok else None,

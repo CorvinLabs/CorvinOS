@@ -487,7 +487,7 @@ def test_a_panel_file_is_installed_only_when_the_turn_asked_for_a_panel(sb, tmp_
     out = chat_runtime._install_generated_panels(sb.tenant_id, wd, requested=True)
     assert [m.get("id") for m in out] == ["injected"], out  # positive control
     src = Path(chat_runtime.__file__).read_text(encoding="utf-8")
-    assert "requested=panel_requested(prompt)" in src and "Your panels" not in src
+    assert "requested=panel_wanted(sess, prompt)" in src and "Your panels" not in src
 
 
 def test_the_voice_summary_files_are_never_a_turns_attachment(tmp_path):

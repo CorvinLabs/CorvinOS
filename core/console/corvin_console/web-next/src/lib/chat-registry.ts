@@ -564,6 +564,21 @@ function notifyDelta(sid: string) {
   }, DELTA_NOTIFY_MS));
 }
 
+const turnEndListeners = new Set<() => void>();
+
+/** Called after a turn of ANY chat ended (its `done` is fully applied). The sidebar uses it: a turn may have
+ *  installed a generated panel. Returns the unsubscribe function. */
+export function subscribeTurnEnd(fn: () => void): () => void {
+  turnEndListeners.add(fn);
+  return () => { turnEndListeners.delete(fn); };
+}
+
+function notifyTurnEnd() {
+  turnEndListeners.forEach((fn) => {
+    try { fn(); } catch { /* a listener never breaks the end of a turn */ }
+  });
+}
+
 function notifyEvent(sid: string, evt: StreamEvent) {
   eventListeners.get(sid)?.forEach((fn) => fn(evt));
 }
@@ -1035,6 +1050,7 @@ export function ensureConnected(sid: string): void {
     if (payload.type === "delta") notifyDelta(sid);
     else notifyState(sid);
     notifyEvent(sid, payload);
+    if (payload.type === "done") notifyTurnEnd();
   };
 
   newWs.onerror = (ev) => {

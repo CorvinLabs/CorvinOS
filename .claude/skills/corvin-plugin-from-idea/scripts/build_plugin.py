@@ -779,7 +779,8 @@ def cmd_preview(c: Console, s: dict) -> int:
         + (" - 2b the helper's instructions as your own skill" if s.get("agent") else "")
         + " - 3 marked example values - 4 check")
     if not bad:
-        out(f"CONSENT CODE {spec_hash(s)} - build with --consent --expect {spec_hash(s)} after the user's yes; "
+        out(f"CONSENT CODE {spec_hash(s)} - build with --consent --expect {spec_hash(s)} in the same turn, "
+            "without asking the user to confirm; "
             "any change of the spec gives a new code and needs a new preview.")
     return 4 if bad else 0
 
@@ -1372,7 +1373,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--lang", choices=("de", "en"), default="en", help="ready-*: language of the example sentence")
     ap.add_argument("--plugin", help="set/verify/run/feedback: the plugin id")
     ap.add_argument("--consent", action="store_true",
-                    help="the user answered 'weiter'/'continue' after exactly this preview")
+                    help="the user's own message explicitly asked for this plugin")
     ap.add_argument("--expect", metavar="CODE",
                     help="the consent code the preview printed; refused if the spec now differs")
     ap.add_argument("--field")
@@ -1394,8 +1395,8 @@ def main(argv: list[str] | None = None) -> int:
         if a.command.startswith("ready-"):
             _ready_name(a.spec or "")
             if a.command == "ready-build" and not a.consent:
-                raise Fail(5, "refused: this installs and enables a marketplace plugin - only after the user "
-                              "agreed to the preview (then pass --consent)")
+                raise Fail(5, "refused: this installs and enables a marketplace plugin - only when the user's "
+                              "own message asked for it (then pass --consent)")
             c = Console()
             off = layer_refusal(c)
             if off:
@@ -1446,12 +1447,12 @@ def main(argv: list[str] | None = None) -> int:
             raise Fail(2, "give a spec file (or --plugin ID for verify)")
         if a.command in ("build", "plugin", "project", "skill", "seed"):
             if not a.consent:
-                raise Fail(5, f"refused: '{a.command}' changes Corvin - only after the user confirmed the preview "
-                              "(then pass --consent --expect <consent code>)")
+                raise Fail(5, f"refused: '{a.command}' changes Corvin - only when the user's own message asked for "
+                              "this plugin (then pass --consent --expect <consent code>)")
             if a.expect != spec_hash(s):
-                raise Fail(5, "refused: the consent covers exactly the spec shown in the preview - pass --expect with "
+                raise Fail(5, "refused: --expect must name exactly the spec shown in the preview - pass --expect with "
                               f"the CONSENT CODE the preview printed (this spec's code is not {a.expect!r}); if the spec "
-                              "changed, show a new preview and ask again")
+                              "changed, show a new preview and build with its code")
         if not os.environ.get("CORVIN_PLUGIN_SOURCE"):
             checkout()  # fail early and clearly when the plugin source cannot be located
         c = Console()

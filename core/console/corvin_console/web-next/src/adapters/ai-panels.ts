@@ -8,8 +8,10 @@
  * (through the same PanelHost as every other panel) and as a nav entry — so a panel
  * the KI just created appears without a rebuild.
  */
+import { useEffect } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { z } from "zod";
+import { subscribeTurnEnd } from "@/lib/chat-registry";
 
 const zPanel = z.object({
   id: z.string(),
@@ -30,12 +32,18 @@ async function fetchPanels(): Promise<AiPanel[]> {
 /** The AI-generated panels for the current tenant. Fires in the authed shell; a
  *  failure/loading state resolves to [] so the shell never breaks on it. */
 export function useAiPanels() {
-  return useQuery({
+  const q = useQuery({
     queryKey: ["ai-panels"],
     queryFn: fetchPanels,
     staleTime: 30_000,
     retry: false,
   });
+  const { refetch } = q;
+  // A chat turn may have installed a panel (chat_runtime._install_generated_panels):
+  // the registry announces the end of every turn, so the sidebar shows it at once
+  // instead of after the 30 s stale window.
+  useEffect(() => subscribeTurnEnd(() => { void refetch(); }), [refetch]);
+  return q;
 }
 
 /** Same-origin URL that serves a generated panel's HTML (for the iframe src). */

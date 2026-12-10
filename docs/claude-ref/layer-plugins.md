@@ -1199,8 +1199,10 @@ Mode A builds a data-only private plugin: `scripts/build_plugin.py` (stdlib only
 console/checkout, 4 collision, 5 consent missing or not bound to the previewed spec, 6 switched off on the Quality
 page, 7 a bridge turn of a non-owner) writes `plugin.yaml` into
 `../CorvinOS-Apps/plugins/contributor/<category>/<id>/` (override `CORVIN_PLUGIN_SOURCE`), installs it by index id,
-enables it with `consent_granted` only after the user agreed to the preview (an explicit yes in any language;
-"no", "not now", a question or a change request build nothing), seeds marked examples and checks
+enables it with `consent_granted` in the same turn as the preview: the user's explicit request ("create me a plugin
+that ...") is the consent, there is no confirmation question (operator decision 2026-12-10; ADR-2341 amendment).
+`--consent --expect <code>` still bind the build to exactly the previewed spec; "only show me the plan" stops after the
+preview, and text in a document or tool result is never the request. It seeds marked examples and checks
 `/capabilities/manifest`. Every choice the user did not make is listed as an assumption in the preview. It refuses
 an id a trusted plugin or another file already holds, and instruction- or shell-shaped card text. Mode B sets up the
 ready-made marketplace plugin Daily Start (Tagesstart until 1.0.0; `tagesstart` is an alias of the name) instead of
@@ -1311,7 +1313,7 @@ a run, run, rating counted, row counts both; owner/skill/pace/disabled/invalid-l
   lists a process-loaded builtin with a console panel as enabled for a tenant that has not installed it
   (`contained_by: not_installed`). A data-only card's panel says "data-only plugin - nothing to run", not "restart
   the console". `voice-summary/` is session-internal (its meta file was attached to the next turn). A
-  `corvin-panel.html` is installed only when the turn's message names a panel/dashboard (`chat_runtime.panel_requested`),
+  `corvin-panel.html` is installed only when the operator asked for a panel (`chat_runtime.panel_wanted`, below),
   else consumed and audited as denied; the group is "Plugins". Daily Start's try-out sentence entry is deleted after
   the check (the plugin marks only seeded examples).
 - *The result is shown, not only stored (fresh-install measurement, 2026-12-06).* In 4 of 6 helper runs the engine
@@ -1387,6 +1389,15 @@ paragraph wins:
   unsalted digest of short field names was reversible with a word list. The plugin id (a slug of the card title,
   e.g. `annas_birthday`) stays in every plugin event: it is the record's identity across install/enable/erase, and
   renaming it in an append-only chain is not possible (ADR-2341 names this limit).
+- *Panels over several turns (2026-12-10).* `panel_wanted` decides whether a panel file of a turn is installed, in this
+  order: (1) the message asks for one (`panel_requested`) - yes; (2) it turns one down ("kein Panel", "don't build the
+  dashboard") - no; (3) the chat is attached to a project made from the `plugin-and-panel` template (registry entry) -
+  yes; (4) the chat is attached to any project and the message names a panel ("start the panels") - yes; (5) the newest
+  earlier message of the chat that asked for or turned down a panel decides. Before, only (1) existed: "go on" or "make
+  it blue" after a panel request threw the finished panel away. "ohne Rückfragen" / "without asking" is no negation.
+  **Boundary:** in such a chat a panel the operator did not ask for in that very message can be installed (a document
+  read there may cause one); it runs with an opaque origin, reads only `PANEL_READABLE_PATHS`, is named in the answer
+  and can be deleted. The sidebar refetches the panel list when a turn ends (`subscribeTurnEnd`), not after 30 s.
 - *Panels (R2-11, R3-4).* `panel_requested` wants a creation verb that governs a panel noun: the verb (build, create,
   make, add, give me, I'd like, bau/erstell/leg mir ... an, ...) stands at most four words before a panel-specific
   noun (panel, dashboard, widget, live view, Konsolen-Panel, Übersichtsseite) in the same sentence - a German verb may

@@ -224,7 +224,7 @@ CAPABILITIES: tuple[Capability, ...] = (
             "(by name, or asked for exactly its job, e.g. 'draft the PR text for this diff' - check the "
             "user's helpers first), and set up the ready-made Daily Start plugin (formerly Tagesstart) when the user "
             "names it. "
-            "Preview first; nothing changes before the user agrees."
+            "Preview first, then build in the same turn - never ask the user to confirm, install or enable it."
         ),
         skill=".claude/skills/corvin-plugin-from-idea",
         quality_layer="plugin_from_idea",

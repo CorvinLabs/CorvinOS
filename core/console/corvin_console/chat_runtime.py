@@ -2170,6 +2170,23 @@ _PANEL_MAX_GAP_WORDS = 4
 #: recipient ("me a", "mir ein") and up to three describing words. "I want to know why the panel is broken",
 #: "make the dashboard faster", "add a test for the widget", "add logging to the dashboard code" are about an
 #: existing thing (definite article, a function word in between, another noun first) and no request.
+#: "ohne Rückfragen", "without asking me": says HOW to build, never that nothing is to be built. Dropped before the
+#: negation checks, which otherwise read "bau ohne Rückfragen ein Panel" as a refusal.
+_PANEL_NO_ASKING_RE = re.compile(
+    r"\bohne\s+(?:weitere\s+|jede\s+|jegliche\s+)?(?:(?:r(?:ü|ue)ck|nach)fragen?|best(?:ä|ae)tigung(?:en)?|freigabe|"
+    r"zu\s+fragen|nachzufragen|r(?:ü|ue)ckzufragen)\b|"
+    r"\bwithout\s+(?:any\s+|further\s+)?(?:asking|confirmations?|confirming|questions|approval)(?:\s+me)?\b|"
+    r"\b(?:don'?t|do not|never)\s+ask(?:\s+me)?(?:\s+(?:again|first|anything))?\b|"
+    r"\b(?:frag(?:e)?\s+(?:mich\s+)?nicht(?:\s+nach)?|keine\s+(?:r(?:ü|ue)ck|nach)fragen)\b", re.IGNORECASE)
+#: The operator's own words turn a panel DOWN ("kein Panel", "no dashboard", "don't build the panel", "bau das Panel
+#: nicht"). Only read by :func:`panel_wanted`, where the request came earlier (the project, an earlier message).
+_PANEL_DECLINE_RE = re.compile(
+    r"\b(?:kein\w*|no)\s+(?:more\s+|new\s+|other\s+|weiter\w*\s+|neue\w*\s+|ander\w*\s+)?" + _PANEL_STRONG + r"\b|"
+    r"\b(?:without|ohne|instead\s+of|statt)\s+(?:an?\s+|the\s+|any\s+|ein\w*\s+|de[rmns]\s+|das\s+|die\s+)?" + _PANEL_STRONG + r"\b|"
+    r"\b(?:don'?t|do\s+not|never|stop)\s+(?:build\w*|creat\w*|mak\w*|add\w*|generat\w*|install\w*|touch\w*|chang\w*)\s+"
+    r"(?:\w+\s+){0,3}" + _PANEL_STRONG + r"\b|"
+    r"\b(?:bau|erstell|erzeug|mach|installier|f(?:ü|ue)g|leg)\w*\s+(?:\w+\s+){0,3}" + _PANEL_STRONG + r"\s+(?:\w+\s+)?nicht\b",
+    re.IGNORECASE)
 _PANEL_ARTICLE = r"(?:a|an|another|one|new|some|ein|eine|einen|einem|einer|neue|neues|neuen|neuer|noch ein\w*)"
 _PANEL_FUNCTION_WORDS = frozenset(
     "the to of for in on with that this these those about from my your our their its at by into why what how which "
@@ -2204,7 +2221,7 @@ def _panel_own_text(prompt: str) -> str:
         lines = lines[:2] + lines[-2:]
     text = "\n".join(lines)
     text = re.sub(r"\"[^\"\n]*\"|“[^”\n]*”|„[^“”\n]*[“”]|«[^»\n]*»", " ", text)
-    return _PANEL_OTHER_SENSE_RE.sub(" ", text)
+    return _PANEL_NO_ASKING_RE.sub(" ", _PANEL_OTHER_SENSE_RE.sub(" ", text))
 
 
 def panel_requested(prompt: str) -> bool:
@@ -2234,6 +2251,59 @@ def panel_requested(prompt: str) -> bool:
                         and len([w for w in re.findall(r"\w+", gap) if w.lower() not in _PANEL_FILLERS])
                         <= _PANEL_MAX_GAP_WORDS):
                     return True
+    return False
+
+
+#: Project templates that exist to build a panel (registry entry ``<id>@<n>``): the project IS the standing request.
+PANEL_PROJECT_TEMPLATES = frozenset({"plugin-and-panel"})
+#: How many stored turns back an earlier request of the same chat still counts.
+PANEL_REQUEST_LOOKBACK = 200
+
+
+def panel_wanted(sess: "WebChatSession", prompt: str) -> bool:
+    """Whether a panel file of THIS turn is installed. The worker builds panels over several turns, and the operator
+    answers "go on" or "make it blue" - asking for the word "panel" in every message threw the finished panel away.
+
+    The rule, in order (only the operator's own words are read, never quoted or pasted text):
+      1. this message asks for a panel (:func:`panel_requested`) -> yes;
+      2. this message turns a panel down -> no;
+      3. the chat is attached to a project made from a panel template -> yes: the project is the request;
+      4. the chat is attached to any project and this message names a panel -> yes ("start the panels");
+      5. the newest earlier message of this chat that asked for or turned down a panel decides -> yes / no.
+    Anything else is no (a wish, a prompt injection in a document). An error in 3-5 counts as no."""
+    if panel_requested(prompt):
+        return True
+    own = _panel_own_text(prompt)
+    if _PANEL_DECLINE_RE.search(own):
+        return False
+    try:
+        att = _project_attachment_parts(sess)
+        if att:
+            if str(att.get("template") or "").split("@", 1)[0] in PANEL_PROJECT_TEMPLATES:
+                return True
+            if re.search(r"\b" + _PANEL_STRONG + r"\b", own, re.IGNORECASE):
+                return True
+        refused = False     # the answer right after a message says whether a gate refused that message
+        for rec in reversed(read_turns(sess.tenant_id, sess.sid, limit=PANEL_REQUEST_LOOKBACK)):
+            if rec.get("role") != "user":
+                refused = bool(rec.get("gate_refused"))
+                continue
+            if rec.get("btw"):      # a mid-turn note: counts only when it passed the gates, belongs to the same answer
+                if not rec.get("btw_gated"):
+                    continue
+                skip = False
+            else:
+                skip, refused = refused, False
+            text = "\n".join(str(p.get("text") or "") for p in rec.get("parts") or []
+                             if isinstance(p, dict) and p.get("kind") == "text")
+            if skip or not text.strip():
+                continue
+            if panel_requested(text):
+                return True
+            if _PANEL_DECLINE_RE.search(_panel_own_text(text)):
+                return False
+    except Exception:  # noqa: BLE001 - fail closed: the file is discarded and the turn says so
+        _log.warning("panel request lookup failed", exc_info=True)
     return False
 
 
@@ -2605,14 +2675,25 @@ _WEB_CHAT_SYSTEM_PROMPT = (
     "that ...'). On an explicit panel request, write the panel's FULL, "
     "self-contained HTML+JS to a file named `corvin-panel.html` in the current directory "
     "(use `corvin-panel-2.html`, etc. for more than one). It is installed automatically "
-    "and appears in the sidebar under 'Plugins' — do NOT try to POST it anywhere. A panel file "
-    "written in a turn whose message did not ask for a panel is discarded, never installed. "
+    "when this turn ends and appears in the sidebar under 'Plugins' at once — do NOT try to POST "
+    "it anywhere, do NOT ask the operator to confirm, enable or install it, and do NOT ask them "
+    "to check or report back: it needs no approval. Several panels asked for together are built "
+    "in the SAME turn, one file each. A follow-up in a chat that already asked for a panel, or "
+    "in a chat attached to a panel project, needs no new request: write the file again (the same "
+    "title replaces that panel). Anywhere else a panel file nobody asked for is discarded. "
     "The panel runs sandboxed inside the Console and talks to it via postMessage: on load "
     "it must `parent.postMessage({type:'corvin:panel:ready',protocolVersion:'1'},'*')`, then "
-    "listen for a `corvin:host:hello` message whose `ctx.baseUrl` is the Console API base and "
-    "`ctx.theme` is 'dark'|'light'. Fetch Console data from `ctx.baseUrl` with "
-    "`credentials:'include'` (e.g. `${ctx.baseUrl}/vibe-engineering/traces` → {sessions:[{turns:[]}]}, "
-    "or `${ctx.baseUrl}/sessions`). Give the panel an <h1> or <h2> title (it becomes the nav "
+    "listen for a `corvin:host:hello` message (`ctx.theme` is 'dark'|'light'). It has an opaque "
+    "origin: `fetch()` to the Console API, cookies and localStorage do NOT work in it. To read "
+    "Console data, declare the paths in the head — `<meta name=\"corvin-panel-data\" "
+    "content=\"/sessions /cost/summary\">` — and after the hello ask the host: "
+    "`parent.postMessage({type:'corvin:panel:fetch',id:'1',path:'/sessions'},'*')`; the answer is "
+    "`{type:'corvin:host:data',id:'1',ok:true,status:200,data}` or `{ok:false,status,error}` (show "
+    "the error, never a blank panel). Readable paths, GET only: /sessions, /vibe-engineering/traces "
+    "(→ {sessions:[{turns:[]}]}), /vibe-engineering/pipeline, /vibe-engineering/grades, "
+    "/vibe-engineering/state, /monitor/phase3-performance, /cost/summary, /cost/breakdown, "
+    "/cost/by-model, /talent/score, /talent/history, /talent/task-types. Any other data goes into "
+    "the file itself. Give the panel an <h1> or <h2> title (it becomes the nav "
     "label). Style it for a dark UI (light text). Keep it one file, no external assets.\n\n"
     # The LANGUAGE paragraph is the AUTO-DETECT default; _web_chat_system_prompt()
     # swaps it for the pinned-language rule when the operator set a Display
@@ -3290,6 +3371,8 @@ def _attached_project_block(sess: "WebChatSession") -> str:
                 f"(data class: {att.get('classification', 'internal')}). That folder is NOT your current working directory. "
                 f"Every file the user asks for \"in the project\", \"here\" or \"in the repo\" MUST be created or changed inside {root}, "
                 f"with the absolute path {root}/<file name>. Never put such a file in your own working directory - the user will not find it. "
+                f"One exception: a Console panel (`corvin-panel*.html`) is ALWAYS written to your own working directory, also when its source is "
+                f"in the project - only there it is installed and shown in the sidebar. "
                 f"{can}\n")
     except Exception:  # noqa: BLE001 - an attachment problem must never break a turn
         return ""
@@ -9674,7 +9757,7 @@ async def _stream_turn_impl(
     _discarded_panels: list[str] = []
     try:
         _installed_panels = _install_generated_panels(sess.tenant_id, sess.workdir,
-                                                      requested=panel_requested(prompt),
+                                                      requested=panel_wanted(sess, prompt),
                                                       discarded=_discarded_panels)
     except Exception:  # noqa: BLE001 — never let a panel install break the turn
         _installed_panels = []
@@ -9685,7 +9768,7 @@ async def _stream_turn_impl(
     for _p in _installed_panels:
         yield {"type": "delta",
                "text": f"\n\n✨ I built a panel — **{_p.get('title', 'Panel')}** — "
-                       "you'll find it in the sidebar under **Plugins**."}
+                       "it is already in the sidebar under **Plugins**."}
 
     # Persist the assistant turn (combined text-delta-runs + any
     # tool-use cards). The frontend's `<MessageBubble>` consumes the

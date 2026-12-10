@@ -89,7 +89,7 @@ def _snapshot() -> dict[str, Any]:
 _DESCRIPTIONS: dict[str, str] = {
     "skill_creator": "Autonomous skill builder (6-phase orchestration)",
     "plugin_from_idea": "Builds your own plugin with a sidebar panel when you ask \"create me a plugin "
-                        "that ...\" (preview first, nothing changes before you agree). Off: it is not offered "
+                        "that ...\" (it shows a preview, then builds without asking again). Off: it is not offered "
                         "and its script builds and installs nothing; cards you already have keep working",
 }
 
