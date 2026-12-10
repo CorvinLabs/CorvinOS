@@ -2144,10 +2144,14 @@ _PANEL_OTHER_SENSE_RE = re.compile(
     r"\b(?:solar|photovoltaic|pv|wall|door|instrument|electrical|breaker|judging|expert)\s*-?panels?\b|"
     r"\bpanels? (?:discussions?|members?|of (?:experts|judges))\b|\b(?:solarpanel|solarmodul)\w*", re.IGNORECASE)
 #: Panel words, also inside a compound and in their common misspellings ("Kostenpanel", "Dashboardseite", "Dashbord").
-_PANEL_WORD_RE = re.compile(r"pann?el|dashboa?rd|widget|live[ -]?(?:view|ansicht)", re.IGNORECASE)
-#: General words count only together with a place in the Console ("eine Übersicht in der Seitenleiste").
-_PANEL_WEAK_RE = re.compile(r"\b(?:views?|pages?|tabs?|\w*(?:ansicht|(?:ü|ue)bersicht|seite)(?:en)?)\b", re.IGNORECASE)
-_PANEL_PLACE_RE = re.compile(r"\b(?:console|konsole|sidebar|side bar|seitenleiste|corvin)\b", re.IGNORECASE)
+#: The sidebar is where panels live, so naming it is enough ("Zeig meine Kosten in der Seitenleiste").
+_PANEL_WORD_RE = re.compile(r"pann?el|dashboa?rd|widget|live[ -]?(?:view|ansicht)|(?:ü|ue)bersichtsseite|side ?bar|seiten ?leiste",
+                            re.IGNORECASE)
+#: General words for something to look at count only together with the Console ("eine Übersicht in der Konsole").
+_PANEL_WEAK_RE = re.compile(
+    r"\b(?:(?:over)?views?|pages?|tabs?|tiles?|cards?|lists?|tables?|charts?|graphs?|\w*(?:tracker|monitor)s?|"
+    r"\w*(?:ansicht|(?:ü|ue)bersicht|seite|kachel|karte|liste|tabelle|diagramm|grafik|anzeige)(?:e?n)?)\b", re.IGNORECASE)
+_PANEL_PLACE_RE = re.compile(r"\b(?:console|konsole|corvin\w*)\b", re.IGNORECASE)
 #: The block the chat page puts in front of a message with attachments (web-next/src/pages/chat.tsx): file names are not
 #: the operator's words.
 _ATTACHED_FILES_RE = re.compile(r"\A\[Files in the session workdir[^\n]*\](?:\n- [^\n]*)*\n*")
@@ -2166,8 +2170,8 @@ def _panel_own_text(prompt: str) -> str:
 
 
 def panel_named(prompt: str) -> bool:
-    """True when the operator's own words name a panel, dashboard, widget or live view - however the sentence goes - or
-    a view/page/overview together with the console or its sidebar."""
+    """True when ``prompt``'s own words name a panel, dashboard, widget, live view or the sidebar - however the sentence
+    goes - or a view/page/overview/list/... together with the console."""
     text = _panel_own_text(prompt)
     return bool(_PANEL_WORD_RE.search(text) or (_PANEL_PLACE_RE.search(text) and _PANEL_WEAK_RE.search(text)))
 
@@ -2185,11 +2189,11 @@ def _is_panel_project(att: "dict[str, Any]") -> bool:
 def panel_wanted(sess: "WebChatSession", prompt: str) -> bool:
     """Whether a panel file of THIS turn is installed.
 
-    The worker writes one only when it understood a panel request; this is the check in code that the OPERATOR brought
-    panels up, not a document the worker read. Yes, when one of these holds:
+    The worker writes one only when it understood a panel request; this is the check in code that panels are a subject of
+    the conversation the operator sees, not only of a document the worker read. Yes, when one of these holds:
       1. this message names a panel (:func:`panel_named`);
       2. the chat is attached to a project made from a panel template: the project is the request;
-      3. an earlier message of this chat named one ("go on", "make it blue").
+      3. an earlier message OR answer of this chat named one ("go on", "make it blue", "yes please" to an offer).
     Anything else is no; an error in 2-3 counts as no. A wrong yes costs one sandboxed, named, deletable panel, a wrong no
     throws finished work away; "no panel" needs no rule, a worker told so writes none."""
     if panel_named(prompt):
@@ -2201,12 +2205,9 @@ def panel_wanted(sess: "WebChatSession", prompt: str) -> bool:
         refused = False     # the answer right after a message says whether a gate refused that message
         for rec in reversed(read_turns(sess.tenant_id, sess.sid, limit=PANEL_REQUEST_LOOKBACK)):
             if rec.get("role") != "user":
-                refused = bool(rec.get("gate_refused"))
-                continue
-            if rec.get("btw"):      # a mid-turn note: counts only when it passed the gates, belongs to the same answer
-                if not rec.get("btw_gated"):
-                    continue
-                skip = False
+                skip = refused = bool(rec.get("gate_refused"))
+            elif rec.get("btw"):    # a mid-turn note: counts only when it passed the gates, belongs to the same answer
+                skip = not rec.get("btw_gated")
             else:
                 skip, refused = refused, False
             text = "\n".join(str(p.get("text") or "") for p in rec.get("parts") or []
@@ -3333,14 +3334,18 @@ def _turn_facts(sess: "WebChatSession", prompt: str, *, resume: bool) -> str:
     try:
         from .routes.panels import chat_panel_titles  # noqa: PLC0415 - lazy, as in _install_generated_panels
         # only where panels are the subject: told in every chat, the model brought them up after a plain "hello"
-        titles = chat_panel_titles(sess.tenant_id) if panel_wanted(sess, prompt) else []
+        about_panels = panel_wanted(sess, prompt)
+        titles = chat_panel_titles(sess.tenant_id) if about_panels else []
+        # titles of other chats reach this engine: the same data-flow check as an attached project's title
+        titles = [t for t in titles if project_rules_allowed(sess.tenant_id, t)]
     except Exception:  # noqa: BLE001 - a missing list must never break a turn
-        titles = []
-    if titles:
+        about_panels, titles = False, []
+    if titles or (about_panels and resume):      # an empty list too: an earlier turn may have named one that is gone
         parts.append(
-            "Panels built in chats that ARE installed and visible in the sidebar under 'Plugins' (titles, data only): "
-            + json.dumps(titles, ensure_ascii=False) + ". Rely on it: asked whether one is there, answer yes; never ask the "
-            "user to look whether one appeared. Its corvin-panel.html is gone from your folder because the Console took it "
+            "Panels built in chats that are installed and visible in the sidebar under 'Plugins' RIGHT NOW (titles, data "
+            "only; replaces every earlier list): " + json.dumps(titles, ensure_ascii=False) + ". Rely on it: a panel in the "
+            "list is there, one that is not was never installed or was deleted; never ask the user to look whether one "
+            "appeared. The corvin-panel.html of an installed panel is gone from your folder because the Console took it "
             "over - that is normal.")
     if resume:
         parts.append(_attached_project_block(sess).strip())

@@ -77,6 +77,15 @@ def test_a_complaint_about_the_panel_never_throws_it_away(env, complaint):  # no
         assert "already in the sidebar" in _text(wire), (text, _text(wire))
 
 
+def test_yes_please_to_the_assistants_own_offer_installs_the_panel(env):  # noqa: F811
+    """Review round 4, with the real model: a wish -> "Soll ich dir so ein Panel anlegen?" -> "Ja, bitte" -> discarded."""
+    sess = env.cr.create_session("_default")
+    env.cr._append_turn(sess, "user", [{"kind": "text", "text": "Ich hätte gern im Blick, was ich pro Tag ausgebe"}])
+    env.cr._append_turn(sess, "assistant", [{"kind": "text", "text": "Das geht. Soll ich dir so ein Panel anlegen?"}])
+    wire, _ = _turn(env, "Ja, bitte", sess)
+    assert "already in the sidebar" in _text(wire), _text(wire)
+
+
 def test_another_chat_does_not_inherit_the_request(env):  # noqa: F811
     _turn(env, ASK)
     wire, _ = _turn(env, "weiter")
@@ -139,6 +148,10 @@ FILES = "[Files in the session workdir — read them with the Read or Bash tool]
     # general words with a place in the Console
     ("Bau mir eine Übersicht meiner Kosten in der Seitenleiste", True),
     ("Show me a view of my sessions in the sidebar", True), ("Zeig mir eine Ansicht meiner Kosten in der Konsole", True),
+    ("Create an overview of my costs for the console", True), ("Put my costs in the sidebar", True),
+    ("Erstelle mir eine Übersichtsseite für meine Kosten in CorvinOS", True), ("Zeig meine Kosten in der Seitenleiste", True),
+    ("Erstelle mir eine Übersichtsseite für meine Kosten", True), ("Mach mir eine Kachel in der Konsole", True),
+    ("Bau mir einen Kosten-Tracker in der Seitenleiste", True), ("Bau in der Konsole eine Statusanzeige", True),
     # long or structured messages, attachments
     ("Hi,\nI use Corvin every day.\nI lose track of my costs.\nPlease build me a dashboard for them.\n- bars per day\n"
      "- total at the top\n- dark colours", True),
@@ -192,9 +205,9 @@ def test_a_renamed_panel_replaces_the_old_entry(env):  # noqa: F811
     new = '<meta name="corvin-panel-replaces" content="{}"><title>Runs &amp; costs, blue</title>'
     _install(env, "<title>Runs &amp; costs</title>")
     _install(env, "<title>Blue</title>")                                        # no declaration: a second entry
-    assert sorted(_sidebar(env)) == ["Blue", "Runs &amp; costs"]
+    assert sorted(_sidebar(env)) == ["Blue", "Runs & costs"]
     _install(env, new.format("Runs &amp; costs"))
-    assert sorted(_sidebar(env)) == ["Blue", "Runs &amp; costs, blue"]
+    assert sorted(_sidebar(env)) == ["Blue", "Runs & costs, blue"]
     _install(env, "<title>Third</title>" + new.format("No such panel").split("<title>")[0])
     assert len(_sidebar(env)) == 3                                              # an unknown old title: a new entry
 
@@ -227,6 +240,38 @@ def test_a_leftover_rename_tag_never_overwrites_the_new_owner_of_the_old_title(e
     (env.tmp / "wd" / "corvin-panel-2.html").write_text("<title>Costs</title>new", encoding="utf-8")
     _install(env, tag + "<title>Spending</title>")
     assert sorted(_sidebar(env)) == ["Costs", "Spending"]
+
+
+@pytest.mark.parametrize("old", ["Runs &amp; costs &amp; sessions of the whole engineering department per calendar week and month",
+                                 "Costs > 5 USD", "Meine „Läufe“ &lt;neu&gt;"])
+def test_a_title_with_special_characters_can_be_renamed(env, old):  # noqa: F811
+    _install(env, f"<title>{old}</title>")
+    _install(env, f'<meta name="corvin-panel-replaces" content="{old}"><title>Short</title>')
+    assert _sidebar(env) == ["Short"]
+
+
+def test_the_newest_panels_are_listed_and_a_deleted_one_is_not(env):  # noqa: F811
+    from corvin_console.routes import panels
+    sess = env.cr.create_session("_default")
+    env.cr._append_turn(sess, "user", [{"kind": "text", "text": ASK}])
+    for i in range(25):
+        panels.store_panel("_default", f"p{i:02d}", f"Panel {i}", "x", created_by="ai-chat")
+    titles = panels.chat_panel_titles("_default")
+    assert len(titles) == 20 and titles[0] == "Panel 24" and "Panel 0" not in titles
+    for p in (env.home / "tenants" / "_default" / "global" / "console_panels").glob("*/*"):
+        p.unlink()
+    facts = env.cr._turn_facts(sess, "ist das Panel noch da?", resume=True)
+    assert "replaces every earlier list): []" in facts            # "Ja, sichtbar" after a deletion, with the real model
+
+
+def test_a_title_the_data_flow_gate_refuses_is_not_sent(env, monkeypatch):  # noqa: F811
+    from corvin_console.routes import panels
+    sess = env.cr.create_session("_default")
+    for t in ("Open", "Secret plan"):
+        panels.store_panel("_default", panels.slugify(t), t, "x", created_by="ai-chat")
+    monkeypatch.setattr(env.cr, "project_rules_allowed", lambda _tid, text: "Secret" not in text)
+    facts = env.cr._turn_facts(sess, ASK, resume=False)
+    assert '["Open"]' in facts and "Secret" not in facts
 
 
 def test_a_long_or_wrapped_title_is_found_again(env):  # noqa: F811

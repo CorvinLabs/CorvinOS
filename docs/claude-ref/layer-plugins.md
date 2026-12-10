@@ -1389,10 +1389,11 @@ paragraph wins:
   unsalted digest of short field names was reversible with a word list. The plugin id (a slug of the card title,
   e.g. `annas_birthday`) stays in every plugin event: it is the record's identity across install/enable/erase, and
   renaming it in an append-only chain is not possible (ADR-2341 names this limit).
-- *Which panel files are installed (2026-12-10, replaces the phrase rules of R2-11, R3-4, R4-7, R5-4).* `panel_wanted`: the
-  operator's own words name a panel, dashboard, widget or live view in this message or an earlier one of the same chat
-  (`panel_named`; also a view/page/overview together with console or sidebar), or the chat is attached to a project made
-  from the `plugin-and-panel` template (registry entry, not the editable `project.yaml`). Not the operator's words: the
+- *Which panel files are installed (2026-12-10, replaces the phrase rules of R2-11, R3-4, R4-7, R5-4).* `panel_wanted`:
+  this message, or an earlier message or answer of the same chat, names a panel, dashboard, widget, live view or the
+  sidebar (`panel_named`; also a view/page/overview/list/... together with the console), or the chat is attached to a
+  project made from the `plugin-and-panel` template (registry entry, not the editable `project.yaml`). So "yes please" to
+  the assistant's own offer counts. Not the operator's words: the
   attachment list, code fences, `>` quotes, the middle of a pasted document (over 1500 characters), "solar panel", and
   messages a gate refused. It matches words, not sentences: the worker decides whether a message asks for a panel; every
   rule that tried to (create verb, article, negation) threw wanted panels away ("Zeig mir meine Kosten als Panel", "Ich
@@ -1402,7 +1403,8 @@ paragraph wins:
   turn ends (`useRefetchOnTurnEnd`). In a `plugin-and-panel` project the rule "only on an
   explicit request" is REPLACED by "what the operator wants to see is the request" (`_PANEL_IN_PANEL_PROJECT`).
   `claude --continue` ignores a changed system prompt (measured with CLI 2.1.318 to 2.1.325), so what changes between turns -
-  the installed panels, a project attached later - goes in front of the user message (`_turn_facts`), not into the record. `build_plugin.py` reports a refused project folder at once (it retried for 3 minutes).
+  the installed panels (only in chats about panels; titles pass L34), a project attached later - goes in front of the user
+  message (`_turn_facts`), not into the record. `build_plugin.py` reports a refused project folder at once (it retried for 3 minutes).
   **Boundary:** once a panel was named in a chat, a later panel file of that chat is installed even when a document read
   there caused it; it runs with an opaque origin, reads only `PANEL_READABLE_PATHS`, is named in the answer
   and can be deleted.

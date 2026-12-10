@@ -75,23 +75,32 @@ def slugify(text: str) -> str:
     return s[:48] or "panel"
 
 
+def _plain_title(title: object) -> str:
+    """A title as the operator sees it: entities decoded, one line, at most 80 characters."""
+    return " ".join(unescape(str(title or "")).split())[:80].rstrip()
+
+
 def extract_title(html: str) -> str:
     """Best-effort panel title from generated HTML (<title>/<h1>/<h2>)."""
     for pat in (r"<title[^>]*>(.*?)</title>", r"<h1[^>]*>(.*?)</h1>", r"<h2[^>]*>(.*?)</h2>"):
         m = re.search(pat, html or "", re.IGNORECASE | re.DOTALL)
         if m:
-            t = re.sub(r"<[^>]+>", "", m.group(1)).strip()
+            t = _plain_title(re.sub(r"<[^>]+>", "", m.group(1)))     # the sidebar shows text: "Runs & costs", not "&amp;"
             if t:
-                return t[:80]
+                return t
     return "Panel"
+
+
+#: One <meta ...> tag; a ">" inside a quoted attribute does not end it.
+_META_TAG_RE = re.compile(r"""<meta\b(?:[^>"']|"[^"]*"|'[^']*')*>""", re.IGNORECASE)
 
 
 def _replaced_title(html: str) -> str:
     """The old title in ``<meta name="corvin-panel-replaces" content="<old title>">``, or ""."""
-    for tag in re.findall(r"<meta\b[^>]*>", html or "", re.IGNORECASE):
+    for tag in _META_TAG_RE.findall((html or "")[:20_000]):
         if re.search(r"""\bname\s*=\s*(["'])corvin-panel-replaces\1""", tag, re.IGNORECASE):
             m = re.search(r"""\bcontent\s*=\s*(?:"([^"]*)"|'([^']*)')""", tag, re.IGNORECASE)
-            return unescape((m.group(1) or m.group(2) or "") if m else "").strip()
+            return _plain_title((m.group(1) or m.group(2) or "") if m else "")
     return ""
 
 
@@ -116,11 +125,6 @@ def chat_panel_titles(tenant_id: str, limit: int = 20) -> list[str]:
     return [_plain_title(m.get("title")) for m in mine[:limit]]
 
 
-def _plain_title(title: object) -> str:
-    """A title as the operator sees it: entities decoded, one line, at most 80 characters (as extract_title cuts it)."""
-    return " ".join(unescape(str(title or ""))[:80].split())
-
-
 def chat_panel_id(tenant_id: str, html: str, title: str) -> str:
     """The id a chat-built panel is stored under.
 
@@ -129,7 +133,7 @@ def chat_panel_id(tenant_id: str, html: str, title: str) -> str:
     the former title. Everything else gets a free id, so a chat never overwrites a panel of another title or one the
     operator installed (reviews round 2 and 3)."""
     known = _stored_panels(tenant_id)
-    for wanted in (_plain_title(title), _plain_title(_replaced_title(html))):
+    for wanted in (_plain_title(title), _replaced_title(html)):
         for pid, meta in known.items():
             if wanted and _plain_title(meta.get("title")) == wanted and meta.get("created_by") == "ai-chat":
                 return pid
