@@ -361,3 +361,20 @@ def test_console_facts_travel_in_the_message_not_in_the_system_prompt(env):  # n
     assert "Console facts" not in last and last.endswith("hello")
     stored = [p["text"] for t in env.cr.read_turns("_default", sess.sid) if t["role"] == "user" for p in t["parts"]]
     assert stored == [ASK, "weiter"]                             # the facts are never recorded as the user's words
+
+
+def test_a_panel_built_on_the_sensitive_data_route_is_installed_too(env, monkeypatch):  # noqa: F811
+    """Review round 5: a rerouted turn (ADR-2268) runs in `<workdir>/.route-<provider>/`; its panel file was never found."""
+    import engine_models
+    import spawn_gates
+    route = spawn_gates.L34Route(None, "claude_code", provider="prov", model_id="m", rerouted=True)
+    monkeypatch.setattr(env.cr._spawn_gates, "resolve_console_spawn", lambda *_a, **_k: route)
+    monkeypatch.setattr(engine_models, "resolve_provider_env_strict", lambda *_a, base_env, **_k: (dict(base_env), "host"))
+    monkeypatch.setattr(spawn_gates, "_provider_current_host", lambda *_a: "host")
+    launcher = Path(env.cr._claude_binary())
+    launcher.write_text(launcher.read_text().replace(
+        "#!/bin/sh\n", "#!/bin/sh\necho '<title>Routed</title>' > corvin-panel.html\n", 1))
+    wire, sess = _turn(env, ASK)
+    assert [p.name for p in Path(sess.workdir).glob(".route-*/.cli_session")], "positive control: the turn was rerouted"
+    assert sorted(_sidebar(env)) == ["Round Two Panel", "Routed"], _text(wire)
+    assert not list(Path(sess.workdir).glob(".route-*/corvin-panel*.html"))

@@ -9745,10 +9745,12 @@ async def _stream_turn_impl(
     _discarded_panels: list[str] = []
     try:
         _installed_panels = []
-        if any(Path(sess.workdir).glob("corvin-panel*.html")):      # the history is read only when there is a file
-            _installed_panels = _install_generated_panels(sess.tenant_id, sess.workdir,
-                                                          requested=panel_wanted(sess, prompt),
-                                                          discarded=_discarded_panels)
+        # the CLI's own folder: a turn rerouted for sensitive data (ADR-2268) runs in a subfolder of the workdir
+        for _pdir in dict.fromkeys((Path(sess.workdir), Path(_cli_cwd))):
+            if any(_pdir.glob("corvin-panel*.html")):      # the history is read only when there is a file
+                _installed_panels += _install_generated_panels(sess.tenant_id, _pdir,
+                                                               requested=panel_wanted(sess, prompt),
+                                                               discarded=_discarded_panels)
     except Exception:  # noqa: BLE001 — never let a panel install break the turn
         _installed_panels = []
     if _discarded_panels:
