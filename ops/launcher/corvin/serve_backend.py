@@ -898,6 +898,9 @@ def start(
         _schedule_browser_open(url.rstrip("/") + open_path, delay=1.6)
 
     env = os.environ.copy()
+    # The console hands its own address to what it spawns (CORVIN_URL of a chat worker, the browser tool); without the
+    # port a console on 8799 pointed them at :8765 - another Corvin, or none.
+    env["CORVIN_CONSOLE_PORT"] = str(port)
     # local-login is on by default; only disable if caller explicitly set it to 0
     env.setdefault("CORVIN_LOCAL_AUTOLOGIN", "1")
     # Pin CORVIN_HOME so every component in the console process agrees on the

@@ -592,12 +592,16 @@ def test_console_panel_hint_does_not_build_on_a_wish_either():
         assert needle in hint, needle
 
 
-@pytest.mark.parametrize("detail, calls", [
-    ({"message": "This folder is in a protected place; choose another one.", "reason_class": "protected"}, 1),
-    ([{"loc": ["body", "project_id"], "msg": "too long"}], 1),
-    ({"message": "unknown template", "reason_class": "invalid"}, 3),      # a fresh install before its templates: wait
+@pytest.mark.parametrize("code, detail, calls", [
+    (422, {"message": "This folder is in a protected place; choose another one.", "reason_class": "protected"}, 1),
+    (409, {"message": "git is not installed", "reason_class": "git_missing"}, 1),
+    (409, {"message": "at most 200 projects", "reason_class": "limit"}, 1),
+    (409, {"message": "the catalogue is not there yet", "reason_class": "catalogue_unavailable"}, 3),
+    (404, "unknown template", 3), (503, "audit chain unavailable - nothing was written", 3),
+    (422, [{"loc": ["body", "project_id"], "msg": "too long"}], 1),
+    (422, {"message": "unknown template", "reason_class": "invalid"}, 3),      # a fresh install before its templates: wait
 ])
-def test_a_final_refusal_is_reported_at_once_not_after_three_minutes(monkeypatch, detail, calls):
+def test_a_final_refusal_is_reported_at_once_not_after_three_minutes(monkeypatch, code, detail, calls):
     """Measured 2026-12-10: a refused project folder was asked for 60 times, three seconds apart."""
     import importlib.util
     spec = importlib.util.spec_from_file_location("build_plugin_final_refusal", SCRIPT)
@@ -610,8 +614,8 @@ def test_a_final_refusal_is_reported_at_once_not_after_three_minutes(monkeypatch
     class FakeConsole:
         def call(self, method, path, body=None, timeout=60):
             seen.append(path)
-            return (404, {}) if method == "GET" else (422, {"detail": detail})
+            return (404, {}) if method == "GET" else (code, {"detail": detail})
 
     with pytest.raises(mod.Fail) as e:
         mod._plan_and_create(FakeConsole(), "x", "X")
-    assert "422" in str(e.value) and seen.count("/projects/plan") == calls
+    assert str(code) in str(e.value) and seen.count("/projects/plan") == calls

@@ -792,11 +792,16 @@ def guard(c: Console, s: dict) -> None:
         raise Fail(4, bad[0])
 
 
+#: Reasons that can go away by themselves while a fresh install settles; every other named reason is final.
+_PLAN_WAIT_REASONS = ("invalid", "catalogue_unavailable", "busy", "registry")
+
+
 def _final_refusal(code: int, res) -> bool:
-    """A 422 that waiting cannot cure: a malformed request (a list) or a refused project folder (its own reason
-    class). "invalid" stays retryable - a fresh install answers it until the templates are installed."""
-    detail = res.get("detail") if code == 422 and isinstance(res, dict) else None
-    return isinstance(detail, list) or (isinstance(detail, dict) and detail.get("reason_class") not in (None, "invalid"))
+    """A refusal waiting cannot cure: a malformed request, a refused project folder, no git, the project limit."""
+    detail = res.get("detail") if code in (400, 409, 422) and isinstance(res, dict) else None
+    if isinstance(detail, dict):
+        return bool(detail.get("reason_class")) and detail["reason_class"] not in _PLAN_WAIT_REASONS
+    return code in (400, 422) and isinstance(detail, list)
 
 
 def _plan_and_create(c: Console, project_id: str, title: str) -> None:

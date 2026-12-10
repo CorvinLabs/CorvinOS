@@ -2,6 +2,19 @@
 
 ## [Unreleased]
 
+### Changed — panels and own plugins appear without a confirmation question (2026-12-10)
+- **Asking is the consent.** "Create me a plugin that ..." shows the preview and builds in the same turn; nothing asks the
+  user to confirm, install or enable. "Only show me the plan" still stops after the preview (ADR-2341 amendment).
+- **A panel built over several turns is installed.** "go on" or "make it blue" after a panel request, and any turn in a
+  chat attached to a panel project, threw the finished panel away. Several panels in one request, "a plugin with a panel"
+  and renaming a panel work too.
+- **The sidebar shows a new panel or plugin when the turn ends**, not up to 30 seconds later.
+
+### Fixed — generated panels and plugin builds
+- The worker was told to read console data with `fetch()`, which a sandboxed panel cannot do; it now uses the panel bridge.
+- On a console that does not listen on port 8765, the plugin script built in whatever Corvin was running there.
+- A refused project folder is reported at once instead of after three minutes of retries.
+
 ### Changed — CorvinTV 1.8.0 runs on native engines only
 - **Storyboards come only from the native Claude Code engine.** `video_producer_api._storyboard_backend` always
   answers `claude_cli` (the console's Sonnet tier); the API-key path and every local-model path are gone, and a host

@@ -1389,20 +1389,18 @@ paragraph wins:
   unsalted digest of short field names was reversible with a word list. The plugin id (a slug of the card title,
   e.g. `annas_birthday`) stays in every plugin event: it is the record's identity across install/enable/erase, and
   renaming it in an append-only chain is not possible (ADR-2341 names this limit).
-- *Panels over several turns (2026-12-10).* `panel_wanted` decides whether a panel file of a turn is installed: yes when
-  (1) the message asks for one (`panel_requested`), (2) the chat is attached to a project made from the
-  `plugin-and-panel` template (registry entry, not the editable `project.yaml`), (3) the chat is attached to any project
-  and the message names a panel ("start the panels"), or (4) an earlier message of the same chat asked for one; a message
-  a gate refused does not count. Before, only (1) existed: "go on" or "make it blue" after a panel request threw the
-  finished panel away. There is deliberately no "turned down" rule: "I see no panel" and "don't make the panel so wide"
-  read like one. `panel_requested` also takes several panels ("drei Panels") and "a plugin with a panel"; "ohne
-  Rückfragen" / "without asking" is no negation, "don't ask me TO build a panel" is one.
+- *Which panel files are installed (2026-12-10).* `panel_wanted`: the operator's own words name a panel, dashboard, widget
+  or live view in this message or an earlier one of the same chat (`panel_named`; "kein Panel", "solar panel", quoted or
+  pasted text and messages a gate refused do not count), or the chat is attached to a project made from the
+  `plugin-and-panel` template (registry entry, not the editable `project.yaml`). Nothing tries to tell a request from a
+  remark: the phrase rules below threw wanted panels away ("Zeig mir meine Kosten als Panel", "go on", "I see no panel").
+  `panel_requested` remains only for general words ("add a page to the console sidebar").
   `<meta name="corvin-panel-replaces" content="<old title>">` renames a chat-built panel in place (same id and route).
   The worker gets `CORVIN_URL` of its own console. The sidebar refetches generated panels and the plugin manifest when a
   turn ends (`useRefetchOnTurnEnd`). In a `plugin-and-panel` project the worker is told that asking to see or change
   something IS the panel request. `build_plugin.py` reports a refused project folder at once (it retried for 3 minutes).
-  **Boundary:** in such a chat a panel the operator did not ask for in that very message can be installed (a document
-  read there may cause one); it runs with an opaque origin, reads only `PANEL_READABLE_PATHS`, is named in the answer
+  **Boundary:** once a panel was named in a chat, a later panel file of that chat is installed even when a document read
+  there caused it; it runs with an opaque origin, reads only `PANEL_READABLE_PATHS`, is named in the answer
   and can be deleted.
 - *Panels (R2-11, R3-4).* `panel_requested` wants a creation verb that governs a panel noun: the verb (build, create,
   make, add, give me, I'd like, bau/erstell/leg mir ... an, ...) stands at most four words before a panel-specific

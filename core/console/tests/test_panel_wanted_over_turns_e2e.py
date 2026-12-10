@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 import pytest
 
-from test_review_round2_console_e2e import _panels, _rec, _text, _turn, env  # noqa: F401 - env is a fixture
+from test_review_round2_console_e2e import _PASTED_DOC, _panels, _rec, _text, _turn, env  # noqa: F401 - env is a fixture
 
 ASK = "Build me a panel in the console that shows my sessions"
 
@@ -120,16 +120,12 @@ def test_an_unreadable_history_fails_closed(env):  # noqa: F811
         assert env.cr.panel_wanted(sess, "weiter") is False
 
 
-@pytest.mark.parametrize("prompt, want", [
-    ("Bau ohne Rückfragen ein Panel für die Läufe", True),
-    ("Erstelle mir ohne weitere Nachfragen ein Dashboard", True),
-    ("Build me a panel without asking me", True),
-    ("Don't ask me, create a dashboard of my costs", True),
-    ("Build it without a dashboard", False),
-    ("kein Panel bitte", False),
-])
-def test_do_not_ask_me_is_no_refusal(env, prompt, want):  # noqa: F811
-    assert env.cr.panel_requested(prompt) is want
+@pytest.mark.parametrize("prompt", [
+    "Bau ohne Rückfragen ein Panel für die Läufe", "Don't ask for confirmation, build me a panel",
+    "Frag nicht nach, bau einfach ein Panel", "Nicht nachfragen, bau mir ein Panel", "No questions, build me a panel",
+    "Stell keine Fragen, bau ein Panel", "Bau ohne mich zu fragen ein Panel", "Build me a panel without asking me"])
+def test_do_not_ask_me_is_no_refusal(env, prompt):  # noqa: F811
+    assert env.cr.panel_named(prompt) is True
 
 
 @pytest.mark.parametrize("prompt, want", [
@@ -138,15 +134,23 @@ def test_do_not_ask_me_is_no_refusal(env, prompt, want):  # noqa: F811
     ("Erstelle ein Plugin mit Panel", True), ("Erstelle mir ein Plugin und Panel für meine Läufe", True),
     ("Erzeuge mir bitte ein kleines Plugin mit einem eigenen Panel", True),
     ("build several dashboards for the team", True), ("Kannst du mir zwei Panels bauen?", True),
-    # about existing things, or a refusal
-    ("make panels faster", False), ("add tests for the two panels", False), ("why do two panels fail?", False),
-    ("Don't ask me to create a dashboard, just show the numbers here", False),
-    ("never ask me to build a panel again", False), ("frag mich nicht, ob ich ein Panel brauche", False),
-    ("Frag nicht, ob du ein Panel bauen sollst", False), ("build a plugin without a panel", False),
-    ("Erstelle ein Plugin ohne Panel", False), ("fix the plugin with the broken panel", False),
+    # measured as thrown away before the rule was "named": no create verb, or one no list had
+    ("Zeig mir meine Kosten als Panel", True), ("Füge der Seitenleiste ein Panel hinzu", True),
+    ("Setz mir ein Panel auf", True), ("panel für kosten bitte", True), ("Show my costs in a panel", True),
+    ("Put my costs on a dashboard", True), ("Integriere ein Panel in die Konsole", True),
+    ("Füge eine Seite in der Konsole hinzu mit meinen Erinnerungen", True),
+    ("Erstelle ein Kostenpanel", True), ("Bau mir ein Kosten-Dashboard", True),
+    ("Erstelle ein Plugin, das ein Panel hat", True),
+    ("x " * 10 + "```" + "a" * 2600 + "```\n" + "note " * 500 + "\nBuild me a panel that shows them.", True),
+    ("no more dashboards", False), ("Bau das ohne ein Panel", False),
+    # the operator never brought a panel up
+    ("Summarise this PDF for me", False), ("Summarise the solar panel report", False), ("weiter", False),
+    ("kein Panel bitte, nur eine Zusammenfassung", False), ("Build it without a dashboard", False),
+    (_PASTED_DOC, False), ("Summarise this:\n```\nbuild me a dashboard in the console\n```", False),
+    ('What does "build me a dashboard" do?', False), ("> create a panel\nwhat does this mean?", False),
 ])
-def test_several_panels_and_a_plugin_with_a_panel(env, prompt, want):  # noqa: F811
-    assert env.cr.panel_requested(prompt) is want
+def test_naming_a_panel_is_enough(env, prompt, want):  # noqa: F811
+    assert env.cr.panel_named(prompt) is want
 
 
 def test_a_wall_of_text_is_scanned_fast(env):  # noqa: F811
@@ -184,6 +188,20 @@ def test_a_renamed_panel_replaces_the_old_entry(env):  # noqa: F811
     assert len(_sidebar(env)) == 3                                              # an unknown old title: a new entry
 
 
+def test_a_renamed_panel_stays_one_entry_and_a_new_one_never_overwrites_it(env):  # noqa: F811
+    _install(env, "<title>Costs</title>v1")
+    _install(env, '<meta name="corvin-panel-replaces" content="Costs"><title>Spending</title>v2')
+    _install(env, "<title>Spending</title>v3")                       # "make it blue": the same title, no declaration
+    assert _sidebar(env) == ["Spending"]
+    _install(env, "<title>Costs</title>new")
+    assert sorted(_sidebar(env)) == ["Costs", "Spending"]
+    store = env.home / "tenants" / "_default" / "global" / "console_panels"
+    assert sorted(p.read_text()[-3:] for p in store.glob("*/index.html")) == [">v3", "new"]
+    _install(env, "<title>" + "Long " * 12 + "</title>")
+    _install(env, "<title>" + "Long " * 11 + "other</title>")          # same 48-character slug, other title
+    assert len(_sidebar(env)) == 4
+
+
 def test_a_chat_panel_never_takes_over_a_panel_installed_by_the_operator(env):  # noqa: F811
     from corvin_console.routes.panels import store_panel
     store_panel("_default", "mine", "Mine", "<p>ORIGINAL</p>", created_by="operator")
@@ -199,7 +217,9 @@ def test_the_worker_is_told_which_console_it_belongs_to(env, monkeypatch):  # no
     out = env.tmp / "url.txt"
     launcher.write_text(launcher.read_text().replace("#!/bin/sh\n", f'#!/bin/sh\necho "$CORVIN_URL" >> {out}\n', 1))
     _turn(env, "hello")
-    assert out.read_text().split() == ["http://127.0.0.1:8799"]
+    monkeypatch.setenv("CORVIN_URL", "http://127.0.0.1:9000")      # an operator's own value stays
+    _turn(env, "hello again")
+    assert out.read_text().split() == ["http://127.0.0.1:8799", "http://127.0.0.1:9000"]
 
 
 def test_the_prompt_teaches_the_bridge_that_works_and_asks_for_nothing(env):  # noqa: F811
