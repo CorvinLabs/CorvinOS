@@ -17,6 +17,7 @@ from __future__ import annotations
 import json
 import re
 import time
+from html import unescape
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -83,6 +84,31 @@ def extract_title(html: str) -> str:
             if t:
                 return t[:80]
     return "Panel"
+
+
+def replaced_panel_id(tenant_id: str, html: str) -> str | None:
+    """The id of the chat-built panel this HTML renames: ``<meta name="corvin-panel-replaces" content="<old title>">``.
+
+    None unless that panel exists AND came from the chat (``created_by: ai-chat``) - a chat turn never takes over a panel
+    installed through POST /panels this way. Keeping the id keeps the route, so the sidebar shows one entry, renamed."""
+    for tag in re.findall(r"<meta\b[^>]*>", html or "", re.IGNORECASE):
+        if not re.search(r"""\bname\s*=\s*(["'])corvin-panel-replaces\1""", tag, re.IGNORECASE):
+            continue
+        m = re.search(r"""\bcontent\s*=\s*(?:"([^"]*)"|'([^']*)')""", tag, re.IGNORECASE)
+        old = unescape((m.group(1) or m.group(2) or "") if m else "").strip()
+        d = _panels_dir(tenant_id) if old else None
+        if d is None:
+            return None
+        for meta_file in sorted(d.glob("*/meta.json")):
+            try:
+                meta = json.loads(meta_file.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if isinstance(meta, dict) and unescape(str(meta.get("title") or "")) == old and meta.get("created_by") == "ai-chat":
+                pid = str(meta.get("id") or "")
+                return pid if _ID_RE.fullmatch(pid) else None
+        return None
+    return None
 
 
 #: A declared data path: a plain relative API path, no query, no dots.

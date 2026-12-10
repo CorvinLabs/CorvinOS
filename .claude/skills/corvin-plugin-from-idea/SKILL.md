@@ -1,6 +1,6 @@
 ---
 name: corvin-plugin-from-idea
-description: Builds the user's own Corvin plugin - a card, or a helper that does a job when asked and learns from feedback - ONLY when the user explicitly asks for a plugin with a create verb: "create me a plugin that ...", "build/make me a plugin that/for ...", "erzeuge mir ein Plugin, das ...", "erstelle/baue mir ein Plugin ...". Do NOT use it without that request: not for a wish or idea in other words, small talk, a coding task or a question (except a helper's job), or the phrase quoted, negated or asked about ("what does 'create me a plugin' do?"). Also for Daily Start by name, formerly Tagesstart ("Set up Daily Start ...", "Set up Tagesstart ..."), and for the user's own helpers: run or rate one by name, or a request that is exactly such a helper's job ("draft the PR description for this diff", "a commit message for my staged changes", "is this CI failure flaky?") - then it checks the user's helpers first and answers normally when none fits. Shows a preview naming what the plugin cannot do, then builds in the same turn without asking.
+description: Builds the user's own Corvin plugin - a card, or a helper that does a job when asked and learns from feedback - ONLY when the user explicitly asks for a plugin with a create verb: "create me a plugin that ...", "build/make me a plugin that/for ...", "erzeuge mir ein Plugin, das ...", "erstelle/baue mir ein Plugin ...". Do NOT use it without that request: not for a wish or idea in other words, small talk, a coding task or a question (except a helper's job), or the phrase quoted, negated or asked about ("what does 'create me a plugin' do?"). Also for Daily Start by name, formerly Tagesstart ("Set up Daily Start ...", "Set up Tagesstart ..."), and for the user's own helpers: run or rate one by name, or a request that is exactly such a helper's job ("draft the PR description for this diff", "a commit message for my staged changes", "is this CI failure flaky?") - then it checks the user's helpers first and answers normally when none fits. Previews what the plugin cannot do, then builds without asking.
 ---
 
 # corvin-plugin-from-idea
@@ -149,15 +149,14 @@ counts once per run Corvin recorded - no model is retrained.
 - The preview lists "existing fields" from an earlier run: put exactly those field names into the
   spec before building, so nothing is duplicated.
 - The preview lists "Your own cards already here". If one already serves the same idea, do not invent
-  a second card: build nothing, name the existing card and say that "create me another plugin that ..."
-  builds a second one. If the user already asked for another one, build it under a new title.
+  a second card: build nothing and name the existing one. If the user asked for another one, build it
+  under a new title.
 
 **No confirmation question.** The user's explicit request (section 0) is the consent that Corvin builds
 the card and enables the plugin, whose origin is "community" (their own source, not reviewed by the
-marketplace) - say that in the preview. Then run step 3 in the same turn: never "may I build it?", never
-"tell me when ...", never ask the user to install, enable or check anything. Stop after the preview only
-when the user's own message says so ("only show me the plan", "not yet") or an exit code above says so;
-then build on their next go-ahead ("yes", "weiter", "ja, mach das"), with a fresh preview if the spec changed.
+marketplace) - say that in the preview, then run step 3 in the same turn. Never ask "may I build it?" or
+for an install, enable or check. Stop after the preview only when the user's own message says so ("only
+show me the plan", "not yet") or an exit code above does; their next go-ahead ("yes", "weiter") builds.
 
 ## 3. Build (same turn, right after the preview)
 
@@ -177,8 +176,7 @@ changed -> new preview, then build with its code. Single steps: `project`, `plug
 
 Quote the `OK` lines of step 4 and the panel link. Tell the user: sidebar -> the card's title, the
 fields are under "Configuration". "Not running because: it is a data-only plugin" is correct there -
-the card is data without program code. The entry is already in the sidebar. Other values: they ask you,
-and you run the command below. Another title or other fields mean another card.
+the card is data without program code. They can ask you to change a field, which you do with:
 
 ```bash
 BP set --plugin <plugin_id> --field "<field>" --text "<new text>"

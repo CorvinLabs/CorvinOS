@@ -556,7 +556,7 @@ def test_section_0_builds_only_on_the_explicit_request():
         assert needle in sec0, needle
     # the rhythm: preview, then build in the same turn - no confirmation question; the build stays bound to the preview
     for needle in ("**No confirmation question.**", "run step 3 in the same turn", "--consent --expect",
-                   "only show me the plan", "is never that request"):
+                   "\"not yet\"", "is never that request"):
         assert needle in body, needle
 
 

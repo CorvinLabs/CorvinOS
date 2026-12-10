@@ -2173,21 +2173,21 @@ _PANEL_MAX_GAP_WORDS = 4
 #: "ohne Rückfragen", "without asking me": says HOW to build, never that nothing is to be built. Dropped before the
 #: negation checks, which otherwise read "bau ohne Rückfragen ein Panel" as a refusal.
 _PANEL_NO_ASKING_RE = re.compile(
-    r"\bohne\s+(?:weitere\s+|jede\s+|jegliche\s+)?(?:(?:r(?:ü|ue)ck|nach)fragen?|best(?:ä|ae)tigung(?:en)?|freigabe|"
+    r"(?:\bohne\s+(?:weitere\s+|jede\s+|jegliche\s+)?(?:(?:r(?:ü|ue)ck|nach)fragen?|best(?:ä|ae)tigung(?:en)?|freigabe|"
     r"zu\s+fragen|nachzufragen|r(?:ü|ue)ckzufragen)\b|"
     r"\bwithout\s+(?:any\s+|further\s+)?(?:asking|confirmations?|confirming|questions|approval)(?:\s+me)?\b|"
     r"\b(?:don'?t|do not|never)\s+ask(?:\s+me)?(?:\s+(?:again|first|anything))?\b|"
-    r"\b(?:frag(?:e)?\s+(?:mich\s+)?nicht(?:\s+nach)?|keine\s+(?:r(?:ü|ue)ck|nach)fragen)\b", re.IGNORECASE)
-#: The operator's own words turn a panel DOWN ("kein Panel", "no dashboard", "don't build the panel", "bau das Panel
-#: nicht"). Only read by :func:`panel_wanted`, where the request came earlier (the project, an earlier message).
-_PANEL_DECLINE_RE = re.compile(
-    r"\b(?:kein\w*|no)\s+(?:more\s+|new\s+|other\s+|weiter\w*\s+|neue\w*\s+|ander\w*\s+)?" + _PANEL_STRONG + r"\b|"
-    r"\b(?:without|ohne|instead\s+of|statt)\s+(?:an?\s+|the\s+|any\s+|ein\w*\s+|de[rmns]\s+|das\s+|die\s+)?" + _PANEL_STRONG + r"\b|"
-    r"\b(?:don'?t|do\s+not|never|stop)\s+(?:build\w*|creat\w*|mak\w*|add\w*|generat\w*|install\w*|touch\w*|chang\w*)\s+"
-    r"(?:\w+\s+){0,3}" + _PANEL_STRONG + r"\b|"
-    r"\b(?:bau|erstell|erzeug|mach|installier|f(?:ü|ue)g|leg)\w*\s+(?:\w+\s+){0,3}" + _PANEL_STRONG + r"\s+(?:\w+\s+)?nicht\b",
-    re.IGNORECASE)
-_PANEL_ARTICLE = r"(?:a|an|another|one|new|some|ein|eine|einen|einem|einer|neue|neues|neuen|neuer|noch ein\w*)"
+    r"\b(?:frage?\s+(?:mich\s+)?nicht|keine\s+(?:r(?:ü|ue)ck|nach)fragen)\b)"
+    # "don't ask me TO build a panel", "frag nicht, OB ich ein Panel brauche": about the panel - stays a negation
+    r"(?!\s*,?\s*(?:me|mich|to|if|whether|about|for|ob|nach|wegen)\b)", re.IGNORECASE)
+_PANEL_ARTICLE = (r"(?:a|an|another|one|new|some|ein|eine|einen|einem|einer|neue|neues|neuen|neuer|noch ein\w*|"
+                  r"\d{1,2}|two|three|four|five|six|several|a few|both|these|the following|"
+                  r"zwei|drei|vier|f(?:ü|ue)nf|sechs|mehrere|ein paar|beide|diese|folgende)")
+#: "a plugin with a panel", "ein Plugin und Panel": the panel comes with the plugin that is asked for.
+_PANEL_PLUGIN_LINK = (r"(?:" + _PANEL_ARTICLE + r"\s+)?(?:[\w-]+\s+){0,2}?plug-?ins?\s+(?:with|and|plus|including|mit|und|samt|"
+                      r"inklusive)")
+#: "Bau mir Panels für Kosten und Läufe": a bare plural needs the recipient ("me", "mir"), so "make panels faster" is none.
+_PANEL_PLURAL_RE = re.compile(r"^(?:panels|dashboards|widgets|konsolen-?panels)$", re.IGNORECASE)
 _PANEL_FUNCTION_WORDS = frozenset(
     "the to of for in on with that this these those about from my your our their its at by into why what how which "
     "is are was be der die das den dem des f\u00fcr fuer von mit zu zum zur im in auf \u00fcber ueber meine meinen "
@@ -2200,6 +2200,9 @@ _PANEL_FILL = r"(?:(?:" + "|".join(sorted(_PANEL_FILLERS)) + r")\s+){0,4}"
 _PANEL_GOVERN_RE = re.compile(r"^\s*" + _PANEL_FILL + r"(?:(?:me|us|mir|uns|dir)\s+)?" + _PANEL_FILL + _PANEL_ARTICLE
                               + r"((?:\s+[\w-]+){0,3}?)\s*$",
                               re.IGNORECASE)
+_PANEL_GOVERN_PLUGIN_RE = re.compile(r"^\s*" + _PANEL_FILL + r"(?:(?:me|us|mir|uns|dir)\s+)?" + _PANEL_FILL + _PANEL_PLUGIN_LINK
+                                     + r"(?:\s+" + _PANEL_ARTICLE + r")?(?:\s+[\w-]+){0,2}?\s*$", re.IGNORECASE)
+_PANEL_GOVERN_PLURAL_RE = re.compile(r"^\s*" + _PANEL_FILL + r"(?:me|us|mir|uns)\s+" + _PANEL_FILL + r"$", re.IGNORECASE)
 _PANEL_ARTICLE_BEFORE_RE = re.compile(r"\b" + _PANEL_ARTICLE + r"((?:\s+[\w-]+){0,3}?)\s*$", re.IGNORECASE)
 
 
@@ -2212,10 +2215,16 @@ def _panel_governs(gap: str, *, before_noun: str = "") -> bool:
     return not any(w.lower() in _PANEL_FUNCTION_WORDS for w in re.findall(r"[\w-]+", m.group(1)))
 
 
+_PANEL_TEXT_MAX = 4000
+
+
 def _panel_own_text(prompt: str) -> str:
     """The operator's own words of ``prompt``: without code fences, ``>`` quotes, quoted strings and - in a message
     of more than five lines - the middle (a pasted document)."""
-    text = re.sub(r"```.*?(?:```|$)", " ", prompt or "", flags=re.DOTALL)
+    text = prompt or ""
+    if len(text) > _PANEL_TEXT_MAX:      # a pasted wall of text: its frame is enough, and the scan below stays fast
+        text = text[:_PANEL_TEXT_MAX // 2] + "\n" + text[-_PANEL_TEXT_MAX // 2:]
+    text = re.sub(r"```.*?(?:```|$)", " ", text, flags=re.DOTALL)
     lines = [ln for ln in text.splitlines() if ln.strip() and not ln.lstrip().startswith(">")]
     if len(lines) > 5:
         lines = lines[:2] + lines[-2:]
@@ -2241,6 +2250,9 @@ def panel_requested(prompt: str) -> bool:
             for v in verbs:
                 if v.end() <= m.start():
                     gap = text[v.end():m.start()]
+                    if strong and (_PANEL_GOVERN_PLUGIN_RE.match(gap)
+                                   or (_PANEL_PLURAL_RE.match(m.group(0)) and _PANEL_GOVERN_PLURAL_RE.match(gap + " "))):
+                        return True
                     governs = _panel_governs(gap)
                 elif _PANEL_CREATE_DE_RE.match(v.group(0)) and v.start() >= m.end():
                     gap = text[m.end():v.start()]   # German verb-final: "ein Panel für die Läufe bauen"
@@ -2264,24 +2276,22 @@ def panel_wanted(sess: "WebChatSession", prompt: str) -> bool:
     """Whether a panel file of THIS turn is installed. The worker builds panels over several turns, and the operator
     answers "go on" or "make it blue" - asking for the word "panel" in every message threw the finished panel away.
 
-    The rule, in order (only the operator's own words are read, never quoted or pasted text):
-      1. this message asks for a panel (:func:`panel_requested`) -> yes;
-      2. this message turns a panel down -> no;
-      3. the chat is attached to a project made from a panel template -> yes: the project is the request;
-      4. the chat is attached to any project and this message names a panel -> yes ("start the panels");
-      5. the newest earlier message of this chat that asked for or turned down a panel decides -> yes / no.
-    Anything else is no (a wish, a prompt injection in a document). An error in 3-5 counts as no."""
+    The rule (only the operator's own words are read, never quoted or pasted text). Yes, when one of these holds:
+      1. this message asks for a panel (:func:`panel_requested`);
+      2. the chat is attached to a project made from a panel template: the project is the request;
+      3. the chat is attached to any project and this message names a panel ("start the panels");
+      4. an earlier message of this chat asked for a panel.
+    Anything else is no (a wish, a prompt injection in a document); an error in 2-4 counts as no. There is
+    deliberately no "the user turned it down" rule: "I see no panel in the sidebar" and "don't make the panel so wide"
+    read like one, and a wrong hit throws finished work away - a worker told "no panel" simply writes none."""
     if panel_requested(prompt):
         return True
-    own = _panel_own_text(prompt)
-    if _PANEL_DECLINE_RE.search(own):
-        return False
     try:
         att = _project_attachment_parts(sess)
         if att:
             if str(att.get("template") or "").split("@", 1)[0] in PANEL_PROJECT_TEMPLATES:
                 return True
-            if re.search(r"\b" + _PANEL_STRONG + r"\b", own, re.IGNORECASE):
+            if re.search(r"\b" + _PANEL_STRONG + r"\b", _panel_own_text(prompt), re.IGNORECASE):
                 return True
         refused = False     # the answer right after a message says whether a gate refused that message
         for rec in reversed(read_turns(sess.tenant_id, sess.sid, limit=PANEL_REQUEST_LOOKBACK)):
@@ -2300,8 +2310,6 @@ def panel_wanted(sess: "WebChatSession", prompt: str) -> bool:
                 continue
             if panel_requested(text):
                 return True
-            if _PANEL_DECLINE_RE.search(_panel_own_text(text)):
-                return False
     except Exception:  # noqa: BLE001 - fail closed: the file is discarded and the turn says so
         _log.warning("panel request lookup failed", exc_info=True)
     return False
@@ -2325,7 +2333,7 @@ def _install_generated_panels(tenant_id: str, workdir: "Path", *, requested: boo
     named no panel): every such file is consumed and audited as denied, nothing is
     installed, and its name is appended to ``discarded`` (the caller tells the operator)."""
     try:
-        from .routes.panels import store_panel, slugify, extract_title  # lazy
+        from .routes.panels import store_panel, slugify, extract_title, replaced_panel_id  # lazy
     except Exception:  # noqa: BLE001
         return []
     try:
@@ -2376,7 +2384,7 @@ def _install_generated_panels(tenant_id: str, workdir: "Path", *, requested: boo
             if not html.strip():
                 continue
             title = extract_title(html)
-            panel_id = slugify(title)
+            panel_id = replaced_panel_id(tenant_id, html) or slugify(title)
             meta = store_panel(tenant_id, panel_id, title, html, created_by="ai-chat")
             try:
                 _console_audit.panel_created(
@@ -2679,8 +2687,10 @@ _WEB_CHAT_SYSTEM_PROMPT = (
     "it anywhere, do NOT ask the operator to confirm, enable or install it, and do NOT ask them "
     "to check or report back: it needs no approval. Several panels asked for together are built "
     "in the SAME turn, one file each. A follow-up in a chat that already asked for a panel, or "
-    "in a chat attached to a panel project, needs no new request: write the file again (the same "
-    "title replaces that panel). Anywhere else a panel file nobody asked for is discarded. "
+    "in a chat attached to a panel project, needs no new request: write the WHOLE file again (it was moved into "
+    "the Console, so it is gone from your folder); the same title replaces that panel. To give a "
+    "panel a new title, add `<meta name=\"corvin-panel-replaces\" content=\"<its old title>\">`, "
+    "otherwise the old one stays beside it. Anywhere else a panel file nobody asked for is discarded. "
     "The panel runs sandboxed inside the Console and talks to it via postMessage: on load "
     "it must `parent.postMessage({type:'corvin:panel:ready',protocolVersion:'1'},'*')`, then "
     "listen for a `corvin:host:hello` message (`ctx.theme` is 'dark'|'light'). It has an opaque "
@@ -2689,11 +2699,12 @@ _WEB_CHAT_SYSTEM_PROMPT = (
     "content=\"/sessions /cost/summary\">` — and after the hello ask the host: "
     "`parent.postMessage({type:'corvin:panel:fetch',id:'1',path:'/sessions'},'*')`; the answer is "
     "`{type:'corvin:host:data',id:'1',ok:true,status:200,data}` or `{ok:false,status,error}` (show "
-    "the error, never a blank panel). Readable paths, GET only: /sessions, /vibe-engineering/traces "
-    "(→ {sessions:[{turns:[]}]}), /vibe-engineering/pipeline, /vibe-engineering/grades, "
-    "/vibe-engineering/state, /monitor/phase3-performance, /cost/summary, /cost/breakdown, "
-    "/cost/by-model, /talent/score, /talent/history, /talent/task-types. Any other data goes into "
-    "the file itself. Give the panel an <h1> or <h2> title (it becomes the nav "
+    "the error, never a blank panel). At most 4 requests at a time. Readable paths, GET only: /sessions (→ {sessions:[{session_key,"
+    "bridge,chat,size_bytes,last_activity}]}, last_activity in epoch seconds; no titles, no turn "
+    "counts), /vibe-engineering/traces (→ {sessions:[{turns:[]}]}), /vibe-engineering/pipeline, /vibe-engineering/grades, "
+    "/vibe-engineering/state, /monitor/phase3-performance, /cost/summary (→ {today_spend,"
+    "yesterday_spend,weekly_avg,monthly_avg}, strings), /cost/breakdown, /cost/by-model, /talent/score, /talent/history, /talent/task-types. Any other data goes into "
+    "the file itself; when a wanted field is not readable, show what is and say so in one line. Give the panel an <h1> or <h2> title (it becomes the nav "
     "label). Style it for a dark UI (light text). Keep it one file, no external assets.\n\n"
     # The LANGUAGE paragraph is the AUTO-DETECT default; _web_chat_system_prompt()
     # swaps it for the pinned-language rule when the operator set a Display
@@ -9006,6 +9017,9 @@ async def _stream_turn_impl(
     # inherited by the console process must not make the turn look like a chat of someone else.
     _spawn_env["CORVIN_SENDER_ROLE"] = "owner"
     _spawn_env.pop("CORVIN_CHANNEL_ID", None)
+    # A script the worker runs (corvin-plugin-from-idea) must reach THIS console: its default is :8765, so on a console
+    # with another port it created the project in whatever other Corvin was running there (measured 2026-12-10).
+    _spawn_env.setdefault("CORVIN_URL", _console_base_url())     # an operator's own value stays
     # ADR-2236: without this the CLI stops a background sub-agent 600 s after the
     # model's last answer, whatever the scope cap says (bg_scope.cli_env).
     if (_bgs_env := _load_bg_scope()) is not None and hasattr(_bgs_env, "cli_env"):
@@ -9756,9 +9770,11 @@ async def _stream_turn_impl(
     # panel lands in the store with the tenant's own authority. Best-effort.
     _discarded_panels: list[str] = []
     try:
-        _installed_panels = _install_generated_panels(sess.tenant_id, sess.workdir,
-                                                      requested=panel_wanted(sess, prompt),
-                                                      discarded=_discarded_panels)
+        _installed_panels = []
+        if any(Path(sess.workdir).glob("corvin-panel*.html")):      # the history is read only when there is a file
+            _installed_panels = _install_generated_panels(sess.tenant_id, sess.workdir,
+                                                          requested=panel_wanted(sess, prompt),
+                                                          discarded=_discarded_panels)
     except Exception:  # noqa: BLE001 — never let a panel install break the turn
         _installed_panels = []
     if _discarded_panels:
