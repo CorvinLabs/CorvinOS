@@ -3323,7 +3323,7 @@ def _chat_of_panel_project(sess: "WebChatSession") -> bool:
         return False
 
 
-def _turn_facts(sess: "WebChatSession", *, resume: bool) -> str:
+def _turn_facts(sess: "WebChatSession", prompt: str, *, resume: bool) -> str:
     """Console state for THIS turn, put in front of the user message.
 
     Not in the system prompt: `claude --continue` keeps the system prompt of the chat's first turn and ignores a new one
@@ -3332,7 +3332,8 @@ def _turn_facts(sess: "WebChatSession", *, resume: bool) -> str:
     parts: list[str] = []
     try:
         from .routes.panels import chat_panel_titles  # noqa: PLC0415 - lazy, as in _install_generated_panels
-        titles = chat_panel_titles(sess.tenant_id)
+        # only where panels are the subject: told in every chat, the model brought them up after a plain "hello"
+        titles = chat_panel_titles(sess.tenant_id) if panel_wanted(sess, prompt) else []
     except Exception:  # noqa: BLE001 - a missing list must never break a turn
         titles = []
     if titles:
@@ -9176,7 +9177,7 @@ async def _stream_turn_impl(
     yield {"type": "engine", "engine": _os_engine or "claude_code",
            "label": "Claude Code (OS-Engine)", "routed_model": _os_model or None}
 
-    _facts = _turn_facts(sess, resume=resume)
+    _facts = _turn_facts(sess, prompt, resume=resume)
     # Feed the prompt as the FIRST framed `--input-format stream-json` user
     # message, and — ADR-2220 — leave stdin OPEN and registered for `/btw`
     # instead of closing it immediately: closing here is exactly what made

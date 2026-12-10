@@ -311,5 +311,8 @@ def test_console_facts_travel_in_the_message_not_in_the_system_prompt(env):  # n
     assert '["Round Two Panel"]' in second and "Theirs" not in second
     assert "Attached project" in second and env.cr._PANEL_IN_PANEL_PROJECT.strip() in second
     assert second.endswith("[End of facts]\n\nweiter")           # the ledger finds a turn by its message's last lines
+    _turn(env, "hello")                                          # another chat, not about panels: no word of them
+    last = [json.loads(x)["message"]["content"] for x in got.read_text().splitlines() if '"user"' in x][-1]
+    assert "Console facts" not in last and last.endswith("hello")
     stored = [p["text"] for t in env.cr.read_turns("_default", sess.sid) if t["role"] == "user" for p in t["parts"]]
     assert stored == [ASK, "weiter"]                             # the facts are never recorded as the user's words
