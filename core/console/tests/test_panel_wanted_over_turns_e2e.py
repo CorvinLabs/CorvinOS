@@ -7,6 +7,7 @@ finished panel and told the user to ask for it again.
 """
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from unittest.mock import patch
 
@@ -120,44 +121,54 @@ def test_an_unreadable_history_fails_closed(env):  # noqa: F811
         assert env.cr.panel_wanted(sess, "weiter") is False
 
 
-@pytest.mark.parametrize("prompt", [
-    "Bau ohne Rückfragen ein Panel für die Läufe", "Don't ask for confirmation, build me a panel",
-    "Frag nicht nach, bau einfach ein Panel", "Nicht nachfragen, bau mir ein Panel", "No questions, build me a panel",
-    "Stell keine Fragen, bau ein Panel", "Bau ohne mich zu fragen ein Panel", "Build me a panel without asking me"])
-def test_do_not_ask_me_is_no_refusal(env, prompt):  # noqa: F811
-    assert env.cr.panel_named(prompt) is True
+FILES = "[Files in the session workdir — read them with the Read or Bash tool]\n- attachments/{} (1.2 KB, text/csv)\n\n"
 
 
 @pytest.mark.parametrize("prompt, want", [
     ("build me two panels", True), ("Baue mir drei Panels für Kosten, Sitzungen und Läufe", True),
-    ("Bau mir Panels für Kosten und Läufe", True), ("create a plugin with a panel that shows my costs", True),
-    ("Erstelle ein Plugin mit Panel", True), ("Erstelle mir ein Plugin und Panel für meine Läufe", True),
-    ("Erzeuge mir bitte ein kleines Plugin mit einem eigenen Panel", True),
-    ("build several dashboards for the team", True), ("Kannst du mir zwei Panels bauen?", True),
-    # measured as thrown away before the rule was "named": no create verb, or one no list had
+    ("create a plugin with a panel that shows my costs", True), ("Erstelle ein Plugin, das ein Panel hat", True),
     ("Zeig mir meine Kosten als Panel", True), ("Füge der Seitenleiste ein Panel hinzu", True),
-    ("Setz mir ein Panel auf", True), ("panel für kosten bitte", True), ("Show my costs in a panel", True),
-    ("Put my costs on a dashboard", True), ("Integriere ein Panel in die Konsole", True),
-    ("Füge eine Seite in der Konsole hinzu mit meinen Erinnerungen", True),
-    ("Erstelle ein Kostenpanel", True), ("Bau mir ein Kosten-Dashboard", True),
-    ("Erstelle ein Plugin, das ein Panel hat", True),
-    ("x " * 10 + "```" + "a" * 2600 + "```\n" + "note " * 500 + "\nBuild me a panel that shows them.", True),
-    ("no more dashboards", False), ("Bau das ohne ein Panel", False),
+    ("Setz mir ein Panel auf", True), ("Show my costs in a panel", True), ("Integriere ein Panel in die Konsole", True),
+    # a negation, a complaint or "do not ask" next to the word
+    ("No questions, build me a panel", True), ("Bau ohne Rückfragen ein Panel für die Läufe", True),
+    ("Ich habe noch kein Dashboard für meine Kosten. Kannst du mir eins bauen?", True),
+    ("There is no panel for my sessions yet. Please make one.", True),
+    # compounds, spelling, quoted names
+    ("Erstelle ein Kostenpanel", True), ("Bau mir eine Dashboardseite", True), ("Bau mir ein Dashbord", True),
+    ("build me a pannel", True), ('Bau mir bitte ein "Kosten-Dashboard"', True),
+    # general words with a place in the Console
+    ("Bau mir eine Übersicht meiner Kosten in der Seitenleiste", True),
+    ("Show me a view of my sessions in the sidebar", True), ("Zeig mir eine Ansicht meiner Kosten in der Konsole", True),
+    # long or structured messages, attachments
+    ("Hi,\nI use Corvin every day.\nI lose track of my costs.\nPlease build me a dashboard for them.\n- bars per day\n"
+     "- total at the top\n- dark colours", True),
+    (FILES.format("kosten.csv") + "Bau mir ein Panel aus diesen Zahlen.\nBalken pro Monat.\nOben die Summe.\nDunkel.", True),
+    ("```" + "a" * 2600 + "```\n" + "note " * 500 + "\nBuild me a panel that shows them.", True),
+    ("so " * 900 + "bau mir daraus ein Panel " + "und so " * 900, True),
     # the operator never brought a panel up
+    (FILES.format("dashboard.pdf") + "Fasse das zusammen", False), (FILES.format("panel.html").strip(), False),
     ("Summarise this PDF for me", False), ("Summarise the solar panel report", False), ("weiter", False),
-    ("kein Panel bitte, nur eine Zusammenfassung", False), ("Build it without a dashboard", False),
-    (_PASTED_DOC, False), ("Summarise this:\n```\nbuild me a dashboard in the console\n```", False),
-    ('What does "build me a dashboard" do?', False), ("> create a panel\nwhat does this mean?", False),
+    ("Fasse Seite 3 zusammen", False), ("Give me an overview of the project", False), (_PASTED_DOC, False),
+    ("Summarise this:\n```\nbuild me a dashboard in the console\n```", False),
+    ("> create a panel\nwhat does this mean?", False),
 ])
 def test_naming_a_panel_is_enough(env, prompt, want):  # noqa: F811
     assert env.cr.panel_named(prompt) is want
 
 
+def test_the_attachment_header_is_the_one_the_chat_page_writes():
+    """_ATTACHED_FILES_RE strips a block another file writes; the two texts must stay the same."""
+    from corvin_console import chat_runtime as cr
+    ts = (Path(cr.__file__).parent / "web-next" / "src" / "pages" / "chat.tsx").read_text(encoding="utf-8")
+    header = ts.split('const header = [\n')[1].split('"')[1]
+    assert cr._ATTACHED_FILES_RE.sub("", header + "\n- a/dashboard.pdf (1.0 KB, x/y)\n\nHello") == "Hello"
+
+
 def test_a_wall_of_text_is_scanned_fast(env):  # noqa: F811
     import time
     t = time.monotonic()
-    env.cr.panel_requested("mach panel x " * 8000)
-    assert time.monotonic() - t < 1.0      # 8 s for a third of it before the cap
+    env.cr.panel_named("mach pane x " * 80000 + "pv " * 50000 + "a" * 200000)
+    assert time.monotonic() - t < 2.0
 
 
 def test_a_mid_turn_note_counts_only_when_it_passed_the_gates(env):  # noqa: F811
@@ -202,11 +213,39 @@ def test_a_renamed_panel_stays_one_entry_and_a_new_one_never_overwrites_it(env):
     assert len(_sidebar(env)) == 4
 
 
+def test_a_leftover_rename_tag_never_overwrites_the_new_owner_of_the_old_title(env):  # noqa: F811
+    tag = '<meta name="corvin-panel-replaces" content="Costs">'
+    _install(env, "<title>Costs</title>")
+    _install(env, tag + "<title>Spending</title>")
+    _install(env, "<title>Costs</title>new")
+    _install(env, tag + "<title>Spending</title>edited")               # the tag is still in the file
+    assert sorted(_sidebar(env)) == ["Costs", "Spending"]
+    # rename and new panel of the old title in ONE turn, whatever the file order
+    for p in (env.home / "tenants" / "_default" / "global" / "console_panels").glob("*/*"):
+        p.unlink()
+    _install(env, "<title>Costs</title>")
+    (env.tmp / "wd" / "corvin-panel-2.html").write_text("<title>Costs</title>new", encoding="utf-8")
+    _install(env, tag + "<title>Spending</title>")
+    assert sorted(_sidebar(env)) == ["Costs", "Spending"]
+
+
+def test_a_long_or_wrapped_title_is_found_again(env):  # noqa: F811
+    long = "Kosten " * 15
+    _install(env, f"<title>{long}</title>")
+    _install(env, f'<meta name="corvin-panel-replaces" content="{long}"><title>Kurz</title>')
+    _install(env, "<title>Zwei\n  Zeilen</title>")
+    _install(env, "<title>Zwei Zeilen</title>")
+    assert len(_sidebar(env)) == 2
+
+
 def test_a_chat_panel_never_takes_over_a_panel_installed_by_the_operator(env):  # noqa: F811
     from corvin_console.routes.panels import store_panel
     store_panel("_default", "mine", "Mine", "<p>ORIGINAL</p>", created_by="operator")
     _install(env, '<meta name="corvin-panel-replaces" content="Mine"><title>Other</title>')
-    assert sorted(_sidebar(env)) == ["Mine", "Other"]
+    _install(env, "<title>Mine</title>from the chat")
+    assert sorted(_sidebar(env)) == ["Mine", "Mine", "Other"]
+    store = env.home / "tenants" / "_default" / "global" / "console_panels"
+    assert (store / "mine" / "index.html").read_text() == "<p>ORIGINAL</p>"
 
 
 def test_the_worker_is_told_which_console_it_belongs_to(env, monkeypatch):  # noqa: F811
@@ -217,9 +256,12 @@ def test_the_worker_is_told_which_console_it_belongs_to(env, monkeypatch):  # no
     out = env.tmp / "url.txt"
     launcher.write_text(launcher.read_text().replace("#!/bin/sh\n", f'#!/bin/sh\necho "$CORVIN_URL" >> {out}\n', 1))
     _turn(env, "hello")
-    monkeypatch.setenv("CORVIN_URL", "http://127.0.0.1:9000")      # an operator's own value stays
+    monkeypatch.setenv("CORVIN_URL", "http://127.0.0.1:9000")      # inherited from another console's worker: own address wins
     _turn(env, "hello again")
-    assert out.read_text().split() == ["http://127.0.0.1:8799", "http://127.0.0.1:9000"]
+    monkeypatch.delenv("CORVIN_CONSOLE_PORT")                       # this console does not know its port: the operator's value
+    monkeypatch.delenv("CORVIN_CONSOLE_BASE_URL", raising=False)
+    _turn(env, "hello again")
+    assert out.read_text().split() == ["http://127.0.0.1:8799", "http://127.0.0.1:8799", "http://127.0.0.1:9000"]
 
 
 def test_the_prompt_teaches_the_bridge_that_works_and_asks_for_nothing(env):  # noqa: F811
@@ -240,10 +282,34 @@ def test_an_attached_project_block_keeps_panels_in_the_chat_folder(env):  # noqa
     _attach(env, sess, "software@1")
     block = env.cr._attached_project_block(sess)
     assert "corvin-panel*.html" in block and "own working directory" in block
-    assert "made to build a Console panel" not in block
 
 
-def test_a_panel_project_tells_the_worker_that_the_project_is_the_request(env):  # noqa: F811
+@pytest.mark.parametrize("template, project", [("plugin-and-panel@1", True), ("software@1", False)])
+def test_a_panel_project_replaces_the_only_on_request_rule(env, template, project):  # noqa: F811
+    """Told both rules, the real model followed the stricter one: "which I'd only build on an explicit request"."""
     sess = env.cr.create_session("_default")
-    _attach(env, sess, "plugin-and-panel@1")
-    assert "made to build a Console panel" in env.cr._attached_project_block(sess)
+    _attach(env, sess, template)
+    prompt = env.cr._turn_system_prompt(sess, "hi")
+    assert (env.cr._PANEL_IN_PANEL_PROJECT in prompt) is project
+    assert (env.cr._PANEL_ON_REQUEST in prompt) is not project
+
+
+def test_console_facts_travel_in_the_message_not_in_the_system_prompt(env):  # noqa: F811
+    """`claude --continue` ignores a changed system prompt (measured 2026-12-10), so what changes between turns - an
+    installed panel, a project attached later - must reach the CLI on stdin. Read from what the CLI received."""
+    from corvin_console.routes.panels import store_panel
+    launcher = Path(env.cr._claude_binary())
+    got = env.tmp / "stdin.jsonl"
+    launcher.write_text(launcher.read_text().replace('exec ', f'tee -a {got} | ', 1))
+    sess = env.cr.create_session("_default")
+    store_panel("_default", "theirs", "Theirs", "<p>x</p>", created_by="operator")
+    _turn(env, ASK, sess)
+    _attach(env, sess, "plugin-and-panel@1")                     # attached in the middle of the chat
+    _turn(env, "weiter", sess)
+    first, second = (json.loads(x)["message"]["content"] for x in got.read_text().splitlines() if '"user"' in x)
+    assert "Console facts" not in first                          # nothing to say yet
+    assert '["Round Two Panel"]' in second and "Theirs" not in second
+    assert "Attached project" in second and env.cr._PANEL_IN_PANEL_PROJECT.strip() in second
+    assert second.endswith("[End of facts]\n\nweiter")           # the ledger finds a turn by its message's last lines
+    stored = [p["text"] for t in env.cr.read_turns("_default", sess.sid) if t["role"] == "user" for p in t["parts"]]
+    assert stored == [ASK, "weiter"]                             # the facts are never recorded as the user's words

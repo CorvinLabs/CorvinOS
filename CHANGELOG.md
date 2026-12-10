@@ -11,6 +11,7 @@
 - **The sidebar shows a new panel or plugin when the turn ends**, not up to 30 seconds later.
 
 ### Fixed — generated panels and plugin builds
+- A project attached in the middle of a chat reaches the assistant: `claude --continue` ignores a changed system prompt.
 - The worker was told to read console data with `fetch()`, which a sandboxed panel cannot do; it now uses the panel bridge.
 - On a console that does not listen on port 8765, the plugin script built in whatever Corvin was running there.
 - A refused project folder is reported at once instead of after three minutes of retries.

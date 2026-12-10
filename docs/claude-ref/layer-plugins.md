@@ -1389,31 +1389,23 @@ paragraph wins:
   unsalted digest of short field names was reversible with a word list. The plugin id (a slug of the card title,
   e.g. `annas_birthday`) stays in every plugin event: it is the record's identity across install/enable/erase, and
   renaming it in an append-only chain is not possible (ADR-2341 names this limit).
-- *Which panel files are installed (2026-12-10).* `panel_wanted`: the operator's own words name a panel, dashboard, widget
-  or live view in this message or an earlier one of the same chat (`panel_named`; "kein Panel", "solar panel", quoted or
-  pasted text and messages a gate refused do not count), or the chat is attached to a project made from the
-  `plugin-and-panel` template (registry entry, not the editable `project.yaml`). Nothing tries to tell a request from a
-  remark: the phrase rules below threw wanted panels away ("Zeig mir meine Kosten als Panel", "go on", "I see no panel").
-  `panel_requested` remains only for general words ("add a page to the console sidebar").
+- *Which panel files are installed (2026-12-10, replaces the phrase rules of R2-11, R3-4, R4-7, R5-4).* `panel_wanted`: the
+  operator's own words name a panel, dashboard, widget or live view in this message or an earlier one of the same chat
+  (`panel_named`; also a view/page/overview together with console or sidebar), or the chat is attached to a project made
+  from the `plugin-and-panel` template (registry entry, not the editable `project.yaml`). Not the operator's words: the
+  attachment list, code fences, `>` quotes, the middle of a pasted document (over 1500 characters), "solar panel", and
+  messages a gate refused. It matches words, not sentences: the worker decides whether a message asks for a panel; every
+  rule that tried to (create verb, article, negation) threw wanted panels away ("Zeig mir meine Kosten als Panel", "Ich
+  habe noch kein Dashboard, bau mir eins"). A discarded file is said in the turn (`PANEL_DISCARDED_NOTE`).
   `<meta name="corvin-panel-replaces" content="<old title>">` renames a chat-built panel in place (same id and route).
   The worker gets `CORVIN_URL` of its own console. The sidebar refetches generated panels and the plugin manifest when a
-  turn ends (`useRefetchOnTurnEnd`). In a `plugin-and-panel` project the worker is told that asking to see or change
-  something IS the panel request. `build_plugin.py` reports a refused project folder at once (it retried for 3 minutes).
+  turn ends (`useRefetchOnTurnEnd`). In a `plugin-and-panel` project the rule "only on an
+  explicit request" is REPLACED by "what the operator wants to see is the request" (`_PANEL_IN_PANEL_PROJECT`).
+  `claude --continue` ignores a changed system prompt (measured with CLI 2.1.318 to 2.1.325), so what changes between turns -
+  the installed panels, a project attached later - goes in front of the user message (`_turn_facts`), not into the record. `build_plugin.py` reports a refused project folder at once (it retried for 3 minutes).
   **Boundary:** once a panel was named in a chat, a later panel file of that chat is installed even when a document read
   there caused it; it runs with an opaque origin, reads only `PANEL_READABLE_PATHS`, is named in the answer
   and can be deleted.
-- *Panels (R2-11, R3-4).* `panel_requested` wants a creation verb that governs a panel noun: the verb (build, create,
-  make, add, give me, I'd like, bau/erstell/leg mir ... an, ...) stands at most four words before a panel-specific
-  noun (panel, dashboard, widget, live view, Konsolen-Panel, Übersichtsseite) in the same sentence - a German verb may
-  follow it ("ein Panel für die Läufe bauen") - and neither is negated; a general noun (view, page, Ansicht, Seite)
-  also needs a console/sidebar word. A console word alone, a question ("Can you explain the console panels?"), a
-  negated verb ("don't build anything, but is the panel slow?") and quoted or pasted text (code fences, `>` quotes,
-  quotation marks, the middle of a message over five lines) are no request; nor "solar panel". A discarded
-  `corvin-panel.html` is said in the turn and kept in the stored answer (`PANEL_DISCARDED_NOTE`).
-  Round 4 (R4-7): the verb must introduce a NEW thing (an indefinite article or "new" after an optional recipient).
-  Round 5 (R5-4): filler words around the recipient - bitte, mal, doch, eben, kurz, schnell, gern(e), einfach,
-  please, quickly, just, also, kindly - are skipped and not counted against the four-word gap ("Erstelle bitte ein
-  Dashboard", "Mach mir mal ein Panel", "Bau uns doch mal ein Dashboard", "build me please a panel").
 - *Plugin list (R5-5).* `GET /v1/console/plugins` reads the `corvin.plugins` entry-point names ONCE per request in a
   worker thread (`_entry_point_names`, `asyncio.to_thread`) for the data-only check (`_has_no_code`); it used to scan
   the installed distributions once per listed plugin, on the event loop.

@@ -95,14 +95,8 @@ def _replaced_title(html: str) -> str:
     return ""
 
 
-def chat_panel_id(tenant_id: str, html: str, title: str) -> str:
-    """The id a chat-built panel is stored under.
-
-    A panel the chat built keeps its id (and so its route and its one sidebar entry) when it is written again: found by
-    the old title the HTML says it replaces, else by its current title - not by the slug, which after a rename belongs to
-    the former title. Otherwise the title's slug, with a number when a panel of ANOTHER title already has that id, so a
-    new panel never overwrites a different one (review round 2: "Costs" renamed to "Spending", then a new "Costs")."""
-    slug = slugify(title)
+def _stored_panels(tenant_id: str) -> dict[str, dict]:
+    """id -> meta of every readable stored panel."""
     d = _panels_dir(tenant_id)
     known: dict[str, dict] = {}
     for meta_file in sorted(d.glob("*/meta.json")) if d is not None else []:
@@ -112,16 +106,36 @@ def chat_panel_id(tenant_id: str, html: str, title: str) -> str:
             continue
         if isinstance(meta, dict) and _ID_RE.fullmatch(meta_file.parent.name):
             known[meta_file.parent.name] = meta
+    return known
 
-    def title_of(pid: str) -> str:
-        return unescape(str(known[pid].get("title") or ""))
 
-    for wanted in (_replaced_title(html), unescape(title)):
+def chat_panel_titles(tenant_id: str, limit: int = 20) -> list[str]:
+    """Titles of the newest chat-built panels, one line each."""
+    mine = [m for m in _stored_panels(tenant_id).values() if m.get("created_by") == "ai-chat"]
+    mine.sort(key=lambda m: float(m.get("created_at") or 0), reverse=True)
+    return [_plain_title(m.get("title")) for m in mine[:limit]]
+
+
+def _plain_title(title: object) -> str:
+    """A title as the operator sees it: entities decoded, one line, at most 80 characters (as extract_title cuts it)."""
+    return " ".join(unescape(str(title or ""))[:80].split())
+
+
+def chat_panel_id(tenant_id: str, html: str, title: str) -> str:
+    """The id a chat-built panel is stored under.
+
+    A panel the chat built keeps its id (and so its route and its one sidebar entry) when it is written again: found by
+    its current title, else by the old title the HTML says it replaces - not by the slug, which after a rename belongs to
+    the former title. Everything else gets a free id, so a chat never overwrites a panel of another title or one the
+    operator installed (reviews round 2 and 3)."""
+    known = _stored_panels(tenant_id)
+    for wanted in (_plain_title(title), _plain_title(_replaced_title(html))):
         for pid, meta in known.items():
-            if wanted and title_of(pid) == wanted and meta.get("created_by") == "ai-chat":
+            if wanted and _plain_title(meta.get("title")) == wanted and meta.get("created_by") == "ai-chat":
                 return pid
+    slug = slugify(title)
     pid, n = slug, 2
-    while pid in known and title_of(pid) != unescape(title):
+    while pid in known:
         pid, n = f"{slug[:44].rstrip('-')}-{n}", n + 1
     return pid
 

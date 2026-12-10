@@ -473,9 +473,9 @@ def test_a_panel_file_is_installed_only_when_the_turn_asked_for_a_panel(sb, tmp_
     from corvin_console import chat_runtime
     from corvin_console.routes import license_gates
     monkeypatch.setattr(license_gates, "_gate", lambda *a, **k: None)  # the licence gate is not under test here
-    assert chat_runtime.panel_requested("Build me a dashboard of my sessions")
-    assert chat_runtime.panel_requested("Erstelle mir ein Panel für die Läufe")
-    assert not chat_runtime.panel_requested("Summarise this PDF for me")
+    assert chat_runtime.panel_named("Build me a dashboard of my sessions")
+    assert chat_runtime.panel_named("Erstelle mir ein Panel für die Läufe")
+    assert not chat_runtime.panel_named("Summarise this PDF for me")
     wd = tmp_path / "wd"
     wd.mkdir()
     page = "<html><head><title>Injected</title></head><body>x</body></html>"

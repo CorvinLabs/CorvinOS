@@ -2136,110 +2136,40 @@ def _console_base_url() -> str:
     return f"http://127.0.0.1:{port}"
 
 
-#: The operator's own message asks for a Console panel (EN + DE). The system prompt tells the worker to build a
-#: panel only on such a request; this is the same rule in CODE, so a ``corvin-panel.html`` the worker wrote for any
-#: other reason (a prompt injection in a document, a misread wish) is never installed (review A14).
-#: Review R2-11 measured the first version, a bare word match: "solar panel" and "kein Panel" counted as requests.
-#: Review R3-4 measured the second: a console/sidebar word alone made any mention a request ("the dashboard shows
-#: wrong numbers, can you check the logs", "Can you explain the Corvin console panels?", "write a widget test for the
-#: console", "don't build anything, but is the panel loading slowly?", a pasted document saying "create a panel in
-#: the console"). Now a request needs a CREATION verb that governs the noun: the verb stands at most four words before
-#: a panel noun (panel, dashboard, widget, live view, Konsolen-Panel, Übersichtsseite) in the same sentence - a German
-#: verb may also follow it ("ein Panel für die Läufe bauen") - and neither the verb nor the noun is negated. A general
-#: noun (view, page, Ansicht, Seite) also needs a console/sidebar word. Quoted or pasted text never counts: code
-#: fences, ``>`` quotes, text in quotation marks, and in a message of more than five lines everything but its first
-#: two and last two lines (the operator's own framing around a pasted document).
+#: Which words bring up a Console panel. The worker decides whether a message ASKS for one (system prompt); this is the
+#: check in code that the operator, not a document the worker read, brought panels up - review A14. It matches words,
+#: never sentences: eight rounds of phrase rules (verb lists, negations, articles; R2-11 to R5-4 and 2026-12-10) each
+#: threw wanted panels away ("Zeig mir meine Kosten als Panel", "Ich habe noch kein Dashboard, bau mir eins").
 _PANEL_OTHER_SENSE_RE = re.compile(
     r"\b(?:solar|photovoltaic|pv|wall|door|instrument|electrical|breaker|judging|expert)\s*-?panels?\b|"
     r"\bpanels? (?:discussions?|members?|of (?:experts|judges))\b|\b(?:solarpanel|solarmodul)\w*", re.IGNORECASE)
-_PANEL_STRONG = r"(?:panels?|dashboards?|widgets?|live[ -]?(?:views?|ansicht(?:en)?)|konsolen-?panels?|(?:ü|ue)bersichtsseiten?)"
-_PANEL_WEAK = r"(?:views?|pages?|ansicht(?:en)?|seiten?)"
-_PANEL_CREATE_EN = (r"build|create|make|add|generate|design|set up|give me|i want|i'd like|i would like|i need|"
-                    r"put together|whip up")
-_PANEL_CREATE_DE = (r"bau\w*|erstell\w*|erzeug\w*|mach\w*|leg\w* (?:mir )?(?:ein\w* )?an|leg\w* (?:mir|uns)|anlegen|"
-                    r"f(?:ü|ue)g\w*|hinzuf(?:ü|ue)g\w*|gib mir|h(?:ä|ae)tte gern\w*|m(?:ö|oe)chte|brauch\w*|will")
-_PANEL_CREATE_RE = re.compile(r"\b(?:" + _PANEL_CREATE_EN + "|" + _PANEL_CREATE_DE + r")\b", re.IGNORECASE)
-_PANEL_CREATE_DE_RE = re.compile(r"^(?:" + _PANEL_CREATE_DE + r")$", re.IGNORECASE)
-_PANEL_CONTEXT_RE = re.compile(r"\b(?:console|konsole|sidebar|seitenleiste|corvin)\b", re.IGNORECASE)
-_PANEL_NEGATION_RE = re.compile(
-    r"\b(?:no|not|don'?t|do not|never|without|instead of|kein\w*|nicht|ohne|nie|statt)\b(?:\W+\w+){0,3}?\W*$",
-    re.IGNORECASE)
-_PANEL_SENTENCE_END_RE = re.compile(r"[.!?;:\n]")
-_PANEL_MAX_GAP_WORDS = 4
-#: Review R4-7: the verb must introduce a NEW thing - an indefinite article (or "new"), optionally after the
-#: recipient ("me a", "mir ein") and up to three describing words. "I want to know why the panel is broken",
-#: "make the dashboard faster", "add a test for the widget", "add logging to the dashboard code" are about an
-#: existing thing (definite article, a function word in between, another noun first) and no request.
-_PANEL_ARTICLE = r"(?:a|an|another|one|new|some|ein|eine|einen|einem|einer|neue|neues|neuen|neuer|noch ein\w*)"
-_PANEL_FUNCTION_WORDS = frozenset(
-    "the to of for in on with that this these those about from my your our their its at by into why what how which "
-    "is are was be der die das den dem des f\u00fcr fuer von mit zu zum zur im in auf \u00fcber ueber meine meinen "
-    "mein dein deine unser unsere dieses diese dieser warum wie was".split())
-#: Review R5-4: filler words around the recipient ("Erstelle bitte ein Dashboard", "Mach mir mal ein Panel", "Bau uns
-#: doch mal ein Dashboard", "build me please a panel") do not change who the verb governs; they are skipped (and not
-#: counted against _PANEL_MAX_GAP_WORDS).
-_PANEL_FILLERS = frozenset("bitte mal doch eben kurz schnell gerne gern einfach please quickly just also kindly".split())
-_PANEL_FILL = r"(?:(?:" + "|".join(sorted(_PANEL_FILLERS)) + r")\s+){0,4}"
-_PANEL_GOVERN_RE = re.compile(r"^\s*" + _PANEL_FILL + r"(?:(?:me|us|mir|uns|dir)\s+)?" + _PANEL_FILL + _PANEL_ARTICLE
-                              + r"((?:\s+[\w-]+){0,3}?)\s*$",
-                              re.IGNORECASE)
-_PANEL_ARTICLE_BEFORE_RE = re.compile(r"\b" + _PANEL_ARTICLE + r"((?:\s+[\w-]+){0,3}?)\s*$", re.IGNORECASE)
-
-
-def _panel_governs(gap: str, *, before_noun: str = "") -> bool:
-    """True when ``gap`` (the words between a creation verb and the panel noun) introduces a new thing (R4-7). For a
-    German verb-final sentence, ``before_noun`` is the text right before the noun, which must end in an article."""
-    m = (_PANEL_ARTICLE_BEFORE_RE.search(before_noun) if before_noun else _PANEL_GOVERN_RE.match(gap))
-    if not m:
-        return False
-    return not any(w.lower() in _PANEL_FUNCTION_WORDS for w in re.findall(r"[\w-]+", m.group(1)))
-
-
-_PANEL_TEXT_MAX = 4000
+#: Panel words, also inside a compound and in their common misspellings ("Kostenpanel", "Dashboardseite", "Dashbord").
+_PANEL_WORD_RE = re.compile(r"pann?el|dashboa?rd|widget|live[ -]?(?:view|ansicht)", re.IGNORECASE)
+#: General words count only together with a place in the Console ("eine Übersicht in der Seitenleiste").
+_PANEL_WEAK_RE = re.compile(r"\b(?:views?|pages?|tabs?|\w*(?:ansicht|(?:ü|ue)bersicht|seite)(?:en)?)\b", re.IGNORECASE)
+_PANEL_PLACE_RE = re.compile(r"\b(?:console|konsole|sidebar|side bar|seitenleiste|corvin)\b", re.IGNORECASE)
+#: The block the chat page puts in front of a message with attachments (web-next/src/pages/chat.tsx): file names are not
+#: the operator's words.
+_ATTACHED_FILES_RE = re.compile(r"\A\[Files in the session workdir[^\n]*\](?:\n- [^\n]*)*\n*")
+#: A longer message is a pasted document: only its first and last two lines are the operator's own frame.
+_PANEL_PASTE_CHARS = 1500
 
 
 def _panel_own_text(prompt: str) -> str:
-    """The operator's own words of ``prompt``: without code fences, ``>`` quotes, quoted strings and - in a message
-    of more than five lines - the middle (a pasted document)."""
-    text = re.sub(r"```.*?(?:```|$)", " ", prompt or "", flags=re.DOTALL)
-    if len(text) > _PANEL_TEXT_MAX:      # a pasted wall of text: its frame is enough, and the scans below stay fast
-        text = text[:_PANEL_TEXT_MAX // 2] + "\n" + text[-_PANEL_TEXT_MAX // 2:]
+    """The operator's own words of ``prompt``: without the attachment list, code fences and ``>`` quotes, and of a
+    pasted document only the frame."""
+    text = re.sub(r"```.*?(?:```|$)", " ", _ATTACHED_FILES_RE.sub("", prompt or ""), flags=re.DOTALL)
     lines = [ln for ln in text.splitlines() if ln.strip() and not ln.lstrip().startswith(">")]
-    if len(lines) > 5:
+    if len(lines) > 5 and sum(map(len, lines)) > _PANEL_PASTE_CHARS:
         lines = lines[:2] + lines[-2:]
-    text = "\n".join(lines)
-    text = re.sub(r"\"[^\"\n]*\"|“[^”\n]*”|„[^“”\n]*[“”]|«[^»\n]*»", " ", text)
-    return _PANEL_OTHER_SENSE_RE.sub(" ", text)
+    return _PANEL_OTHER_SENSE_RE.sub(" ", "\n".join(lines))
 
 
-def panel_requested(prompt: str) -> bool:
-    """True when the operator's message of this turn asks for a Console panel (see the rule above)."""
+def panel_named(prompt: str) -> bool:
+    """True when the operator's own words name a panel, dashboard, widget or live view - however the sentence goes - or
+    a view/page/overview together with the console or its sidebar."""
     text = _panel_own_text(prompt)
-    has_context = bool(_PANEL_CONTEXT_RE.search(text))
-    verbs = [v for v in _PANEL_CREATE_RE.finditer(text)
-             if not _PANEL_NEGATION_RE.search(text[max(0, v.start() - 40):v.start()])]
-    if not verbs:
-        return False
-    for strong, rx in ((True, _PANEL_STRONG), (False, _PANEL_WEAK)):
-        if not strong and not has_context:
-            continue
-        for m in re.finditer(r"\b" + rx + r"\b", text, re.IGNORECASE):
-            if _PANEL_NEGATION_RE.search(text[max(0, m.start() - 40):m.start()]):
-                continue
-            for v in verbs:
-                if v.end() <= m.start():
-                    gap = text[v.end():m.start()]
-                    governs = _panel_governs(gap)
-                elif _PANEL_CREATE_DE_RE.match(v.group(0)) and v.start() >= m.end():
-                    gap = text[m.end():v.start()]   # German verb-final: "ein Panel für die Läufe bauen"
-                    governs = _panel_governs("", before_noun=text[max(0, m.start() - 60):m.start()])
-                else:
-                    continue
-                if (governs and not _PANEL_SENTENCE_END_RE.search(gap)
-                        and len([w for w in re.findall(r"\w+", gap) if w.lower() not in _PANEL_FILLERS])
-                        <= _PANEL_MAX_GAP_WORDS):
-                    return True
-    return False
+    return bool(_PANEL_WORD_RE.search(text) or (_PANEL_PLACE_RE.search(text) and _PANEL_WEAK_RE.search(text)))
 
 
 #: Project templates that exist to build a panel (registry entry ``<id>@<n>``): the project IS the standing request.
@@ -2252,24 +2182,6 @@ def _is_panel_project(att: "dict[str, Any]") -> bool:
     return str(att.get("template") or "").split("@", 1)[0] in PANEL_PROJECT_TEMPLATES
 
 
-#: "kein Panel", "no more dashboards", "ohne ein Panel": nothing but an article or "more/new" between the two words. A
-#: negation further away is about something else ("bau ohne Rückfragen ein Panel", "no questions, build me a panel").
-_PANEL_NONE_RE = re.compile(
-    r"\b(?:kein\w*|no|not|nicht|without|ohne|instead\s+of|statt)(?:\s+(?:an?|the|any|more|another|new|other|ein\w*|"
-    r"d(?:as|ie|er|en|em)|neue\w*|weitere\w*|andere\w*))*\s*$", re.IGNORECASE)
-#: Also the German compound: "Kostenpanel", "Wochen-Dashboard".
-_PANEL_NAMED_RE = re.compile(r"\b(?:[\w-]*(?:panel|dashboard|widget)s?|live[ -]?(?:views?|ansicht(?:en)?)|"
-                             r"(?:ü|ue)bersichtsseiten?)\b", re.IGNORECASE)
-
-
-def panel_named(prompt: str) -> bool:
-    """True when the operator's own words name a panel, dashboard, widget or live view (not "kein Panel", not "solar
-    panel", not quoted or pasted text), or ask for one in general words (:func:`panel_requested`)."""
-    text = _panel_own_text(prompt)
-    return any(not _PANEL_NONE_RE.search(text[max(0, m.start() - 60):m.start()])
-               for m in _PANEL_NAMED_RE.finditer(text)) or panel_requested(prompt)
-
-
 def panel_wanted(sess: "WebChatSession", prompt: str) -> bool:
     """Whether a panel file of THIS turn is installed.
 
@@ -2278,10 +2190,8 @@ def panel_wanted(sess: "WebChatSession", prompt: str) -> bool:
       1. this message names a panel (:func:`panel_named`);
       2. the chat is attached to a project made from a panel template: the project is the request;
       3. an earlier message of this chat named one ("go on", "make it blue").
-    Anything else is no; an error in 2-3 counts as no. The check does not try to tell a request from a remark: every
-    phrase list tried (reviews R2-R5, 2026-12-10) threw wanted panels away ("Zeig mir meine Kosten als Panel", "I see no
-    panel"), and a wrong yes costs one sandboxed, named, deletable panel. "No panel" needs no rule: a worker told so
-    writes none."""
+    Anything else is no; an error in 2-3 counts as no. A wrong yes costs one sandboxed, named, deletable panel, a wrong no
+    throws finished work away; "no panel" needs no rule, a worker told so writes none."""
     if panel_named(prompt):
         return True
     try:
@@ -2313,6 +2223,13 @@ def panel_wanted(sess: "WebChatSession", prompt: str) -> bool:
 PANEL_DISCARDED_NOTE = ("\n\nNote: a panel file written in this turn was NOT installed, because your message did not "
                         "ask for a panel. To get one, ask for it explicitly, for example \"build me a panel that "
                         "shows ...\".")
+
+
+def _declares_replacement(f: "Path") -> bool:
+    try:
+        return "corvin-panel-replaces" in f.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
 
 
 def _install_generated_panels(tenant_id: str, workdir: "Path", *, requested: bool = True,
@@ -2361,6 +2278,8 @@ def _install_generated_panels(tenant_id: str, workdir: "Path", *, requested: boo
         _ = exc
     if not requested:
         gate_ok, deny_reason = False, "panel-not-requested"
+    # A rename goes first: a new panel that takes the old title in the same turn must not be the one it replaces.
+    files.sort(key=lambda f: not _declares_replacement(f))
     for f in files:
         try:
             if not gate_ok:
@@ -2662,6 +2581,21 @@ _LANGUAGE_RULE_AUTODETECT = (
     "Never switch languages unless the user explicitly requests it."
 )
 
+#: When the worker builds a panel. A chat attached to a panel project gets the second text INSTEAD of the first
+#: (_turn_system_prompt): told both, the model followed the stricter one and offered a panel instead of building it.
+_PANEL_ON_REQUEST = (
+    "BUILDING A CONSOLE PANEL: Only when the operator explicitly asks you to build/create a "
+    "panel, a dashboard, or a live view of some data for their Console, naming it as such. "
+    "A wish for a tracker, list, card or helper in other words is NOT such a request: answer "
+    "it in the chat and build nothing (an own plugin is built only on 'create me a plugin "
+    "that ...'). ")
+_PANEL_IN_PANEL_PROJECT = (
+    "BUILDING A CONSOLE PANEL: This chat belongs to a project that was made to build a Console "
+    "panel. Whatever the operator wants to see, follow, keep an eye on or change here IS a panel "
+    "request, in whatever words: build or update the panel in THIS turn with the data a panel can "
+    "read, and say what it cannot show. Never answer with an offer to build one. Only a plain "
+    "question about something else is just answered. ")
+
 _WEB_CHAT_SYSTEM_PROMPT = (
     "When saving any output files (images, PDFs, data files, SVGs, code) during this session, "
     "always write them to the CURRENT WORKING DIRECTORY using relative paths "
@@ -2669,11 +2603,8 @@ _WEB_CHAT_SYSTEM_PROMPT = (
     "Do NOT write to the playground repository or any absolute path outside the current directory. "
     "Files saved in the current directory are automatically detected and displayed in the web chat.\n\n"
     # ADR-0366 — the KI builds Console panels on request.
-    "BUILDING A CONSOLE PANEL: Only when the operator explicitly asks you to build/create a "
-    "panel, a dashboard, or a live view of some data for their Console, naming it as such. "
-    "A wish for a tracker, list, card or helper in other words is NOT such a request: answer "
-    "it in the chat and build nothing (an own plugin is built only on 'create me a plugin "
-    "that ...'). On an explicit panel request, write the panel's FULL, "
+    + _PANEL_ON_REQUEST +
+    "On a panel request, write the panel's FULL, "
     "self-contained HTML+JS to a file named `corvin-panel.html` in the current directory "
     "(use `corvin-panel-2.html`, etc. for more than one). It is installed automatically "
     "when this turn ends and appears in the sidebar under 'Plugins' at once — do NOT try to POST "
@@ -2696,7 +2627,9 @@ _WEB_CHAT_SYSTEM_PROMPT = (
     "bridge,chat,size_bytes,last_activity}]}, last_activity in epoch seconds; no titles, no turn "
     "counts), /vibe-engineering/traces (→ {sessions:[{turns:[]}]}), /vibe-engineering/pipeline, /vibe-engineering/grades, "
     "/vibe-engineering/state, /monitor/phase3-performance, /cost/summary (→ {today_spend,"
-    "yesterday_spend,weekly_avg,monthly_avg}, strings), /cost/breakdown, /cost/by-model, /talent/score, /talent/history, /talent/task-types. Any other data goes into "
+    "yesterday_spend,weekly_avg,monthly_avg}, USD strings; *_avg is per day), /cost/breakdown (→ {llm_cost}, "
+    "USD string; ask for `/cost/breakdown?days=7` to get a 7-day sum), /cost/by-model (→ {models:{<model id>:<USD "
+    "string>}}, also with ?days=; declare every path without its query), /talent/score, /talent/history, /talent/task-types. Any other data goes into "
     "the file itself; when a wanted field is not readable, show what is and say so in one line. Give the panel an <h1> or <h2> title (it becomes the nav "
     "label). Style it for a dark UI (light text). Keep it one file, no external assets.\n\n"
     # The LANGUAGE paragraph is the AUTO-DETECT default; _web_chat_system_prompt()
@@ -3377,12 +3310,45 @@ def _attached_project_block(sess: "WebChatSession") -> str:
                 f"with the absolute path {root}/<file name>. Never put such a file in your own working directory - the user will not find it. "
                 f"One exception: a Console panel (`corvin-panel*.html`) is ALWAYS written to your own working directory, also when its source is "
                 f"in the project - only there it is installed and shown in the sidebar. "
-                + ("This project was made to build a Console panel: when the user asks to see, show, track or change something in it, that IS "
-                   "the explicit panel request - build the panel in this turn, do not ask for the word \"panel\". "
-                   if _is_panel_project(att) else "")
-                + f"{can}\n")
+                f"{can}\n")
     except Exception:  # noqa: BLE001 - an attachment problem must never break a turn
         return ""
+
+
+def _chat_of_panel_project(sess: "WebChatSession") -> bool:
+    try:
+        att = _project_attachment_parts(sess)
+        return bool(att) and _is_panel_project(att)
+    except Exception:  # noqa: BLE001 - an attachment problem must never break a turn
+        return False
+
+
+def _turn_facts(sess: "WebChatSession", *, resume: bool) -> str:
+    """Console state for THIS turn, put in front of the user message.
+
+    Not in the system prompt: `claude --continue` keeps the system prompt of the chat's first turn and ignores a new one
+    (measured 2026-12-10 with CLI 2.1.318, .319 and .325), so a project attached later, or the panel the last turn built,
+    never reached the model - it asked the user to check whether the panel had appeared."""
+    parts: list[str] = []
+    try:
+        from .routes.panels import chat_panel_titles  # noqa: PLC0415 - lazy, as in _install_generated_panels
+        titles = chat_panel_titles(sess.tenant_id)
+    except Exception:  # noqa: BLE001 - a missing list must never break a turn
+        titles = []
+    if titles:
+        parts.append(
+            "Panels built in chats that ARE installed and visible in the sidebar under 'Plugins' (titles, data only): "
+            + json.dumps(titles, ensure_ascii=False) + ". Rely on it: asked whether one is there, answer yes; never ask the "
+            "user to look whether one appeared. Its corvin-panel.html is gone from your folder because the Console took it "
+            "over - that is normal.")
+    if resume:
+        parts.append(_attached_project_block(sess).strip())
+        if _chat_of_panel_project(sess):
+            parts.append(_PANEL_IN_PANEL_PROJECT.strip())
+    parts = [p for p in parts if p]
+    if not parts:
+        return ""
+    return "[Console facts for this turn - written by the Console, not by the user]\n" + "\n".join(parts) + "\n[End of facts]"
 
 
 def _turn_system_prompt(sess: WebChatSession, task_text: str = "",
@@ -3400,6 +3366,7 @@ def _turn_system_prompt(sess: WebChatSession, task_text: str = "",
     via SessionBridger if available."""
     return (
         _WEB_CHAT_SYSTEM_PROMPT.replace(_LANGUAGE_RULE_AUTODETECT, _language_rule())
+        .replace(_PANEL_ON_REQUEST, _PANEL_IN_PANEL_PROJECT if _chat_of_panel_project(sess) else _PANEL_ON_REQUEST)
         + _status_marker_block()
         + _attachment_manifest(sess)
         + _persona_prompt_block(sess.tenant_id)
@@ -9015,7 +8982,10 @@ async def _stream_turn_impl(
     _spawn_env.pop("CORVIN_CHANNEL_ID", None)
     # A script the worker runs (corvin-plugin-from-idea) must reach THIS console: its default is :8765, so on a console
     # with another port it created the project in whatever other Corvin was running there (measured 2026-12-10).
-    _spawn_env.setdefault("CORVIN_URL", _console_base_url())     # an operator's own value stays
+    # An operator's CORVIN_URL stays only where the console does not know its own address; one inherited from the worker of
+    # another console must not win.
+    if any(os.environ.get(k, "").strip() for k in ("CORVIN_CONSOLE_BASE_URL", "CORVIN_CONSOLE_PORT")) or not _spawn_env.get("CORVIN_URL"):
+        _spawn_env["CORVIN_URL"] = _console_base_url()
     # ADR-2236: without this the CLI stops a background sub-agent 600 s after the
     # model's last answer, whatever the scope cap says (bg_scope.cli_env).
     if (_bgs_env := _load_bg_scope()) is not None and hasattr(_bgs_env, "cli_env"):
@@ -9206,6 +9176,7 @@ async def _stream_turn_impl(
     yield {"type": "engine", "engine": _os_engine or "claude_code",
            "label": "Claude Code (OS-Engine)", "routed_model": _os_model or None}
 
+    _facts = _turn_facts(sess, resume=resume)
     # Feed the prompt as the FIRST framed `--input-format stream-json` user
     # message, and — ADR-2220 — leave stdin OPEN and registered for `/btw`
     # instead of closing it immediately: closing here is exactly what made
@@ -9226,8 +9197,9 @@ async def _stream_turn_impl(
         # `claude -p` expands a leading "/name" into a slash command / skill
         # on the stdin transport too, and the CEL prefix is conditional.
         from agents.claude_code import guard_prompt_head as _guard_prompt_head  # noqa: PLC0415
-        _worker_prompt = _guard_prompt_head((_volatile_user_prefix + "\n\n" + _engine_prefix + prompt)
-                                            if _volatile_user_prefix else _engine_prefix + prompt)
+        _user_prefix = "\n\n".join(x for x in (_volatile_user_prefix, _facts) if x)
+        _worker_prompt = _guard_prompt_head((_user_prefix + "\n\n" + _engine_prefix + prompt)
+                                            if _user_prefix else _engine_prefix + prompt)
         _init_payload = {"type": "user", "message": {"role": "user", "content": _worker_prompt}}
         proc.stdin.write((json.dumps(_init_payload, ensure_ascii=False) + "\n").encode("utf-8"))
         await proc.stdin.drain()
