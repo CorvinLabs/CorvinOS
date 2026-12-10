@@ -2272,6 +2272,10 @@ PANEL_PROJECT_TEMPLATES = frozenset({"plugin-and-panel"})
 PANEL_REQUEST_LOOKBACK = 200
 
 
+def _is_panel_project(att: "dict[str, Any]") -> bool:
+    return str(att.get("template") or "").split("@", 1)[0] in PANEL_PROJECT_TEMPLATES
+
+
 def panel_wanted(sess: "WebChatSession", prompt: str) -> bool:
     """Whether a panel file of THIS turn is installed. The worker builds panels over several turns, and the operator
     answers "go on" or "make it blue" - asking for the word "panel" in every message threw the finished panel away.
@@ -2289,7 +2293,7 @@ def panel_wanted(sess: "WebChatSession", prompt: str) -> bool:
     try:
         att = _project_attachment_parts(sess)
         if att:
-            if str(att.get("template") or "").split("@", 1)[0] in PANEL_PROJECT_TEMPLATES:
+            if _is_panel_project(att):
                 return True
             if re.search(r"\b" + _PANEL_STRONG + r"\b", _panel_own_text(prompt), re.IGNORECASE):
                 return True
@@ -3384,7 +3388,10 @@ def _attached_project_block(sess: "WebChatSession") -> str:
                 f"with the absolute path {root}/<file name>. Never put such a file in your own working directory - the user will not find it. "
                 f"One exception: a Console panel (`corvin-panel*.html`) is ALWAYS written to your own working directory, also when its source is "
                 f"in the project - only there it is installed and shown in the sidebar. "
-                f"{can}\n")
+                + ("This project was made to build a Console panel: when the user asks to see, show, track or change something in it, that IS "
+                   "the explicit panel request - build the panel in this turn, do not ask for the word \"panel\". "
+                   if _is_panel_project(att) else "")
+                + f"{can}\n")
     except Exception:  # noqa: BLE001 - an attachment problem must never break a turn
         return ""
 

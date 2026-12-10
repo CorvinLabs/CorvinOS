@@ -4,6 +4,7 @@ import { act, renderHook, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import * as React from "react";
 import { useAiPanels } from "@/adapters/ai-panels";
+import { useConsoleManifest } from "@/adapters/capabilities";
 import { __resetForTests, ensureConnected } from "@/lib/chat-registry";
 
 /** Stands in for the network; the registry's real message path runs. */
@@ -43,5 +44,22 @@ describe("useAiPanels", () => {
     unmount();
     FakeSocket.last!.onmessage?.({ data: JSON.stringify({ type: "done" }) });
     expect(fetchMock.mock.calls.length).toBe(calls); // the listener is gone
+  });
+
+  it("the plugin manifest is fetched again at turn end too", async () => {
+    const fetchMock = vi.fn(async () => new Response("{}", { status: 503 }));
+    vi.stubGlobal("fetch", fetchMock);
+    vi.stubGlobal("WebSocket", FakeSocket as unknown as typeof WebSocket);
+    __resetForTests();
+    ensureConnected("plugin-turn");
+    FakeSocket.last!.onopen?.();
+    const client = new QueryClient();
+    const wrapper = ({ children }: { children: React.ReactNode }) =>
+      <QueryClientProvider client={client}>{children}</QueryClientProvider>;
+    const { unmount } = renderHook(() => useConsoleManifest(), { wrapper });
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    await act(async () => { FakeSocket.last!.onmessage?.({ data: JSON.stringify({ type: "done" }) }); });
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+    unmount();
   });
 });

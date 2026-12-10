@@ -1398,7 +1398,9 @@ paragraph wins:
   read like one. `panel_requested` also takes several panels ("drei Panels") and "a plugin with a panel"; "ohne
   Rückfragen" / "without asking" is no negation, "don't ask me TO build a panel" is one.
   `<meta name="corvin-panel-replaces" content="<old title>">` renames a chat-built panel in place (same id and route).
-  The worker gets `CORVIN_URL` of its own console. The sidebar refetches when a turn ends (`subscribeTurnEnd`).
+  The worker gets `CORVIN_URL` of its own console. The sidebar refetches generated panels and the plugin manifest when a
+  turn ends (`useRefetchOnTurnEnd`). In a `plugin-and-panel` project the worker is told that asking to see or change
+  something IS the panel request. `build_plugin.py` reports a refused project folder at once (it retried for 3 minutes).
   **Boundary:** in such a chat a panel the operator did not ask for in that very message can be installed (a document
   read there may cause one); it runs with an opaque origin, reads only `PANEL_READABLE_PATHS`, is named in the answer
   and can be deleted.

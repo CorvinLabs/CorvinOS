@@ -13,6 +13,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { z } from "zod";
 import type { ConsolePanel } from "@/panels/types";
+import { useRefetchOnTurnEnd } from "@/hooks/use-refetch-on-turn-end";
 
 const BASE = "/v1/console";
 
@@ -163,7 +164,7 @@ async function fetchConsoleManifest(signal?: AbortSignal): Promise<ConsoleManife
 export const MANIFEST_POLL_MS = 15_000;
 
 export function useConsoleManifest() {
-  return useQuery({
+  const q = useQuery({
     queryKey: ["console-manifest"],
     queryFn: ({ signal }) => fetchConsoleManifest(signal),
     staleTime: 5 * 60_000, // Cache for 5 min (ADR-0561 Synthesis)
@@ -172,6 +173,8 @@ export function useConsoleManifest() {
     refetchInterval: MANIFEST_POLL_MS,
     refetchOnWindowFocus: "always",
   });
+  useRefetchOnTurnEnd(q.refetch); // the turn that enabled a plugin shows its entry at once, not at the next poll
+  return q;
 }
 
 /**

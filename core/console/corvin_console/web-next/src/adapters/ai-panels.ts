@@ -8,10 +8,9 @@
  * (through the same PanelHost as every other panel) and as a nav entry — so a panel
  * the KI just created appears without a rebuild.
  */
-import { useEffect } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { z } from "zod";
-import { subscribeTurnEnd } from "@/lib/chat-registry";
+import { useRefetchOnTurnEnd } from "@/hooks/use-refetch-on-turn-end";
 
 const zPanel = z.object({
   id: z.string(),
@@ -38,11 +37,7 @@ export function useAiPanels() {
     staleTime: 30_000,
     retry: false,
   });
-  const { refetch } = q;
-  // A chat turn may have installed a panel (chat_runtime._install_generated_panels):
-  // the registry announces the end of every turn, so the sidebar shows it at once
-  // instead of after the 30 s stale window.
-  useEffect(() => subscribeTurnEnd(() => { void refetch(); }), [refetch]);
+  useRefetchOnTurnEnd(q.refetch); // the turn that built a panel shows it at once, not after the 30 s stale window
   return q;
 }
 

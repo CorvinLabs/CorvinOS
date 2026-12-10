@@ -792,6 +792,13 @@ def guard(c: Console, s: dict) -> None:
         raise Fail(4, bad[0])
 
 
+def _final_refusal(code: int, res) -> bool:
+    """A 422 that waiting cannot cure: a malformed request (a list) or a refused project folder (its own reason
+    class). "invalid" stays retryable - a fresh install answers it until the templates are installed."""
+    detail = res.get("detail") if code == 422 and isinstance(res, dict) else None
+    return isinstance(detail, list) or (isinstance(detail, dict) and detail.get("reason_class") not in (None, "invalid"))
+
+
 def _plan_and_create(c: Console, project_id: str, title: str) -> None:
     """Create a project from the template; "exists" only when the console can SHOW it (GET 200)."""
     if c.call("GET", f"/projects/{project_id}")[0] == 200:
@@ -802,7 +809,7 @@ def _plan_and_create(c: Console, project_id: str, title: str) -> None:
     code, res = 0, None
     for _ in range(tries):
         code, res = c.call("POST", "/projects/plan", body)
-        if code in (200, 201):
+        if code in (200, 201) or _final_refusal(code, res):
             break
         out(f"Waiting for project templates and knowledge base (HTTP {code}) ...")
         time.sleep(3)
@@ -873,7 +880,7 @@ def cmd_plugin(c: Console, s: dict) -> int:
     code, res = c.call("POST", f"/plugins/{s['plugin_id']}/enable", {"consent_granted": True})
     if code != 200:
         raise Fail(1, f"enable refused (HTTP {code}): {_detail(res)}")
-    out(f"Enabled. \"{s['title']}\" appears in the sidebar (within 15 seconds).")
+    out(f"Enabled. \"{s['title']}\" appears in the sidebar (when this chat turn ends).")
     return 0
 
 
@@ -1280,7 +1287,7 @@ def cmd_ready_build(c: Console, name: str, lang: str) -> int:
             time.sleep(1)
         else:
             raise Fail(1, f"{r['title']} is not active after the install: {_detail(res)}")
-        out(f"{r['title']} is active - the entry '{r['title']}' appears in the sidebar (within 15 seconds).")
+        out(f"{r['title']} is active - the entry '{r['title']}' appears in the sidebar (when this chat turn ends).")
     out("== Step 3 example entries (marked, removable)")
     # Review R3-B5: nothing in ready-build carries a time zone. This script runs on the HOST, so any zone it could send
     # is the host's (a server or container in UTC while the person is in Berlin) - exactly the zone the examples must

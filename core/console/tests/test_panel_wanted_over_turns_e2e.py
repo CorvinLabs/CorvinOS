@@ -220,3 +220,10 @@ def test_an_attached_project_block_keeps_panels_in_the_chat_folder(env):  # noqa
     _attach(env, sess, "software@1")
     block = env.cr._attached_project_block(sess)
     assert "corvin-panel*.html" in block and "own working directory" in block
+    assert "made to build a Console panel" not in block
+
+
+def test_a_panel_project_tells_the_worker_that_the_project_is_the_request(env):  # noqa: F811
+    sess = env.cr.create_session("_default")
+    _attach(env, sess, "plugin-and-panel@1")
+    assert "made to build a Console panel" in env.cr._attached_project_block(sess)

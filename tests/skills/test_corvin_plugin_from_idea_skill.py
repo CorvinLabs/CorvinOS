@@ -590,3 +590,28 @@ def test_console_panel_hint_does_not_build_on_a_wish_either():
     for needle in ("Only when the operator explicitly asks", "naming it as such", "tracker, list, card or helper",
                    "build nothing", "create me a plugin"):
         assert needle in hint, needle
+
+
+@pytest.mark.parametrize("detail, calls", [
+    ({"message": "This folder is in a protected place; choose another one.", "reason_class": "protected"}, 1),
+    ([{"loc": ["body", "project_id"], "msg": "too long"}], 1),
+    ({"message": "unknown template", "reason_class": "invalid"}, 3),      # a fresh install before its templates: wait
+])
+def test_a_final_refusal_is_reported_at_once_not_after_three_minutes(monkeypatch, detail, calls):
+    """Measured 2026-12-10: a refused project folder was asked for 60 times, three seconds apart."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("build_plugin_final_refusal", SCRIPT)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    monkeypatch.setenv("BUILD_PLUGIN_PLAN_TRIES", "3")
+    monkeypatch.setattr(mod.time, "sleep", lambda _s: None)
+    seen = []
+
+    class FakeConsole:
+        def call(self, method, path, body=None, timeout=60):
+            seen.append(path)
+            return (404, {}) if method == "GET" else (422, {"detail": detail})
+
+    with pytest.raises(mod.Fail) as e:
+        mod._plan_and_create(FakeConsole(), "x", "X")
+    assert "422" in str(e.value) and seen.count("/projects/plan") == calls
