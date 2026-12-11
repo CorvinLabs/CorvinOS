@@ -1029,12 +1029,19 @@ class ProjectsTeamReviewE2E(ProjectsTeamE2E):
             for d in (root / "docs", mate / "docs"):
                 self._new_entry(d, "task", "Same time", "--epic", "E-001", "--dod", "x")
             mine = next((mate / "docs" / "kb" / "tasks").glob("T-0002*"))
+            (mate / ".git" / "info").mkdir(exist_ok=True)
+            (mate / ".git" / "info" / "exclude").write_text("T-0004*\n")
+            ignored = mine.with_name(mine.name.replace("T-0002", "T-0004"))       # git does not even list this one
+            ignored.write_text("my own notes")
             hidden = mine.with_name(mine.name.replace("T-0002", "T-0003"))
             hidden.write_text(mine.read_text().replace("T-0002", "T-0003").replace("uid: 0", "uid: 1") + key + "\n")
             (mate / "docs" / "T-20261108-log.md").write_text("a log\n")
             (mate / "docs" / "E-2026-invoice.pdf").write_text("x")
             self._sync(c)
             before = hidden.read_text()
+            self.assertEqual(self._sync(c, mate=True, want=409)["files"], [ignored.relative_to(mate).as_posix()])
+            self.assertEqual(ignored.read_text(), "my own notes")
+            ignored.rename(mate / "T-0004-notes.txt")
             r = self._sync(c, mate=True)
             self.assertIn("T-0002 is now T-0004", " ".join(r["warnings"]))
             self.assertEqual((hidden.read_text(), [x["path"] for x in r["left_out"]]), (before, [hidden.relative_to(mate).as_posix()]))
@@ -1054,7 +1061,7 @@ class ProjectsTeamReviewE2E(ProjectsTeamE2E):
                 self._sync(c)
             self.assertEqual(_git(root, "log", "--format=%s", "--", "project.yaml").splitlines().count("project: the team's repository"), 1)
             with mock.patch.dict(os.environ, MATE):
-                self.assertIn(url, c.other.get(f"{_URL}/alpha/project-file").text)
+                self.assertIn(other, c.other.get(f"{_URL}/alpha/project-file").text)       # not provably the same one: the address that works here
             # an address nobody reached is never in the shared file; the team really moves: it is
             bad, new = "http://127.0.0.1:1/t/p.git", self.server.new("moved.git")
             for u, want in ((bad, 409), (new, 200)):
@@ -1089,6 +1096,119 @@ class ProjectsTeamReviewE2E(ProjectsTeamE2E):
             self._post(c, "alpha/repository/save")
             self._post(c, "alpha/repository/save")
             self.assertEqual(((root / ".gitignore").read_text().splitlines().count(".DS_Store"), _git(root, "ls-files", "img")), (1, ""))
+
+    # ── review round 4 ─────────────────────────────────────────────────────
+
+    def test_a_file_put_into_a_folder_the_other_one_renames_is_never_lost(self):
+        for first_mate in (False, True):
+            with self.subTest(first_mate=first_mate), self._ctx() as c:
+                pid = "alpha"
+                root = self._new(c)
+                (root / "src").mkdir()
+                for n in "abcd":
+                    (root / "src" / f"{n}.py").write_text(f"{n}\n" * 20)
+                self._share(c)
+                mate = self._join(c, pid)
+                (root / "src").rename(root / "lib")
+                (mate / "src" / "new_module.py").write_text("new\n")
+                self._sync(c, mate=first_mate)
+                self._sync(c, mate=not first_mate)
+                self._sync(c, mate=first_mate)
+                for d in (root, mate):
+                    self.assertEqual((d / "src" / "new_module.py").read_text(), "new\n")
+                    self.assertTrue((d / "lib" / "a.py").exists() and not (d / "src" / "a.py").exists())
+            if not first_mate:
+                self.tearDown()
+                self.setUp()
+
+    def test_one_file_renamed_to_two_names_and_two_links(self):
+        with self._ctx() as c:
+            root = self._new(c)
+            (root / "one.txt").write_text("line\n" * 30)
+            (root / "link").symlink_to("one.txt")
+            _git(root, "add", "-A")                                        # Corvin commits no links; a person in a terminal does
+            _git(root, "commit", "-qm", "link")
+            self._share(c)
+            mate = self._join(c)
+            for d, n in ((root, "owner"), (mate, "mate")):
+                (d / "one.txt").rename(d / f"{n}.txt")
+                (d / "link").unlink()
+                (d / "link").symlink_to(f"{n}.txt")
+                _git(d, "add", "-A")
+                _git(d, "commit", "-qm", "renamed")
+            self._sync(c)
+            self.assertEqual(self._sync(c, mate=True, want=409)["reason_class"], "merge_conflict")
+            self.assertEqual(os.readlink(mate / "link"), "mate.txt")
+            self._sync(c, {"prefer": "team"}, mate=True)
+            self.assertTrue((mate / "owner.txt").exists() and (mate / "mate.txt").exists())
+            self.assertEqual((os.readlink(mate / "link"), _git(mate, "status", "--porcelain")), ("owner.txt", ""))
+
+    def test_joining_an_empty_repository_another_default_branch_and_one_from_the_trash(self):
+        with self._ctx() as c:
+            url = self.server.new("alpha.git")
+            r = self._post(c, "join", {"url": url}, mate=True)
+            self.assertEqual((r.status_code, r.json()["detail"]["reason_class"]), (409, "remote_empty"), r.text)
+            self.assertEqual(list(c.mate_root.iterdir()), [])
+            root = self._new(c)
+            _git(root, "branch", "-m", "master")                         # the server says main
+            self._post(c, "alpha/repository", {"url": url}, method="put")
+            self._sync(c, {"confirm": url})
+            r = self._post(c, "join", {"url": url}, mate=True)
+            self.assertEqual((r.status_code, r.json()["project"]["id"]), (201, "alpha"), r.text)
+            mate = Path(r.json()["project"]["path"])
+            self.assertEqual((_git(mate, "branch", "--show-current"), self._board(c.other)), ("master", ["Capture the goal"]))
+            self._sync(c, mate=True)
+            self.assertEqual(_git(self.server.root / "alpha.git", "for-each-ref", "--format=%(refname)"), "refs/heads/master")
+            from core.projects import registry
+            with mock.patch.object(registry, "is_trashed", lambda e: bool(e)), mock.patch("corvin_console.project_team._already_here", lambda *_a: None):
+                self.assertEqual(self._post(c, "join", {"url": url}, mate=True).json()["detail"]["reason_class"], "in_trash")
+
+    def test_a_write_in_the_same_moment_is_waited_for(self):
+        with self._ctx() as c:
+            from core.projects import repository as R
+            root = self._new(c)
+            self._share(c)
+            lock = root / ".git" / "index.lock"
+            lock.write_text("")
+            threading.Timer(1.0, lock.unlink).start()
+            (root / "a.txt").write_text("a")
+            self._sync(c)
+            self.assertIn("a.txt", _git(root, "ls-files"))
+            lock.write_text("")
+            (root / "b.txt").write_text("b")
+            with mock.patch.object(R, "_LOCK_WAIT", 0.3):
+                d = self._post(c, "alpha/repository/save")
+            lock.unlink()
+            self.assertEqual((d.status_code, d.json()["detail"]["reason_class"]), (409, "busy"), d.text)
+            # an index somebody else wrote meanwhile is not replaced by our older one
+            real = R.run
+
+            def raced(r, *a, **k):
+                if a[0] == "commit":
+                    (root / "task.md").write_text("t")
+                    _git(root, "add", "task.md")
+                    _git(root, "commit", "-qm", "kb")
+                    raise R.RepositoryError("x", "git_failed")
+                return real(r, *a, **k)
+            with mock.patch.object(R, "run", raced), self.assertRaises(R.RepositoryError):
+                R.commit_all(root, "x", leave_out=[])
+            self.assertNotIn("task.md", _git(root, "status", "--porcelain"))
+
+    def test_a_fork_names_itself_and_addresses_are_compared_with_their_port(self):
+        from core.projects import repository as R
+        same, other = R.same_remote, "https://h.org:8443/t/p"
+        self.assertTrue(same("https://h.org/t/p", "https://h.org:443/t/p.git") and same("git@h.org:t/p", other) and not same("https://h.org/t/p", other))
+        self.assertEqual(R.parse_remote("HTTPS://git_host.local/t/p")[0], "https://git_host.local/t/p")
+        self.assertEqual(R.parse_remote("glenn-smith@host.de:team/x.git")[1], "host.de")
+        self.assertEqual(R._explain(b"remote: error: cannot lock ref 'refs/heads/main': is at 1 but expected 2\n ! [remote rejected] x", "h").reason_class, "remote_moved")
+        with self._ctx() as c:
+            self._new(c)
+            self._share(c)
+            fork = self.server.new("fork.git")
+            subprocess.run(["git", "-C", str(self.server.root / "alpha.git"), "push", "-q", str(self.server.root / "fork.git"), "main"], check=True)
+            self.assertEqual(self._post(c, "join", {"url": fork}, mate=True).status_code, 201)
+            with mock.patch.dict(os.environ, MATE):
+                self.assertIn(fork, c.other.get(f"{_URL}/alpha/project-file").text)
 
     def test_the_cleanup_of_an_interrupted_join_takes_only_its_own_folder(self):
         with self._ctx() as c:

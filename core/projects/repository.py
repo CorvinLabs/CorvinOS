@@ -31,7 +31,7 @@ _LOCAL_TIMEOUT = 120
 #: hosts refuse larger files; the sentence names the file instead of a failed upload
 MAX_FILE_BYTES = 95 * 1024 * 1024
 _OID = re.compile(r"^[0-9a-f]{40}(?:[0-9a-f]{24})?$")
-_HOST = r"(?:[A-Za-z0-9](?:[A-Za-z0-9.-]{0,252}[A-Za-z0-9])?|\[[0-9A-Fa-f:.]+\])"
+_HOST = r"(?:[A-Za-z0-9](?:[A-Za-z0-9._-]{0,252}[A-Za-z0-9])?|\[[0-9A-Fa-f:.]+\])"
 _URL = re.compile(r"^(https?|ssh)://(?:([A-Za-z0-9._-]{1,64})@)?(" + _HOST + r")(?::(\d{1,5}))?(/[^\s\x00-\x1f\\]*)$")
 #: ``git@host:path``. The user is required: ``alias:path`` names a host only this computer's ssh configuration knows - a teammate cannot
 #: use it, the network rules cannot judge it, and a token pasted without ``https://`` looks just like it
@@ -56,8 +56,9 @@ def parse_remote(raw: object) -> tuple[str, str]:
     s = raw.strip() if isinstance(raw, str) else ""
     if not s:
         raise RepositoryError("Enter the address of the repository, for example https://github.com/team/project.git.", "remote_invalid")
+    s = re.sub(r"^(?:https?|ssh)://", lambda m: m.group(0).lower(), s, flags=re.I)
     if len(s) <= 500:
-        if re.match(r"^(?:[a-z]+:/+)?[^/@\s]*:[^/@\s]*@", s) or re.match(r"^(?:ssh://)?(?:gh[a-z]_|github_pat_|gl[a-z]+-)[^@/]*@", s):
+        if re.match(r"^(?:[a-z]+:/+)?[^/@\s]*:[^/@\s]*@", s) or re.match(r"^(?:ssh://)?(?:gh[a-z]_|github_pat_|gl(?:pat|dt|rt|ptt|cbt|ft|oas|agent|soat|imt|ffct)-)[^@/]*@", s):
             raise RepositoryError("The address contains a password or token. Remove it; git on this computer signs in with its own "
                                   "stored access.", "remote_password")
         m = _URL.match(s)
@@ -81,19 +82,22 @@ def check_branch(raw: object) -> str:
 
 
 def same_remote(a: str, b: str) -> bool:
-    """Whether two addresses name the same repository (https and ssh spelling, with or without ``.git``)."""
-    def key(u: str) -> Optional[tuple[str, str]]:
+    """Whether two addresses name the same repository (https and ssh spelling, with or without ``.git``). Two web addresses with different
+    ports are two servers."""
+    def key(u: str) -> Optional[tuple[str, str, Optional[str]]]:
         m = _URL.match(u)
         if m:
             host, path = m.group(3), m.group(5)
+            port = None if m.group(1) == "ssh" else (m.group(4) or "")
+            port = "" if (m.group(1), port) in (("https", "443"), ("http", "80")) else port
         else:
             m = _SCP.match(u)
             if not m:
                 return None
-            host, path = m.group(2), m.group(3)
-        return host.lower(), re.sub(r"\.git$", "", path.strip("/")).lower()
+            host, path, port = m.group(2), m.group(3), None
+        return host.lower(), re.sub(r"\.git$", "", path.strip("/")).lower(), port
     ka, kb = key(a), key(b)
-    return ka is not None and ka == kb
+    return ka is not None and kb is not None and ka[:2] == kb[:2] and (None in (ka[2], kb[2]) or ka[2] == kb[2])
 
 
 def repo_name(url: str) -> str:
@@ -127,11 +131,37 @@ def run(repo: Path, *args: str, check: bool = True, stdin: Optional[bytes] = Non
     if index is not None:
         env["GIT_INDEX_FILE"] = index
     name, mail = identity()
-    r = subprocess.run(["git", "-C", str(repo), "-c", "core.quotepath=false", "-c", f"user.name={name}", "-c", f"user.email={mail}",
-                        *changes.neutral_git_args(repo), *args], input=stdin, capture_output=True, timeout=timeout, env=env)
+    until = time.monotonic() + _LOCK_WAIT
+    while True:
+        r = subprocess.run(["git", "-C", str(repo), "-c", "core.quotepath=false", "-c", f"user.name={name}", "-c", f"user.email={mail}",
+                            "-c", "advice.graftFileDeprecated=false", *changes.neutral_git_args(repo), *args], input=stdin, capture_output=True,
+                           timeout=timeout, env=env)
+        # the knowledge base commits into the same repository and holds git's lock for a moment; a git that met it has done nothing
+        if r.returncode == 0 or not _locked(r) or ("merge" in args and "--abort" not in args and (repo / ".git" / "MERGE_HEAD").exists()):
+            break
+        if time.monotonic() > until:
+            if check:
+                raise RepositoryError(_BUSY, "busy")
+            break
+        time.sleep(0.1)
     if check and r.returncode != 0:
-        raise RepositoryError(f"git {args[0]} failed: {r.stderr.decode('utf-8', 'replace').strip()[:200]}", "git_failed")
+        raise RepositoryError(f"git {args[0]} failed: {_said(r.stderr)}", "git_failed")
     return r
+
+
+_LOCK_WAIT = 8.0
+_BUSY = ("Something is being written into this project's repository right now; try again in a moment. If this message stays, a git that "
+         "was interrupted left the file .git/index.lock behind: delete it when no git is running.")
+
+
+def _locked(r: subprocess.CompletedProcess) -> bool:
+    return b".lock': File exists" in r.stderr or b"cannot lock ref 'HEAD'" in r.stderr
+
+
+def _said(stderr: bytes) -> str:
+    """git's reason in one line, without its advice."""
+    lines = [ln.strip() for ln in stderr.decode("utf-8", "replace").splitlines() if ln.strip() and not ln.startswith("hint:")]
+    return next((ln for ln in lines if ln.startswith(("fatal:", "error:"))), lines[-1] if lines else "no message")[:200]
 
 
 def out(repo: Path, *args: str, **kw) -> str:
@@ -211,7 +241,10 @@ def commit_all(root: Path, message: str, *, leave_out: list[str]) -> Optional[st
     """Commit everything except ``leave_out`` - also when the user had staged one of those. None when there is nothing to commit; a
     failure leaves the index as it was."""
     index = root / ".git" / "index"
-    saved = index.read_bytes() if index.exists() else None
+
+    def now() -> Optional[bytes]:
+        return index.read_bytes() if index.exists() else None
+    saved = ours = now()
     try:
         run(root, "add", "-A", "--", ".", *[f":(top,exclude,literal){p.rstrip('/')}" for p in leave_out])
         staged = {x for x in run(root, "diff", "--cached", "--name-only", "--no-renames", "-z").stdout.decode("utf-8", "surrogateescape").split("\0") if x}
@@ -219,14 +252,33 @@ def commit_all(root: Path, message: str, *, leave_out: list[str]) -> Optional[st
         if out_staged:
             spec = [f":(top,literal){p.rstrip('/')}" for p in out_staged]
             run(root, *(("reset", "-q", "--") if head(root) else ("rm", "-q", "-f", "--cached", "--")), *spec)
+        ours = now()
         if run(root, "diff", "--cached", "--quiet", check=False).returncode == 0:
             return None
         run(root, "commit", "-q", "--no-verify", "-m", message)
     except BaseException:
         if saved is not None:
-            index.write_bytes(saved)
+            _put_index_back(index, ours, saved)
         raise
     return head(root)
+
+
+def _put_index_back(index: Path, ours: Optional[bytes], saved: bytes) -> None:
+    """Only under git's own lock, and only when the index is still the one we made: a knowledge-base write may have committed meanwhile, and
+    an older index would show its files as deleted."""
+    lock = index.with_name("index.lock")
+    try:
+        fd = os.open(lock, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+    except OSError:
+        return
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            same = index.read_bytes() == ours
+            fh.write(saved)
+        if same:
+            os.replace(lock, index)
+    finally:
+        lock.unlink(missing_ok=True)
 
 
 def commit_paths(root: Path, paths: list[str], message: str) -> Optional[str]:
@@ -359,6 +411,8 @@ def _explain(stderr: bytes, host: str) -> RepositoryError:
     if any(x in t for x in ("could not resolve host", "could not resolve hostname", "connection refused", "timed out", "unable to connect",
                             "failed to connect", "network is unreachable")):
         return RepositoryError(f"{host} cannot be reached from this computer.", "remote_unreachable")
+    if any(x in t for x in ("cannot lock ref", "failed to update ref", "incorrect old value")):       # two uploads at the same moment
+        return RepositoryError("Someone else saved at the same moment.", "remote_moved")
     if "[remote rejected]" in t:                              # the host's own rule (a protected branch, a size limit): its words say what to do
         said = " ".join(ln.strip()[7:].strip() for ln in stderr.decode("utf-8", "replace").splitlines() if ln.strip().startswith("remote:"))
         return RepositoryError(f"{host} refused the upload" + (f": {manifest.one_line(said, 400)}" if said.strip() else " and gave no reason.")
@@ -571,6 +625,8 @@ def renumber_ours(root: Path, theirs: str) -> list[tuple[str, str]]:
             folder, _s, name = rel.rpartition("/")
             target = f"{folder}/{name.replace(ours_new[rel][0], new_id[ours_new[rel][0]], 1)}"
         if fresh != keep + text or target != rel:
+            if rel == _KB_LOG and rel in unsaved:
+                raise RepositoryError(_BUSY, "busy")
             if rel in unsaved or passes_link(root, root / rel) or passes_link(root, root / target):
                 raise RepositoryError(f"{rel} needs a new number, because a teammate used the same one first, but it holds changes that were "
                                       "not saved (a save leaves out what looks like a password). Take that out of the file, then sync again.",
@@ -710,7 +766,9 @@ def merge(root: Path, theirs: str, *, project_id: str, prefer: Optional[str] = N
     if theirs_man is not None and (mine is None or is_ancestor(root, mine, theirs)):
         r = run(root, "merge", "-q", "--ff-only", "--no-verify", theirs, check=False, timeout=TRANSPORT_TIMEOUT)
     else:
-        r = run(root, "merge", "-q", "--no-ff", "--no-commit", "--no-verify", theirs, check=False, timeout=TRANSPORT_TIMEOUT)
+        # a file stays in the folder it was put in, also when the other side renamed that folder: git's guess would be a "conflict" in a place
+        # neither of the two ever saw
+        r = run(root, "-c", "merge.directoryRenames=false", "merge", "-q", "--no-ff", "--no-commit", "--no-verify", theirs, check=False, timeout=TRANSPORT_TIMEOUT)
     if not (root / ".git" / "MERGE_HEAD").exists():
         if r.returncode == 0:
             return res
@@ -722,7 +780,9 @@ def merge(root: Path, theirs: str, *, project_id: str, prefer: Optional[str] = N
             names = [ln.strip() for ln in err.splitlines() if ln.startswith("\t")]
             raise RepositoryError("A file here is in the way of a teammate's and is not saved: " + ", ".join(names[:5]) + ". Move it away or "
                                   "save it under another name, then sync again.", "file_in_the_way", files=names[:50])
-        raise RepositoryError(f"The team's changes could not be merged: {err.strip()[:200]}", "git_failed")
+        if _locked(r):
+            raise RepositoryError(_BUSY, "busy")
+        raise RepositoryError(f"The team's changes could not be merged: {_said(r.stderr)}", "git_failed")
     try:
         open_: list[str] = []
         rows: dict[str, dict[int, tuple[str, str]]] = {}
@@ -742,7 +802,16 @@ def merge(root: Path, theirs: str, *, project_id: str, prefer: Optional[str] = N
             done: Optional[bytes] = None
             remove = False
             if not plain:
-                pass
+                if prefer in ("mine", "team") and not passes_link(root, (root / rel).parent):      # a link or a submodule: one side's, whole
+                    mode, oid = st.get(2 if prefer == "mine" else 3, ("", ""))
+                    run(root, "rm", "-q", "-f", "--cached", "--", f":(top,literal){rel}")
+                    if is_link(root / rel) or (root / rel).is_file():
+                        (root / rel).unlink()
+                    if oid:
+                        run(root, "update-index", "--add", "--cacheinfo", mode, oid, rel)
+                        if mode != "160000":
+                            run(root, "checkout-index", "-f", "--", rel)
+                    continue
             elif rel == manifest.FILE:
                 b, o = _usable_manifest(side.get(1), project_id), _usable_manifest(side.get(2), project_id)
                 if o is not None and theirs_man is not None:
@@ -760,8 +829,8 @@ def merge(root: Path, theirs: str, *, project_id: str, prefer: Optional[str] = N
                 if 2 in side and 3 in side:
                     done = _merge_file(side[2], side.get(1) or b"", side[3], "ours" if prefer == "mine" else "theirs")
                     done = side[want] if done is None else done             # a binary file: the whole file of that side
-                elif want in side:
-                    done = side[want]
+                elif want in side or 1 not in side:            # no common version: nobody deleted it, so it is never removed
+                    done = side.get(want, next(iter(side.values())))
                 else:
                     remove = True
             if done is not None:
@@ -802,6 +871,29 @@ def clone(url: str, br: Optional[str], dest: Path) -> None:
             raise RepositoryError(f"The repository has no branch '{br}'.", "branch_invalid")
         raise _explain(r.stderr, host)
     changes.forget_repo_cache()
+    try:
+        _pick_branch(dest, asked=br is not None)
+    except BaseException:
+        shutil.rmtree(dest, ignore_errors=True)
+        raise
+
+
+def _pick_branch(dest: Path, *, asked: bool) -> None:
+    """The server's default branch can be empty or not the one the project is on (``main`` there, ``master`` here): take the branch with the
+    project. An empty repository is a refusal - a project made from it would be a different one than the owner's."""
+    heads = [x for x in out(dest, "for-each-ref", "--format=%(refname:lstrip=3)", "refs/remotes/origin", check=False).split() if x != "HEAD"]
+    if not heads:
+        raise RepositoryError("The repository is still empty. Ask the person who shared it to click 'Sync with team' once, then join.", "remote_empty")
+    if asked or (head(dest) and _blob(dest, f"HEAD:{manifest.FILE}") is not None):
+        return
+    having = [b for b in heads if _blob(dest, f"refs/remotes/origin/{b}:{manifest.FILE}") is not None]
+    pick = having if len(having) == 1 else heads if len(heads) == 1 else []
+    if pick:
+        if out(dest, "symbolic-ref", "-q", "--short", "HEAD", check=False) != pick[0] or not head(dest):
+            run(dest, "checkout", "-q", "-B", check_branch(pick[0]), f"refs/remotes/origin/{pick[0]}")
+    elif not head(dest):
+        raise RepositoryError("The repository has several branches and none is its default: " + ", ".join(heads[:5]) + ". Ask for the project "
+                              "file; it names the right one.", "branch_invalid")
 
 
 def backup_name() -> str:

@@ -440,8 +440,9 @@ def project_file(tenant_id: str, project_id: str) -> tuple[str, str]:
         url, _host = R.parse_remote(url)
         if _shared_to(tenant_id, project_id) != url or R.ahead(root, R.branch(root)) is None:
             raise Conflict("Sync the project once first, so your teammates find it in the repository.", "not_shared")
-        with contextlib.suppress(R.RepositoryError):          # the address the team agreed on, not this person's own spelling of it
-            url, _host = R.parse_remote((man.get("repository") or {}).get("url"))
+        with contextlib.suppress(R.RepositoryError):          # the team's spelling of the address - when it is the same repository (not a copy's origin)
+            named, _host = R.parse_remote((man.get("repository") or {}).get("url"))
+            url = named if R.same_remote(named, url) else url
         data = {"corvin_project": PROJECT_FILE_VERSION, "id": project_id, "title": man.get("title") or project_id,
                 "repository": {"url": url, "branch": R.branch(root)}}
     head = ("# Corvin project file. To get this project: open Corvin > Projects > Join a project and choose this file.\n"
@@ -530,6 +531,8 @@ def _join(tenant_id: str, *, url: Optional[str], project_file_text: Optional[str
                 if os.path.lexists(mf):
                     man = manifest.load(tmp)
                     pid = man["id"]
+                    if registry.is_trashed(registry.get(tenant_id, pid)):
+                        raise Conflict("This project is in your trash. Restore it there, or delete it for good; then join again.", "in_trash", project_id=pid)
                     if registry.get(tenant_id, pid) is not None:
                         raise Conflict(f"You already have another project with the id '{pid}'. Remove it from the list first (its files stay).",
                                        "id_taken", project_id=pid)

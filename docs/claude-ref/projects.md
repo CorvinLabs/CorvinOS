@@ -247,7 +247,13 @@ own finished changes. Everything else is committed by Save.
 * **Two people added the same existing repository separately.** Their project ids differ: 409 `other_id` says to remove the own entry
   and join by address. Asked before anything is renumbered.
 * **The team's address** stands in `project.yaml` (`repository`) after the first sync that reached it (`_name_repository`); it changes only
-  with the first sync to a new address, so two people with two spellings never rewrite it in turns. The project file carries it.
+  with the first sync to a new address, so two people with two spellings never rewrite it in turns. The project file carries it
+  when it names the repository this project syncs with (not in a copy or fork).
+* **Join** refuses an empty repository (409 `remote_empty`), takes the branch that holds `project.yaml` when the server's default has none, and
+  says so when the project is in the trash (`in_trash`).
+* **A knowledge-base write in the same moment**: `repository.run` waits up to 8 s for git's lock, then answers 409 `busy`.
+* **Renames.** A file a teammate puts into a folder the other one renames stays where it was put (`merge.directoryRenames=false`). A file
+  without a common version is never removed by "my / the team's version"; one file renamed to two names is kept under both.
 * **The host refuses an upload** (protected branch, size limit): 409 `remote_refused` with the host's own words; the work stays saved here.
 * **Generated files** (`__pycache__/`, `.DS_Store`, `Thumbs.db`, `desktop.ini`) get a line in `.gitignore` at the first save that meets one.
 * **An address Corvin cannot sync with** (`address_problem`: a local path, a password in it) blocks Sync only; Save works and the address
