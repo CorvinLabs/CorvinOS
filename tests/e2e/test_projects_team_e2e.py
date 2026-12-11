@@ -709,6 +709,8 @@ class ProjectsTeamReviewE2E(ProjectsTeamE2E):
             root = self._new(c)
             src = api._MARKET.parents[2] / "project_templates" / "src" / "fragments" / "videos"
             (root / "videos" / "TEMPLATE-sources.md").write_text(next(src.rglob("*sources*.md")).read_text())
+            with (root / "project.yaml").open("a") as fh:                        # as the real video templates have it
+                fh.write("videos: {root: videos, languages: [de, en]}\n")
             v = self._post(c, "alpha/videos", {"name": "intro"})
             self.assertEqual(v.status_code, 201, v.text)
             idx = root / "videos" / "INDEX.md"
