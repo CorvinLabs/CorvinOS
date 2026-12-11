@@ -153,14 +153,14 @@ _LOCK_WAIT = 8.0
 
 
 def _busy_error(stderr: bytes = b"") -> RepositoryError:
-    m = re.search(r"Unable to create '([^'\n]+)': File exists", stderr.decode("utf-8", "replace"))
+    m = re.search(r"Unable to create '(.+)': File exists", stderr.decode("utf-8", "replace"))
     return RepositoryError("Something is being written into this project's repository right now; try again in a moment."
                            + (f" If this message stays, a git that was interrupted left the file {m.group(1)} behind: delete it when no git is "
                               "running." if m else ""), "busy")
 
 
 def _locked(r: subprocess.CompletedProcess) -> bool:
-    return b".lock': File exists" in r.stderr or b"cannot lock ref 'HEAD'" in r.stderr or b"stash failed" in r.stderr
+    return b".lock': File exists" in r.stderr or b"cannot lock ref 'HEAD'" in r.stderr
 
 
 def _said(stderr: bytes) -> str:
@@ -242,8 +242,18 @@ def changed_paths(root: Path) -> list[str]:
     return sorted({e[3:] for e in raw.split("\0") if len(e) > 3})
 
 
+def parents_and_self(rel: str) -> list[str]:
+    parts = rel.rstrip("/").split("/")
+    return ["/".join(parts[:n]) for n in range(1, len(parts) + 1)]
+
+
+def _paths_to(root: Path, args: tuple[str, ...], spec: list[str]) -> None:
+    """``git <args>`` on many paths: through stdin, a command line has an end (32 767 characters on Windows)."""
+    run(root, *args, "--pathspec-from-file=-", "--pathspec-file-nul", stdin="\0".join(spec).encode("utf-8", "surrogateescape"))
+
+
 def commit_all(root: Path, message: str, *, leave_out: list[str]) -> Optional[str]:
-    """Commit everything except ``leave_out`` - also when the user had staged one of those. None when there is nothing to commit; a
+    """Commit everything except ``leave_out`` (a folder or a link stands for all below it) - also when the user had staged it. None when there is nothing to commit; a
     failure leaves the index as it was."""
     index = root / ".git" / "index"
 
@@ -251,12 +261,13 @@ def commit_all(root: Path, message: str, *, leave_out: list[str]) -> Optional[st
         return index.read_bytes() if index.exists() else None
     saved = ours = now()
     try:
-        run(root, "add", "-A", "--", ".", *[f":(top,exclude,literal){p.rstrip('/')}" for p in leave_out])
+        _paths_to(root, ("add", "-A"), [".", *(f":(top,exclude,literal){p.rstrip('/')}" for p in leave_out)])
         staged = {x for x in run(root, "diff", "--cached", "--name-only", "--no-renames", "-z").stdout.decode("utf-8", "surrogateescape").split("\0") if x}
-        out_staged = [p for p in leave_out if p.rstrip("/") in staged]
+        above = {q for p in staged for q in parents_and_self(p)}
+        out_staged = [p for p in leave_out if p.rstrip("/") in above]
         if out_staged:
             spec = [f":(top,literal){p.rstrip('/')}" for p in out_staged]
-            run(root, *(("reset", "-q", "--") if head(root) else ("rm", "-q", "-f", "--cached", "--")), *spec)
+            _paths_to(root, ("reset", "-q") if head(root) else ("rm", "-q", "-r", "-f", "--cached"), spec)
         ours = now()
         if run(root, "diff", "--cached", "--quiet", check=False).returncode == 0:
             return None
@@ -296,8 +307,8 @@ def commit_paths(root: Path, paths: list[str], message: str) -> Optional[str]:
     if not todo:
         return None
     spec = [f":(top,literal){p}" for p in todo]
-    run(root, "add", "-A", "--", *spec)
-    run(root, "commit", "-q", "--no-verify", "--only", "-m", message, "--", *spec)
+    _paths_to(root, ("add", "-A"), spec)
+    _paths_to(root, ("commit", "-q", "--no-verify", "--only", "-m", message), spec)
     return head(root)
 
 
@@ -755,6 +766,9 @@ def refuse_other_project(root: Path, theirs: str, project_id: str) -> None:
                               "address.", "other_id", other_id=other)
 
 
+_MARKERS = re.compile(rb"(?m)^<{7,} ")
+
+
 def merge(root: Path, theirs: str, *, project_id: str, prefer: Optional[str] = None) -> dict[str, Any]:
     """Take *theirs* in: ``{changed, regenerate, manifest_kept}``. What two people change in the same place is settled by rule where
     there is one (``project.yaml`` by key, Corvin's own files by keeping both); for the rest ``prefer`` (``mine`` | ``team``) decides
@@ -785,15 +799,21 @@ _OWN_MERGE = "corvin-merge"
 
 
 def undo_interrupted_merge(root: Path) -> None:
-    g = root / ".git"
-    try:
-        own, open_ = ((g / n).read_text(encoding="ascii", errors="replace").strip() for n in (_OWN_MERGE, "MERGE_HEAD"))
-    except OSError:
+    """Undo a merge of ours that was cut off - unless somebody has worked on it since: then it is theirs to finish."""
+    note, g = root / ".git" / _OWN_MERGE, root / ".git"
+    if not note.exists():
         return
-    if own == open_:
+    if (g / "MERGE_HEAD").exists():
+        if note.read_text(encoding="ascii", errors="replace").strip() != (g / "MERGE_HEAD").read_text(encoding="ascii", errors="replace").strip():
+            return
+        last = note.stat().st_mtime + 2.0                     # _merge touches the note after everything it writes
+        for rel in changed_paths(root):
+            p = root / rel
+            if os.path.lexists(p) and max(p.lstat().st_mtime, p.lstat().st_ctime) > last:
+                return
         run(root, "merge", "--abort", check=False)
-        if not (g / "MERGE_HEAD").exists():
-            (g / _OWN_MERGE).unlink(missing_ok=True)
+    if not (g / "MERGE_HEAD").exists():
+        note.unlink(missing_ok=True)
 
 
 def _merge(root: Path, mine: Optional[str], theirs: str, theirs_man: Optional[dict[str, Any]], ours_yaml: Optional[bytes], project_id: str,
@@ -817,8 +837,17 @@ def _merge(root: Path, mine: Optional[str], theirs: str, theirs_man: Optional[di
                                   "save it under another name, then sync again.", "file_in_the_way", files=names[:50])
         if _locked(r):
             raise _busy_error(r.stderr)
+        if "stash failed" in err:                             # git cannot look behind a link that stands where it holds files
+            links = sorted({q for p in run(root, "ls-files", "-z").stdout.decode("utf-8", "surrogateescape").split("\0") if p
+                            for q in parents_and_self(p)[:-1] if is_link(root / q)})
+            if not links:
+                raise _busy_error()
+            raise RepositoryError("The repository holds files in " + ", ".join(links[:5]) + ", but on this computer a link stands there, so the team's "
+                                  "changes cannot be taken in. Put the folder back in its place, then sync again.", "linked_changes", files=links[:50])
         raise RepositoryError(f"The team's changes could not be merged: {_said(r.stderr)}", "git_failed")
+    note = root / ".git" / _OWN_MERGE
     try:
+        os.utime(note)
         open_: list[str] = []
         rows: dict[str, dict[int, tuple[str, str]]] = {}
         for rec in run(root, "ls-files", "-u", "-z").stdout.decode("utf-8", "surrogateescape").split("\0"):
@@ -834,9 +863,9 @@ def _merge(root: Path, mine: Optional[str], theirs: str, theirs_man: Optional[di
         for rel, st in rows.items():
             side = {n: _blob(root, oid) for n, (_m, oid) in st.items()}
             for n, commit in ((2, mine), (3, theirs)):
-                if n in side:                                 # after a rename git's "side" can be a half-merged file with <<<<<<< in it
+                if _MARKERS.search(side.get(n) or b""):       # after a rename git's "side" can be a half-merged file with <<<<<<< in it
                     own = _blob(root, f"{commit}:{rel}")
-                    side[n] = side[n] if own is None else own
+                    side[n] = own if own is not None and not _MARKERS.search(own) else side[n]
             plain = all(m in ("100644", "100755") for m, _o in st.values()) and not passes_link(root, root / rel)
             done: Optional[bytes] = None
             remove = False
@@ -875,6 +904,7 @@ def _merge(root: Path, mine: Optional[str], theirs: str, theirs_man: Optional[di
             if done is not None:
                 atomic_write(root / rel, done, root=root, mode=0o755 if st.get(2, st.get(3, ("", "")))[0] == "100755" else 0o644)
                 run(root, "add", "--", f":(top,literal){rel}")
+                os.utime(note)
             elif remove:
                 run(root, "rm", "-q", "-f", "--", f":(top,literal){rel}")
             else:

@@ -1237,6 +1237,20 @@ class ProjectsTeamReviewE2E(ProjectsTeamE2E):
             self.assertIn("OWNER", (mate / "plan-a.md").read_text())
             self.assertIn("MATE", (mate / "new.md").read_text())
 
+    def test_a_correction_nobody_disputed_survives_a_settled_rename(self):
+        with self._ctx() as c:
+            root = self._new(c)
+            lines = [f"line {i}\n" for i in range(30)]
+            (root / "a.md").write_text("".join(lines))
+            self._share(c)
+            mate = self._join(c)
+            (root / "a.md").write_text("".join(lines[:20] + ["corrected\n"] + lines[21:]))
+            (root / "new.md").write_text("something else\n")
+            (mate / "a.md").rename(mate / "new.md")
+            self._sync(c)
+            self._sync(c, {"prefer": "mine"}, mate=True)
+            self.assertIn("corrected", (mate / "new.md").read_text())
+
     def test_links_and_package_folders_never_stop_a_save(self):
         with self._ctx() as c:
             root = self._new(c)
@@ -1248,9 +1262,9 @@ class ProjectsTeamReviewE2E(ProjectsTeamE2E):
                 (root / d).mkdir(parents=True)
                 (root / d / "x").symlink_to("/usr/bin/env")
             (root / "a.txt").write_text("a")
-            for _ in range(2):
+            for want in (["data", ".venv/", "node_modules/"], ["data"]):
                 r = self._sync(c)
-                self.assertEqual([x["path"] for x in r["left_out"]], ["data"])
+                self.assertEqual([x["path"] for x in r["left_out"]], want)
                 self.assertEqual((r["unsaved"], r["stays_here"]), (0, 1))
             tracked = _git(root, "ls-files").splitlines()
             self.assertTrue("a.txt" in tracked and not [x for x in tracked if "venv" in x or "node_modules" in x or x.startswith("data")])
@@ -1260,8 +1274,51 @@ class ProjectsTeamReviewE2E(ProjectsTeamE2E):
             _git(root, "add", "venv")
             _git(root, "commit", "-qm", "kept")
             (root / "venv" / "more.py").write_text("2")
+            (root / "sub" / "venv").mkdir(parents=True)
+            (root / "sub" / "venv" / "x.py").write_text("3")
             self._sync(c)
-            self.assertIn("venv/more.py", _git(root, "ls-files"))
+            tracked = _git(root, "ls-files").splitlines()
+            self.assertEqual(("venv/more.py" in tracked, "sub/venv/x.py" in tracked), (True, False))
+
+    def test_a_folder_moved_away_and_replaced_by_a_link(self):
+        with self._ctx() as c:
+            root = self._new(c)
+            (root / "data").mkdir()
+            for i in range(3):
+                (root / "data" / f"{i}.csv").write_text(str(i))
+            self._share(c)
+            mate = self._join(c)
+            (mate / "data").rename(self.tmp / "bigdisk")
+            (mate / "data").symlink_to(self.tmp / "bigdisk")
+            (mate / "n").mkdir()
+            (mate / "n" / "s.txt").write_text("s")
+            _git(mate, "add", "n")
+            (mate / "n").rename(self.tmp / "n2")
+            (mate / "n").symlink_to(self.tmp / "n2")
+            (mate / "m.txt").write_text("m")
+            r = self._sync(c, mate=True)
+            self.assertEqual([x["path"] for x in r["left_out"]], ["data", "n"])
+            at = _git(mate, "ls-tree", "-r", "--name-only", "HEAD").splitlines()
+            self.assertTrue("data/0.csv" in at and "m.txt" in at and not [x for x in at if x.startswith("n/") or x == "n"], at)
+            (root / "o.txt").write_text("o")
+            self._sync(c)
+            (mate / "m.txt").write_text("m2")
+            d = self._sync(c, mate=True, want=409)
+            self.assertEqual((d["reason_class"], d["files"]), ("linked_changes", ["data"]))
+            (mate / "data").unlink()
+            (self.tmp / "bigdisk").rename(mate / "data")
+            self._sync(c, mate=True)
+            self.assertTrue((mate / "o.txt").exists())
+
+    def test_many_left_out_paths_fit(self):
+        with self._ctx() as c:
+            root = self._new(c)
+            (root / "env").mkdir()
+            for i in range(30_000):
+                os.symlink("/x", root / "env" / f"a-rather-long-name-of-a-link-in-this-folder-{i:06d}")
+            (root / "a.txt").write_text("a")
+            r = self._post(c, "alpha/repository/save")
+            self.assertEqual((r.status_code, r.json()["files"]), (200, 1), r.text[:300])
 
     def test_an_interrupted_merge_of_ours_is_undone_and_the_users_own_is_not(self):
         with self._ctx() as c:
@@ -1286,6 +1343,22 @@ class ProjectsTeamReviewE2E(ProjectsTeamE2E):
             self.assertTrue((mate / ".git" / "MERGE_HEAD").exists())
             self._sync(c, mate=True)
             self.assertTrue((mate / "o.txt").exists() and (mate / "m.txt").exists() and not (mate / ".git" / "corvin-merge").exists())
+            # cut off again, and this time the person settles it: their work stays
+            (root / "o.txt").write_text("o2")
+            self._sync(c)
+            (mate / "m.txt").write_text("m2")
+            self._post(c, "alpha/repository/save", mate=True)
+            theirs = _git(root, "rev-parse", "HEAD")
+            _git(mate, "fetch", "-q", "origin")
+            with mock.patch.object(R, "run", dies), self.assertRaises(KeyboardInterrupt):
+                R.merge(mate, theirs, project_id="alpha")
+            os.utime(mate / ".git" / "corvin-merge", (1, 1))
+            (mate / "o.txt").write_text("settled by hand")
+            self.assertEqual(self._sync(c, mate=True, want=409)["reason_class"], "git_busy")
+            self.assertEqual((mate / "o.txt").read_text(), "settled by hand")
+            _git(mate, "reset", "-q", "--hard")
+            self._post(c, "alpha/repository/save", mate=True)
+            self.assertFalse((mate / ".git" / "corvin-merge").exists(), "an old note would undo the person's own merge later")
             (mate / ".git" / "MERGE_HEAD").write_text(theirs + "\n")
             self.assertEqual(self._sync(c, mate=True, want=409)["reason_class"], "git_busy")
             self.assertTrue((mate / ".git" / "MERGE_HEAD").exists())
@@ -1321,7 +1394,8 @@ class ProjectsTeamReviewE2E(ProjectsTeamE2E):
             self.assertEqual(self._post(c, "alpha/settings", {"classification": "internal", "confirm": True}, method="put").status_code, 200)
             self._sync(c)
             self._sync(c, mate=True)
-            r = self._post(c, "alpha/settings", {"assistant_access": "write", "confirm": True}, mate=True, method="put")
+            for _ in range(2):
+                r = self._post(c, "alpha/settings", {"assistant_access": "write", "confirm": True}, mate=True, method="put")
             self.assertEqual((r.status_code, c.other.get(f"{_URL}/alpha").json()["classification"]), (200, "confidential"), r.text)
             self._sync(c, mate=True)
             self.assertEqual(self._sync(c)["warnings"], [])

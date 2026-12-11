@@ -140,7 +140,13 @@ def _left_out(root: Path) -> list[dict[str, str]]:
     from core.bundle_common.secrets import scan_bytes, scan_stream  # noqa: PLC0415
     from core.projects import bundle  # noqa: PLC0415
     out: list[dict[str, str]] = []
+    links: set[str] = set()
     for rel in R.changed_paths(root):
+        if passes_link(root, root / rel):                     # the link itself, once - not every file the repository holds at its place
+            rel = next(q for q in R.parents_and_self(rel) if is_link(root / q))
+            if rel in links:
+                continue
+            links.add(rel)
         why = _stays_here(root, rel)
         if why:
             out.append({"path": rel, "reason": why})
@@ -190,13 +196,26 @@ def _stop_ignoring_docs(text: str) -> str:
 _GENERATED = ("__pycache__/", ".venv/", "venv/", "node_modules/", ".DS_Store", "Thumbs.db", "desktop.ini")
 
 
+def _ignore_generated(root: Path) -> list[str]:
+    """Give generated files a line in .gitignore. Returns the package folders newly left out, so the person is told."""
+    changed, new = R.changed_paths(root), []
+    for name in _GENERATED:
+        part = name.rstrip("/")
+        at = {q for p in changed for q in R.parents_and_self(p) if q.rpartition("/")[2] == part}
+        if not at:
+            continue
+        lines = [name]
+        if name.endswith("/") and name != "__pycache__/" and R.out(root, "ls-files", "--", f":(top,glob)**/{name}**"):
+            # this project keeps one in the repository on purpose: leave out only the others
+            lines = ["/" + re.sub(r"([\\*?\[\]!# ])", r"\\\1", q) + "/" for q in sorted(at) if not R.out(root, "ls-files", "--", f":(top,literal){q}")]
+        added = [x for x in lines if _edit_lines(root, ".gitignore", lambda t, n=x: t if n in t.splitlines() else t + ("" if not t or t.endswith("\n") else "\n") + n + "\n")]
+        if name in (".venv/", "venv/", "node_modules/"):
+            new += added
+    return new
+
+
 def _ignore_machine_local(root: Path) -> None:
     """``.corvin/local/`` and ``.mcp.json`` carry this computer's paths; a project Corvin did not create may not leave them out yet."""
-    found = {part for p in R.changed_paths(root) for part in p.split("/")}
-    for name in (n for n in _GENERATED if n.rstrip("/") in found):
-        if name.endswith("/") and R.out(root, "ls-files", "--", f":(top,glob)**/{name}**"):
-            continue                                          # this project keeps it in the repository on purpose
-        _edit_lines(root, ".gitignore", lambda t, n=name: t if n in t.splitlines() else t + ("" if not t or t.endswith("\n") else "\n") + n + "\n")
     need = [pat for pat, probe in ((".corvin/local/", ".corvin/local/x"), (".mcp.json", ".mcp.json"))
             if R.run(root, "check-ignore", "-q", "--no-index", probe, check=False).returncode == 1 and not R.out(root, "ls-files", "--", probe)]
     if not need:
@@ -262,10 +281,13 @@ def _save(tenant_id: str, project_id: str, root: Path, man: dict[str, Any], mess
     if (root / ".git").is_dir():
         R.branch(root)                      # a commit made on no branch would disappear from the folder at the next switch
     joined = _one_repository(tenant_id, root, man)
+    generated = _ignore_generated(root)
     left = _left_out(root)
-    n = len([p for p in R.changed_paths(root) if not any(p == x["path"] for x in left)])
+    names = {x["path"].rstrip("/") for x in left}
+    n = len([p for p in R.changed_paths(root) if not names & set(R.parents_and_self(p))])
     text = manifest.one_line(message or "", 200) or "project: save"
     sha = R.commit_all(root, text, leave_out=[x["path"] for x in left])
+    left += [{"path": x, "reason": "installed packages; it now has a line in .gitignore"} for x in generated]
     return {"saved": sha, "files": n if sha else 0, "left_out": left, "joined_commits": joined}
 
 

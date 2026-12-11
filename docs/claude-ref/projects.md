@@ -255,9 +255,10 @@ own finished changes. Everything else is committed by Save.
 * **Renames.** A file a teammate puts into a folder the other one renames stays where it was put (`merge.directoryRenames=false`). A file
   without a common version is never removed by "my / the team's version"; one file renamed to two names is kept under both.
 * **The host refuses an upload** (protected branch, size limit): 409 `remote_refused` with the host's own words; the work stays saved here.
-* **An interrupted merge** (a restart) is undone by the next Save or Sync: `.git/corvin-merge` says that it was Corvin's own.
-* **Generated files** (`__pycache__/`, `.venv/`, `venv/`, `node_modules/`, `.DS_Store`, `Thumbs.db`, `desktop.ini`) get a line in `.gitignore` at the first save that meets one (a folder the repository already
-  holds files of is kept).
+* **An interrupted merge** (a restart) is undone by the next Save or Sync: `.git/corvin-merge` says that it was Corvin's own. If a file
+  was changed since, it is the person's to finish (409 `git_busy`).
+* **Generated files** (`__pycache__/`, `.venv/`, `venv/`, `node_modules/`, `.DS_Store`, `Thumbs.db`, `desktop.ini`) get a line in `.gitignore` at the first save that meets one (a package folder the repository already
+  holds files of is kept); a newly left out package folder is named once in `left_out`.
 * **An address Corvin cannot sync with** (`address_problem`: a local path, a password in it) blocks Sync only; Save works and the address
   can be changed. Changing it forgets what was uploaded to the old one.
 * **Protection in a team.** A stricter data class from the team applies here too; a less strict one does not. What the assistant may do

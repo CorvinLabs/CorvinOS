@@ -2770,17 +2770,17 @@ def set_settings(tenant_id: str, project_id: str, *, classification: Optional[st
         raise ProjectsError(f"assistant_access must be one of {manifest.ACCESS}")
     cur = _protection_of(tenant_id, project_id, man)
     old_cls, old_acc = cur["classification"], cur["assistant_access"]
-    if (new_cls, new_acc) == (old_cls, old_acc):
-        # nothing changes in the record; project.yaml is rewritten only if it no longer matches it (hand edit - the health check
-        # "protection" tells the user to save the protection to fix exactly this)
-        if manifest.classification_of(man) != new_cls or manifest.access_of(man) != new_acc:
-            _audit(tenant_id, "project.settings_changed", project_id=project_id, classification=new_cls, access=new_acc)
-            manifest.write(root, {**man, "classification": new_cls, "assistant_access": new_acc})
-        return get_project(tenant_id, project_id)
     # a shared project.yaml gets only what was asked for: this computer's stricter class is not the team's
     shared = bool(man.get("repository"))
     wanted = {k: v for k, v, asked in (("classification", new_cls, classification), ("assistant_access", new_acc, assistant_access))
               if asked is not None or not shared}
+    if (new_cls, new_acc) == (old_cls, old_acc):
+        # nothing changes in the record; project.yaml is rewritten only if it no longer matches it (hand edit - the health check
+        # "protection" tells the user to save the protection to fix exactly this)
+        if {**man, **wanted} != man and (manifest.classification_of(man) != new_cls or manifest.access_of(man) != new_acc):
+            _audit(tenant_id, "project.settings_changed", project_id=project_id, classification=new_cls, access=new_acc)
+            manifest.write(root, {**man, **wanted})
+        return get_project(tenant_id, project_id)
     lowers = manifest.CLASSES.index(new_cls) < manifest.CLASSES.index(old_cls)
     raises = old_acc == "read" and new_acc == "write"
     if (lowers or raises) and not confirm:

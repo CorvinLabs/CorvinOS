@@ -229,7 +229,10 @@ export function ProtectionSection({ d, csrf, onChanged }: { d: ProjectDetail; cs
   const drifted = (health.data?.checks ?? []).some((c) => c.id === "protection" && !c.ok);
   const dirty = cls !== curCls || acc !== curAcc || drifted;
   const mut = useMutation({
-    mutationFn: (confirm: boolean) => setProjectSettings(d.id, { classification: cls, assistant_access: acc, confirm }, csrf),
+    // only what was changed: in a shared project the other value is the team's, not this computer's. Nothing changed = rewrite the file
+    mutationFn: (confirm: boolean) => setProjectSettings(d.id, {
+      ...(cls !== curCls || acc === curAcc ? { classification: cls } : {}), ...(acc !== curAcc || cls === curCls ? { assistant_access: acc } : {}), confirm,
+    }, csrf),
     onSuccess: () => {
       setAsk(false); setMsg("Saved. A chat that has this project attached picks it up with its next message."); onChanged();
       void qc.invalidateQueries({ queryKey: ["projects", "health", d.id] });
