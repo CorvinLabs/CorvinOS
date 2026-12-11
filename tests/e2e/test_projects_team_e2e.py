@@ -819,10 +819,15 @@ class ProjectsTeamReviewE2E(ProjectsTeamE2E):
 
     def test_an_address_corvin_cannot_use_never_blocks_saving(self):
         from core.projects import repository as R
-        self.assertEqual(R.parse_remote("work:team/x.git")[1], "work")
-        for bad in ("C:/x/y.git", "c:x", "ext::sh -c x", "-work:x", "/srv/x.git"):
+        for bad in ("C:/x/y.git", "c:x", "ext::sh -c x", "-work:x", "/srv/x.git", "work:team/x.git", "https:/github.com/t/p", "file:/srv/x",
+                    "localhost:3000/t/p.git"):
             with self.assertRaises(R.RepositoryError, msg=bad):
                 R.parse_remote(bad)
+        for tok in ("oauth2:glpat-abc@gitlab.invalid/t/p.git", "glpat-abc@gitlab.invalid:t/p.git", "ssh://ghp_abc@github.com/t/p", "https:/u:tok@h/t/p"):
+            with self.assertRaises(R.RepositoryError, msg=tok) as e:
+                R.parse_remote(tok)
+            self.assertEqual(e.exception.reason_class, "remote_password", tok)
+            self.assertFalse(any(x in R.shown(tok) for x in ("glpat", "ghp_", "tok")), R.shown(tok))
         with self._ctx() as c:
             root = self._new(c)
             _git(root, "remote", "add", "origin", "https://me:hunter22@example.org/t/p.git")
@@ -856,7 +861,7 @@ class ProjectsTeamReviewE2E(ProjectsTeamE2E):
             _git(b, "fetch", "-q", str(a), "HEAD:refs/remotes/origin/main")
             head = _git(b, "rev-parse", "HEAD")
             with self.assertRaises(R.RepositoryError) as e:
-                R.merge(b, _git(a, "rev-parse", "HEAD"), project_id="second")
+                R.refuse_other_project(b, _git(a, "rev-parse", "HEAD"), "second")
             self.assertEqual((e.exception.reason_class, e.exception.extra["other_id"]), ("other_id", "first"))
             self.assertIn("Join a project", str(e.exception))
             self.assertEqual((_git(b, "rev-parse", "HEAD"), _git(b, "status", "--porcelain")), (head, ""))
@@ -978,6 +983,112 @@ class ProjectsTeamReviewE2E(ProjectsTeamE2E):
                 change("_default", "alpha")
             self.assertEqual(_git(root, "log", "-1", "--format=%s"), "project: test")
             self.assertEqual(_git(root, "ls-files", "--", "private.dat"), "")
+
+    # ── review round 3 ─────────────────────────────────────────────────────
+
+    def test_a_folder_becomes_a_file_and_the_other_way_round(self):
+        with self._ctx() as c:
+            root = self._new(c)
+            (root / "tool").mkdir()
+            (root / "tool" / "a.py").write_text("a")
+            self._share(c)
+            mate = self._join(c)
+            shutil.rmtree(root / "tool")
+            (root / "tool").write_text("now a file")
+            self._sync(c)
+            # something that is only here stands in that folder: named, untouched
+            (mate / ".git" / "info").mkdir(exist_ok=True)
+            (mate / ".git" / "info" / "exclude").write_text("own.dat\n")
+            (mate / "tool" / "own.dat").write_text("only here")
+            (mate / "x.txt").write_text("x")
+            self.assertEqual(self._sync(c, mate=True, want=409)["files"], ["tool/own.dat"])
+            self.assertEqual((mate / "tool" / "own.dat").read_text(), "only here")
+            (mate / "tool" / "own.dat").unlink()
+            self._sync(c, mate=True)
+            self.assertEqual((mate / "tool").read_text(), "now a file")
+            self._sync(c)
+            # both new, one a folder and one a file: no guess, nothing changed, a way out
+            (root / "plan").write_text("file")
+            (mate / "plan").mkdir()
+            (mate / "plan" / "p.txt").write_text("p")
+            self._sync(c)
+            for body in ({}, {"prefer": "mine"}, {"prefer": "team"}):
+                d = self._sync(c, body, mate=True, want=409)
+                self.assertEqual((d["reason_class"], d["files"]), ("file_in_the_way", ["plan"]))
+                self.assertEqual((_git(mate, "status", "--porcelain"), (mate / "plan" / "p.txt").read_text()), ("", "p"))
+            (mate / "plan").rename(mate / "plan-mate")
+            self._sync(c, mate=True)
+            self.assertEqual(((mate / "plan").read_text(), (mate / "plan-mate" / "p.txt").read_text()), ("file", "p"))
+
+    def test_a_new_number_skips_files_that_are_only_here_and_ignores_file_names(self):
+        with self._ctx() as c:
+            root = self._new(c)
+            self._share(c)
+            mate = self._join(c)
+            key = "sk-" + "ant-api03-" + "A1b2C3d4" * 10
+            for d in (root / "docs", mate / "docs"):
+                self._new_entry(d, "task", "Same time", "--epic", "E-001", "--dod", "x")
+            mine = next((mate / "docs" / "kb" / "tasks").glob("T-0002*"))
+            hidden = mine.with_name(mine.name.replace("T-0002", "T-0003"))
+            hidden.write_text(mine.read_text().replace("T-0002", "T-0003").replace("uid: 0", "uid: 1") + key + "\n")
+            (mate / "docs" / "T-20261108-log.md").write_text("a log\n")
+            (mate / "docs" / "E-2026-invoice.pdf").write_text("x")
+            self._sync(c)
+            before = hidden.read_text()
+            r = self._sync(c, mate=True)
+            self.assertIn("T-0002 is now T-0004", " ".join(r["warnings"]))
+            self.assertEqual((hidden.read_text(), [x["path"] for x in r["left_out"]]), (before, [hidden.relative_to(mate).as_posix()]))
+
+    def test_the_teams_address_is_written_once_and_the_project_file_carries_it(self):
+        with self._ctx() as c:
+            root = self._new(c)
+            url = self._share(c)
+            self.assertIn(url, _git(root, "show", "origin/main:project.yaml"))
+            mate = self._join(c)
+            other = url.replace("127.0.0.1", "localhost")                  # another way to the same repository
+            _git(mate, "config", "remote.origin.url", other)
+            for i in range(2):
+                (mate / "m.txt").write_text(str(i))
+                self._sync(c, {"confirm": other}, mate=True)
+                (root / "r.txt").write_text(str(i))
+                self._sync(c)
+            self.assertEqual(_git(root, "log", "--format=%s", "--", "project.yaml").splitlines().count("project: the team's repository"), 1)
+            with mock.patch.dict(os.environ, MATE):
+                self.assertIn(url, c.other.get(f"{_URL}/alpha/project-file").text)
+            # an address nobody reached is never in the shared file; the team really moves: it is
+            bad, new = "http://127.0.0.1:1/t/p.git", self.server.new("moved.git")
+            for u, want in ((bad, 409), (new, 200)):
+                self._post(c, "alpha/repository", {"url": u}, method="put")
+                self._sync(c, {"confirm": u}, want=want)
+            self.assertNotIn(bad, _git(root, "log", "-p", "--all"))
+            self.assertIn(new, _git(root, "show", "origin/main:project.yaml"))
+
+    def test_a_host_that_refuses_is_quoted_and_the_work_stays_here(self):
+        with self._ctx() as c:
+            root = self._new(c)
+            self._share(c)
+            hook = self.server.root / "alpha.git" / "hooks" / "pre-receive"
+            hook.parent.mkdir(exist_ok=True)
+            hook.write_text("#!/bin/sh\necho 'GH006: Protected branch, use a pull request' >&2\nexit 1\n")
+            hook.chmod(0o755)
+            (root / "n.txt").write_text("n")
+            d = self._sync(c, want=409)
+            self.assertEqual(d["reason_class"], "remote_refused", d)
+            self.assertIn("use a pull request", d["message"])
+            self.assertIn("n.txt", _git(root, "ls-files"))
+
+    def test_small_findings_of_round_three(self):
+        from core.projects import repository as R
+        reg = lambda *rows: ("# h\nmembers:\n" + "".join(f"- {{member_id: M-000{n}, github_login: {l}, active: {a}}}\n" for n, l, a in rows)).encode()  # noqa: E731
+        got = R._members(R._merge_members(reg((1, "ann", "false")), reg((1, "ann", "true"), (2, "bob", "true")), reg((1, "ann", "false"), (3, "cid", "true"))))
+        self.assertEqual({k: v["active"] for k, v in got.items()}, {"M-0001": True, "M-0002": True, "M-0003": True})
+        with self._ctx() as c:
+            root = self._new(c)
+            (root / "img").mkdir()
+            (root / "img" / ".DS_Store").write_bytes(b"\0\1")
+            self._post(c, "alpha/repository/save")
+            self._post(c, "alpha/repository/save")
+            self.assertEqual(((root / ".gitignore").read_text().splitlines().count(".DS_Store"), _git(root, "ls-files", "img")), (1, ""))
 
     def test_the_cleanup_of_an_interrupted_join_takes_only_its_own_folder(self):
         with self._ctx() as c:

@@ -3305,7 +3305,7 @@ def _attached_project_block(sess: "WebChatSession") -> str:
             return ""
         can = (f"You may create and change files in it. The project is complete in its own git repository (code, knowledge base, tasks), so when "
                f"a change is finished, commit exactly the files you changed there with one clear message "
-               f"(`git -C {shlex.quote(str(att['add_dir']))} commit -m \"...\" -- <files>`). Never commit passwords or keys, and never push: the user "
+               f"(`git -C {shlex.quote(str(att['add_dir']))} add -- <files>`, then the same with `commit -m \"...\" -- <files>`). Never commit passwords or keys, and never push: the user "
                f"does that with 'Sync with team' on the project's page." if att.get("access") == "write"
                else "It is read-only for you: read it, but do not try to change its files.")
         root = att["add_dir"]

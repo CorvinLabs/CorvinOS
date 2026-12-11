@@ -245,7 +245,11 @@ own finished changes. Everything else is committed by Save.
   anything is written and answers 409 `file_in_the_way` with the names (also for a file that needs a new number but holds changes a
   save left out).
 * **Two people added the same existing repository separately.** Their project ids differ: 409 `other_id` says to remove the own entry
-  and join by address.
+  and join by address. Asked before anything is renumbered.
+* **The team's address** stands in `project.yaml` (`repository`) after the first sync that reached it (`_name_repository`); it changes only
+  with the first sync to a new address, so two people with two spellings never rewrite it in turns. The project file carries it.
+* **The host refuses an upload** (protected branch, size limit): 409 `remote_refused` with the host's own words; the work stays saved here.
+* **Generated files** (`__pycache__/`, `.DS_Store`, `Thumbs.db`, `desktop.ini`) get a line in `.gitignore` at the first save that meets one.
 * **An address Corvin cannot sync with** (`address_problem`: a local path, a password in it) blocks Sync only; Save works and the address
   can be changed. Changing it forgets what was uploaded to the old one.
 * **Protection in a team.** A stricter data class from the team applies here too; a less strict one does not. What the assistant may do
@@ -255,7 +259,7 @@ own finished changes. Everything else is committed by Save.
   uploaded; L35 egress rules apply; a redirect is not followed; a credential in the new commits is 409 `secret_in_history` before anything is sent.
 * **The project's own git configuration never steers a transport.** Fetch and push run in a throw-away git directory that borrows the
   object store; only the operator's global configuration (their credentials) applies. Allowed addresses: https, http, ssh,
-  `user@host:path`, `alias:path` from the ssh configuration; a password is refused and a user name in an http(s) address is dropped (it can be a token). Git LFS repositories are refused (409 `git_filter`).
+  `user@host:path` - no `alias:path` (only this computer's ssh configuration knows the host, and a token pasted without `https://` looks like it); a password or token is refused and a user name in an http(s) address is dropped (it can be a token). Git LFS repositories are refused (409 `git_filter`).
 * **Boundary:** Save does not check that code works, and the credential scan finds known shapes only. A pre-push hook of the project does
   not run. Corvin itself (`corvin`) is not joined: its knowledge base is private, its code is public.
 

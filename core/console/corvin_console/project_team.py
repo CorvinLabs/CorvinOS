@@ -184,10 +184,15 @@ def _stop_ignoring_docs(text: str) -> str:
     return text[:a] + "".join(ln for ln in text[a:b].splitlines(keepends=True) if ln.strip() != "docs/") + text[b:]
 
 
+#: what the interpreter or the desktop writes per computer: in a shared repository it only gets in a teammate's way
+_GENERATED = ("__pycache__/", ".DS_Store", "Thumbs.db", "desktop.ini")
+
+
 def _ignore_machine_local(root: Path) -> None:
     """``.corvin/local/`` and ``.mcp.json`` carry this computer's paths; a project Corvin did not create may not leave them out yet."""
-    if any("__pycache__/" in p for p in R.changed_paths(root)):          # generated per computer, and it repeats what the source holds
-        _edit_lines(root, ".gitignore", lambda t: t if "__pycache__/" in t.splitlines() else t + ("" if not t or t.endswith("\n") else "\n") + "__pycache__/\n")
+    found = {part for p in R.changed_paths(root) for part in p.split("/")}
+    for name in (n for n in _GENERATED if n.rstrip("/") in found):
+        _edit_lines(root, ".gitignore", lambda t, n=name: t if n in t.splitlines() else t + ("" if not t or t.endswith("\n") else "\n") + n + "\n")
     need = [pat for pat, probe in ((".corvin/local/", ".corvin/local/x"), (".mcp.json", ".mcp.json"))
             if R.run(root, "check-ignore", "-q", "--no-index", probe, check=False).returncode == 1 and not R.out(root, "ls-files", "--", probe)]
     if not need:
@@ -223,16 +228,23 @@ def _one_repository(tenant_id: str, root: Path, man: dict[str, Any]) -> int:
     R.keep_both_kb_logs(root)
     new = {k: v for k, v in man.items() if k != "tenant"}
     new["docs_mode"] = "plain"
-    url = R.remote_of(root)
-    if url is not None:
-        with contextlib.suppress(R.RepositoryError):
-            url, _host = R.parse_remote(url)
-            here = new.get("repository") or {}
-            if not R.same_remote(str(here.get("url")), url):         # https and ssh name the same place: no rewriting in turns
-                new["repository"] = {"url": url, "branch": R.branch(root)}
     if new != man:
         manifest.write(root, new)
     return joined
+
+
+def _name_repository(root: Path, url: str, br: str, *, first: bool) -> None:
+    """Say in the shared project.yaml where the team's repository is, once this computer really reached it. An entry that is there stays:
+    two people may use two addresses of one repository, and would rewrite it in turns. ``first``: the first sync to this address - the
+    team moves."""
+    man = manifest.load(root)
+    try:
+        here = R.parse_remote((man.get("repository") or {}).get("url"))[0]
+    except R.RepositoryError:
+        here = None
+    if here is None or (first and not R.same_remote(here, url)):
+        manifest.write(root, {**man, "repository": {"url": url, "branch": br}})
+        R.commit_paths(root, [manifest.FILE], "project: the team's repository")
 
 
 def _save(tenant_id: str, project_id: str, root: Path, man: dict[str, Any], message: Optional[str]) -> dict[str, Any]:
@@ -373,6 +385,7 @@ def sync(tenant_id: str, project_id: str, *, confirm: Optional[str] = None, pref
                 raise Conflict("This project stores files with Git LFS, which Corvin does not upload. Sync it in your own terminal.", "git_filter")
             br = R.branch(root)
             received, uploaded, warnings = False, 0, []
+            first = R.ahead(root, br) is None
             for attempt in range(3):
                 try:
                     theirs = R.fetch(root, url, br)
@@ -381,6 +394,7 @@ def sync(tenant_id: str, project_id: str, *, confirm: Optional[str] = None, pref
                         raise
                     continue
                 if theirs is not None:
+                    R.refuse_other_project(root, theirs, project_id)
                     renamed = R.renumber_ours(root, theirs)
                     if renamed:
                         warnings.append("A teammate used the same numbers first: " + ", ".join(f"your {a} is now {b}" for a, b in renamed) + ".")
@@ -395,6 +409,7 @@ def sync(tenant_id: str, project_id: str, *, confirm: Optional[str] = None, pref
                         warnings.append("You and a teammate changed the same project setting; the team's counts: " + ", ".join(m["team_wins"]) + ".")
                     if m["manifest_kept"]:
                         warnings.append("A teammate's project.yaml could not be used; yours was kept.")
+                _name_repository(root, url, br, first=first)
                 mine = R.head(root)
                 if mine == theirs:
                     break
@@ -425,6 +440,8 @@ def project_file(tenant_id: str, project_id: str) -> tuple[str, str]:
         url, _host = R.parse_remote(url)
         if _shared_to(tenant_id, project_id) != url or R.ahead(root, R.branch(root)) is None:
             raise Conflict("Sync the project once first, so your teammates find it in the repository.", "not_shared")
+        with contextlib.suppress(R.RepositoryError):          # the address the team agreed on, not this person's own spelling of it
+            url, _host = R.parse_remote((man.get("repository") or {}).get("url"))
         data = {"corvin_project": PROJECT_FILE_VERSION, "id": project_id, "title": man.get("title") or project_id,
                 "repository": {"url": url, "branch": R.branch(root)}}
     head = ("# Corvin project file. To get this project: open Corvin > Projects > Join a project and choose this file.\n"

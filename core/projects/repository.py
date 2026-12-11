@@ -33,8 +33,9 @@ MAX_FILE_BYTES = 95 * 1024 * 1024
 _OID = re.compile(r"^[0-9a-f]{40}(?:[0-9a-f]{24})?$")
 _HOST = r"(?:[A-Za-z0-9](?:[A-Za-z0-9.-]{0,252}[A-Za-z0-9])?|\[[0-9A-Fa-f:.]+\])"
 _URL = re.compile(r"^(https?|ssh)://(?:([A-Za-z0-9._-]{1,64})@)?(" + _HOST + r")(?::(\d{1,5}))?(/[^\s\x00-\x1f\\]*)$")
-#: ``git@host:path``, or ``alias:path`` with a host name from the operator's ssh configuration (two letters at least: ``C:`` is a drive)
-_SCP = re.compile(r"^(?:([A-Za-z0-9._][A-Za-z0-9._-]{0,63})@)?(" + _HOST + r"):(?!//)([^\s\x00-\x1f\\:-][^\s\x00-\x1f\\]*)$")
+#: ``git@host:path``. The user is required: ``alias:path`` names a host only this computer's ssh configuration knows - a teammate cannot
+#: use it, the network rules cannot judge it, and a token pasted without ``https://`` looks just like it
+_SCP = re.compile(r"^([A-Za-z0-9._][A-Za-z0-9._-]{0,63})@(" + _HOST + r"):([^\s\x00-\x1f\\:-][^\s\x00-\x1f\\]*)$")
 _BRANCH = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._/-]{0,199}$")
 
 
@@ -56,7 +57,7 @@ def parse_remote(raw: object) -> tuple[str, str]:
     if not s:
         raise RepositoryError("Enter the address of the repository, for example https://github.com/team/project.git.", "remote_invalid")
     if len(s) <= 500:
-        if re.match(r"^[a-z]+://[^/@\s]*:[^/@\s]*@", s):
+        if re.match(r"^(?:[a-z]+:/+)?[^/@\s]*:[^/@\s]*@", s) or re.match(r"^(?:ssh://)?(?:gh[a-z]_|github_pat_|gl[a-z]+-)[^@/]*@", s):
             raise RepositoryError("The address contains a password or token. Remove it; git on this computer signs in with its own "
                                   "stored access.", "remote_password")
         m = _URL.match(s)
@@ -66,7 +67,7 @@ def parse_remote(raw: object) -> tuple[str, str]:
         if m and ".." not in m.group(5).split("/") and len(m.group(5)) > 1 and (not m.group(4) or 0 < int(m.group(4)) < 65536):
             return s, m.group(3).strip("[]").lower()
         m = _SCP.match(s)
-        if m and ".." not in m.group(3).split("/") and (m.group(1) or len(m.group(2)) > 1):
+        if m and ".." not in m.group(3).split("/"):
             return s, m.group(2).strip("[]").lower()
     raise RepositoryError("This is not a repository address Corvin can use. It starts with https:// or looks like "
                           "git@host:team/project.git.", "remote_invalid")
@@ -173,7 +174,7 @@ def remote_of(root: Path) -> Optional[str]:
 
 def shown(url: str) -> str:
     """An address as it may be shown: never with the name or password a person put in front of the host."""
-    return re.sub(r"^([a-z]+://)[^/@]*@", r"\1", url)
+    return re.sub(r"^([a-z]+:/+)?[^/@]*@", lambda m: m.group(1) or "", url)
 
 
 def set_remote(root: Path, url: str) -> None:
@@ -358,6 +359,10 @@ def _explain(stderr: bytes, host: str) -> RepositoryError:
     if any(x in t for x in ("could not resolve host", "could not resolve hostname", "connection refused", "timed out", "unable to connect",
                             "failed to connect", "network is unreachable")):
         return RepositoryError(f"{host} cannot be reached from this computer.", "remote_unreachable")
+    if "[remote rejected]" in t:                              # the host's own rule (a protected branch, a size limit): its words say what to do
+        said = " ".join(ln.strip()[7:].strip() for ln in stderr.decode("utf-8", "replace").splitlines() if ln.strip().startswith("remote:"))
+        return RepositoryError(f"{host} refused the upload" + (f": {manifest.one_line(said, 400)}" if said.strip() else " and gave no reason.")
+                               + " Your work is saved on this computer.", "remote_refused")
     if any(x in t for x in ("[rejected]", "non-fast-forward", "fetch first", "stale info")):
         return RepositoryError("Someone else saved at the same moment.", "remote_moved")
     if any(x in t for x in ("authentication failed", "could not read username", "could not read password", "permission denied", "403", "401",
@@ -478,7 +483,7 @@ def _members(data: Optional[bytes]) -> dict[str, dict[str, Any]]:
 
 
 def _merge_members(base: Optional[bytes], ours: bytes, theirs: bytes) -> Optional[bytes]:
-    """Both sides' team members. A person erased on one side is erased (GDPR Art. 17), one set inactive stays inactive."""
+    """Both sides' team members. A person erased on one side is erased (GDPR Art. 17)."""
     b, o, t = _members(base), _members(ours), _members(theirs)
     if not o or not t:
         return None
@@ -489,7 +494,7 @@ def _merge_members(base: Optional[bytes], ours: bytes, theirs: bytes) -> Optiona
             continue
         gone = next((x for x in (o[mid], t[mid]) if x.get("erased")), None)
         row = gone or _merge_keys(b.get(mid) or {}, o[mid], t[mid], lambda _c: 0)
-        if not gone and False in (o[mid].get("active", True), t[mid].get("active", True)):
+        if not gone and mid not in b and False in (o[mid].get("active", True), t[mid].get("active", True)):
             row["active"] = False
         rows.append(row)
     head_ = "".join(ln for ln in theirs.decode("utf-8").splitlines(keepends=True) if ln.startswith("#"))
@@ -512,9 +517,16 @@ def renumber_ours(root: Path, theirs: str) -> list[tuple[str, str]]:
         m = re.match(r"([A-Z]+)-(\d+)", word)
         if m:
             used[m.group(1)] = max(used.get(m.group(1), 0), int(m.group(2)))
-    for commit in (mine, theirs):
-        for name in out(root, "ls-tree", "-r", "--name-only", "-z", commit, "--", "docs").split("\0"):
-            see(name.rsplit("/", 1)[-1])
+    # the entries of both sides by their id line, not by file name: E-2026-invoice.md is nobody's epic
+    ids = r"^id: *['\"]?(ADR|CONCEPT|IDEA|PLAN|REVIEW|NOTE|I|E|T)-[0-9]+"
+    for ln in run(root, "grep", "-h", "-E", "-e", ids, mine, theirs, "--", ":(top,glob)docs/**/*.md", check=False).stdout.decode("utf-8", "replace").splitlines():
+        see(ln[3:].strip().strip("'\""))
+    unsaved = set(changed_paths(root))
+    for rel in (x for x in unsaved if x.startswith("docs/") and x.endswith(".md") and not passes_link(root, root / x) and (root / x).is_file()):
+        with (root / rel).open("rb") as fh:                   # a file a save left out has its number too
+            i = re.search(rb"(?m)" + ids.encode(), fh.read(4096))
+        if i:
+            see(i.group(0)[3:].decode().strip().strip("'\""))
     for word in [*taken, *(i for i, _u in ours_new.values())]:
         see(word)
 
@@ -540,7 +552,6 @@ def renumber_ours(root: Path, theirs: str) -> list[tuple[str, str]]:
     if not new_id:
         return []
     word = re.compile(r"(?<![\w-])(" + "|".join(map(re.escape, sorted(new_id, key=len, reverse=True))) + r")(?!\w)")
-    unsaved = set(changed_paths(root))
     touched = run(root, "diff", "--name-only", "--no-renames", "--diff-filter=AM", "-z", base, mine, "--", "docs").stdout.decode("utf-8", "surrogateescape").split("\0")
     todo: list[tuple[str, str, bytes]] = []
     for rel in (x for x in touched if x.endswith((".md", ".yaml", ".yml")) or x == _KB_LOG):
@@ -564,6 +575,9 @@ def renumber_ours(root: Path, theirs: str) -> list[tuple[str, str]]:
                 raise RepositoryError(f"{rel} needs a new number, because a teammate used the same one first, but it holds changes that were "
                                       "not saved (a save leaves out what looks like a password). Take that out of the file, then sync again.",
                                       "file_in_the_way", files=[rel])
+            if target != rel and os.path.lexists(root / target):
+                raise RepositoryError(f"{rel} needs a new number, because a teammate used the same one first, but there is a file {target} "
+                                      "already that is not in the repository. Rename or move that one, then sync again.", "file_in_the_way", files=[target])
             todo.append((rel, target, fresh.encode("utf-8", "surrogateescape")))
     for rel, target, data in todo:
         atomic_write(root / target, data, root=root)
@@ -601,9 +615,11 @@ def in_the_way(root: Path, theirs: str) -> list[str]:
         else:
             if not os.path.lexists(p):
                 continue
-            if not is_link(p) and p.is_dir():
-                if any(p.iterdir()):
-                    found.append(rel)
+            if not is_link(p) and p.is_dir():                 # our folder where they have a file: only what git does not hold is in danger
+                for at, dirs, names in os.walk(p):
+                    sub = Path(at).relative_to(root).as_posix()
+                    found += [x for x in (f"{sub}/{n}" for n in (*names, *(d for d in dirs if is_link(Path(at) / d)))) if x not in tracked][:50]
+                    dirs[:] = [d for d in dirs if not is_link(Path(at) / d)]
             elif is_link(p) or p.stat().st_size > MAX_FILE_BYTES or p.read_bytes() != _blob(root, f"{theirs}:{rel}"):
                 found.append(rel)
     return sorted(set(found))
@@ -661,6 +677,20 @@ def _other_id(data: bytes, project_id: str) -> Optional[str]:
     return pid if pid != project_id else None
 
 
+def refuse_other_project(root: Path, theirs: str, project_id: str) -> None:
+    """Two people added the same existing repository separately, so it is two projects. Said before anything is written here. (When the
+    common ancestor already was this project, a teammate changed the id by mistake: the merge keeps ours.)"""
+    mine, data = head(root), _blob(root, f"{theirs}:{manifest.FILE}")
+    other = _other_id(data, project_id) if data is not None and mine is not None else None
+    if not other:
+        return
+    base = out(root, "merge-base", mine, theirs, check=False)
+    if not _OID.match(base) or _usable_manifest(_blob(root, f"{base}:{manifest.FILE}"), project_id) is None:
+        raise RepositoryError(f"Your team's project in that repository is called '{other}', this one here was set up separately as "
+                              f"'{project_id}'. Remove '{project_id}' from your list (its files stay) and use 'Join a project' with the same "
+                              "address.", "other_id", other_id=other)
+
+
 def merge(root: Path, theirs: str, *, project_id: str, prefer: Optional[str] = None) -> dict[str, Any]:
     """Take *theirs* in: ``{changed, regenerate, manifest_kept}``. What two people change in the same place is settled by rule where
     there is one (``project.yaml`` by key, Corvin's own files by keeping both); for the rest ``prefer`` (``mine`` | ``team``) decides
@@ -670,15 +700,7 @@ def merge(root: Path, theirs: str, *, project_id: str, prefer: Optional[str] = N
     if mine is not None and is_ancestor(root, theirs, mine):
         return res
     ours_yaml = _blob(root, f"HEAD:{manifest.FILE}") if mine else None
-    theirs_yaml = _blob(root, f"{theirs}:{manifest.FILE}")
-    theirs_man = _usable_manifest(theirs_yaml, project_id)
-    if theirs_man is None and theirs_yaml is not None and mine is not None:
-        base_yaml = _blob(root, f"{out(root, 'merge-base', mine, theirs, check=False) or mine}:{manifest.FILE}")
-        other = _other_id(theirs_yaml, project_id)
-        if other and _usable_manifest(base_yaml, project_id) is None:
-            raise RepositoryError(f"Your team's project in that repository is called '{other}', this one here was set up separately as "
-                                  f"'{project_id}'. Remove '{project_id}' from your list (its files stay) and use 'Join a project' with the same "
-                                  "address.", "other_id", other_id=other)
+    theirs_man = _usable_manifest(_blob(root, f"{theirs}:{manifest.FILE}"), project_id)
     blocked = in_the_way(root, theirs)
     if blocked:
         raise RepositoryError("The team has a file where you have one of your own that is not in the repository: " + ", ".join(blocked[:5])
@@ -709,6 +731,11 @@ def merge(root: Path, theirs: str, *, project_id: str, prefer: Optional[str] = N
                 meta, _t, rel = rec.partition("\t")
                 mode, oid, stage = meta.split(" ")
                 rows.setdefault(rel, {})[int(stage)] = (mode, oid)
+        both = [rel.rpartition("~")[0] for rel, st in rows.items() if len(st) == 1 and rel.rpartition("~")[2] in ("HEAD", theirs)
+                and not any(_blob(root, f"{c}:{rel}") is not None for c in (mine, theirs))]
+        if both:                                              # git's name for the file of one side where the other has a folder
+            raise RepositoryError("One of you has a folder and the other a file with the same name: " + ", ".join(sorted(both)[:5])
+                                  + ". Your files are as they were. Rename yours, then sync again.", "file_in_the_way", files=sorted(both)[:50])
         for rel, st in rows.items():
             side = {n: _blob(root, oid) for n, (_m, oid) in st.items()}
             plain = all(m in ("100644", "100755") for m, _o in st.values()) and not passes_link(root, root / rel)
