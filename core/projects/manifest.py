@@ -79,8 +79,14 @@ def validate(data: Any) -> dict[str, Any]:
         raise ManifestError(f"the id {pid!r} is reserved")
     check_title(data.get("title", pid))
     tenant = data.get("tenant")
-    if not isinstance(tenant, str) or not _TENANT_RE.fullmatch(tenant):
+    # optional since ADR-2343: the file is shared with a team, the workspace it belongs to is each computer's own (the registry)
+    if tenant is not None and (not isinstance(tenant, str) or not _TENANT_RE.fullmatch(tenant)):
         raise ManifestError("tenant must name the owning tenant")
+    repo = data.get("repository")
+    if repo is not None:
+        if not isinstance(repo, dict) or not isinstance(repo.get("url"), str) or not 0 < len(repo["url"]) <= 500 \
+                or _CONTROL.search(repo["url"]) or not isinstance(repo.get("branch", "main"), str) or len(repo.get("branch", "main")) > 200:
+            raise ManifestError("repository must name an address (url) and a branch")
     template = data.get("template")
     if template is not None and (not isinstance(template, str) or not TEMPLATE_RE.fullmatch(template)):
         raise ManifestError("template must look like '<id>@<n>'")
@@ -192,6 +198,12 @@ def write_into(dir_fd: int, data: dict[str, Any]) -> None:
     folder ``make_location`` made, so a component swapped for a link afterwards cannot place it at the link's target
     (REVIEW-0065, REVIEW-0063 m4)."""
     write_at(dir_fd, FILE, encoded(data))
+
+
+def belongs_to(data: dict[str, Any], tenant_id: str) -> bool:
+    """Whether this manifest may be used by *tenant_id*: it names that tenant, or none (a shared project, ADR-2343). That one folder
+    belongs to one tenant is the registries' rule (``registry._other_tenants_claiming``), not something a shared file can say."""
+    return data.get("tenant") in (None, tenant_id)
 
 
 def active_features(data: dict[str, Any]) -> list[str]:

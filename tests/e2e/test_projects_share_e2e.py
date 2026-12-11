@@ -697,13 +697,13 @@ class ImportApply(ApplyBase):
             self.assertNotIn("passwd-link", b)
             self.assertFalse(any(p.is_symlink() for p in new.rglob("*")))
             diff = {k for k in set(a) | set(b) if a.get(k) != b.get(k)}
-            self.assertEqual(diff, {"project.yaml"}, diff)
+            self.assertLessEqual(diff, {"project.yaml"}, diff)
             if POSIX:
                 self.assertEqual(stat.S_IMODE(os.stat(new / "run.sh").st_mode), 0o755)
                 self.assertEqual(stat.S_IMODE(os.stat(new / "notes.md").st_mode), 0o644)
             from core.projects import manifest
             man = manifest.load(new)
-            self.assertEqual((man["tenant"], man["id"]), ("acme", pid))
+            self.assertEqual((man.get("tenant"), man["id"]), (None, pid))       # shared files name no workspace (ADR-2343)
             self.assertFalse((new / ".corvin-export").exists())
             self.assertFalse(list(new.parent.glob(f"{pid}.importing-*")))
             # registry: storage, a NEW uid, protection = max(default, envelope), access read, pending cleared

@@ -317,7 +317,7 @@ def _project(tenant_id: str, project_id: str) -> tuple[Path, dict[str, Any], dic
         man = manifest.load(root)
     except manifest.ManifestError as exc:
         raise BundleRefused("unreadable", project_id=project_id, detail="its project.yaml is invalid") from exc
-    if man.get("id") != project_id or man.get("tenant") != tenant_id:
+    if man.get("id") != project_id or not manifest.belongs_to(man, tenant_id):
         raise BundleRefused("unreadable", project_id=project_id, detail="its project.yaml names another project")
     return root, e, man
 
@@ -635,7 +635,8 @@ def _message_of(kind: bytes, data: bytes) -> bytes:
 
 # ── the history gate (T-0410, ADR-2323 Decision 12) ─────────────────────────────────────────────────────────────────────
 
-def scan_history(repo: Path, *, prefix: str = "", limit: int = 100, revs: Optional[list[str]] = None) -> list[str]:
+def scan_history(repo: Path, *, prefix: str = "", limit: int = 100, revs: Optional[list[str]] = None,
+                 known: Optional[list[str]] = None) -> list[str]:
     """Every object of ``rev-list --objects <revs>`` read through ONE ``cat-file --batch`` process, both under
     ``neutral_git_args`` + ``neutral_git_env`` (no filter, textconv or hook can run). ``revs`` are object ids, never ref
     names: the build passes the tips of its own written bundle (REVIEW-0063 M2); without them the ``refs/heads`` and
@@ -645,11 +646,12 @@ def scan_history(repo: Path, *, prefix: str = "", limit: int = 100, revs: Option
     ``max_history_objects`` objects and ``max_history_read_bytes`` read; beyond -> ``too_large`` naming ``git_history``."""
     import threading  # noqa: PLC0415
     tips = list(revs) if revs is not None else _bundle_ref_oids(repo)
-    if any(not _OID_RE.match(x) for x in tips):
+    known = list(known or [])                    # commits the other side already has: only what is new is read (a sync, ADR-2343)
+    if any(not _OID_RE.match(x) for x in [*tips, *known]):
         raise BundleRefused("unreadable", detail="git could not list the history")
     if not tips:
         return []
-    r = _git(repo, "rev-list", "--objects", "--stdin", timeout=_GIT_TIMEOUT, input="".join(f"{x}\n" for x in tips).encode())
+    r = _git(repo, "rev-list", "--objects", "--stdin", timeout=_GIT_TIMEOUT, input="".join(f"{x}\n" for x in [*tips, *(f"^{k}" for k in known)]).encode())
     if r.returncode != 0:
         raise BundleRefused("unreadable", detail="git could not list the history")
     objs: list[tuple[str, Optional[str]]] = []

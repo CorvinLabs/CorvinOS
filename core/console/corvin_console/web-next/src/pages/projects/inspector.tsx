@@ -7,7 +7,7 @@
  * inspector-tabs.tsx.
  */
 import { useState } from "react";
-import { Link, useParams, useSearchParams } from "react-router-dom";
+import { Link, useLocation, useParams, useSearchParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, CheckCircle2, RefreshCw, XCircle } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -23,6 +23,7 @@ import { ComputeTab, DirectoryTab, DocsTab, FeatureOff, KnowledgeTab, StructureT
 import { stateOf } from "./encodings";
 import { SettingsSections } from "./settings-sections";
 import { Glance } from "./inspector-glance";
+import { TeamCard } from "./team-card";
 import { AccessBadge, ClassBadge } from "./badges";
 import { accessOf, classOf, featureToolsNote, protectionHref, roleLabel } from "./roles";
 
@@ -40,7 +41,7 @@ export default function ProjectInspectorPage() {
 
   // set once the project was removed from the list HERE: the cached detail would otherwise keep showing it as Ready with every action
   const [removed, setRemoved] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);       // warnings a feature switch returned (a GET has none)
+  const [notice, setNotice] = useState<string | null>((useLocation().state as { notice?: string } | null)?.notice ?? null);   // what Join said, or warnings a feature switch returned
   const detail = useQuery({ queryKey: KEY(projectId), queryFn: ({ signal }) => getProject(projectId, signal), enabled: !!projectId && !removed,
     refetchInterval: 60_000 });                         // not the app-wide 15 s: the detail builds the catalogue every time
   const d: ProjectDetail | undefined = detail.data;
@@ -233,6 +234,7 @@ function OverviewTab({ projectId, builtin, videosOn, csrf, onChanged }: { projec
   const head = healthHeadline(health.data?.checks ?? []);
   return (
     <section className="space-y-3" aria-label="Checks" data-testid="overview-tab">
+      {!builtin && <TeamCard projectId={projectId} csrf={csrf} onChanged={onChanged} />}
       {!builtin && videosOn && <NewVideoCard projectId={projectId} csrf={csrf} onCreated={() => {
         onChanged();
         // the new folder, its INDEX row and (with the KB) its epic and tasks show in these tabs at once
@@ -293,6 +295,7 @@ function NotReadyChecks({ projectId }: { projectId: string }) {
 }
 
 const CHECK_LABEL: Record<string, string> = {
+  one_repository: "Everything in one repository",
   path_under_base: "Folder is where it belongs", no_engine_copy: "No engine copy inside the project",
   import_leftovers: "No unfinished import beside it", pending_import: "No import left half-done", hint_source: "Path rules available",
   protection: "Protection setting",

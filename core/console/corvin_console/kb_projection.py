@@ -723,7 +723,7 @@ def _project_kb_verdict(tenant_id: str, e: dict[str, Any], own: Path, tenants_ro
     man = _project_manifest(root)
     feats = man.get("features") if isinstance(man.get("features"), dict) else {}
     # the manifest must name THIS project of THIS tenant - the same rule as the project list's state (REVIEW-0081 N27)
-    if man.get("tenant") != tenant_id or man.get("id") != pid:
+    if man.get("tenant") not in (None, tenant_id) or man.get("id") != pid:
         return None, "project.yaml does not name this project"
     if feats.get("kb") is not True:
         return None, "the knowledge base is switched off"

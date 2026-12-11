@@ -136,7 +136,7 @@ class Build(BundleBase):
             inside = manifest.yaml.safe_load(zf.read(f"projects/{pid}/project.yaml"))
         src = manifest.yaml.safe_load((root / "project.yaml").read_text())
         self.assertNotIn("tenant", inside)
-        src.pop("tenant")
+        src.pop("tenant", None)                                  # a project made before ADR-2343 names one
         self.assertEqual(inside, src)
 
     # AC3

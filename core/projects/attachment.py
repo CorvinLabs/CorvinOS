@@ -280,7 +280,7 @@ def spawn_parts(tenant_id: str, sid: str, *, l34_allows=None, class_allows=None)
         if not root.is_dir() or is_link(root):
             return None
         man = builtin.manifest(tenant_id) if builtin.is_builtin(pid) else manifest.load(root)
-        if man.get("tenant") != tenant_id or man.get("id") != pid:
+        if not manifest.belongs_to(man, tenant_id) or man.get("id") != pid:
             return None
         # the protection is TENANT state (the registry), not only project.yaml: the assistant can edit files in the project (review R5)
         prot = (None if builtin.is_builtin(pid) else registry.protection(tenant_id, pid)) or {}

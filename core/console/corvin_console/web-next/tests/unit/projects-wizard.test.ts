@@ -23,12 +23,10 @@ const cat: TemplateCatalogue = {
 };
 
 describe("choosing a template", () => {
-  it("starts from the template's defaults and its docs mode, never from core", () => {
+  it("starts from the template's defaults, never from core", () => {
     const s = chooseTemplate(INITIAL, cat, "video-engineering");
     expect(s.templateId).toBe("video-engineering");
     expect(s.features).toEqual(["core", "kb", "tasks", "videos"]);
-    expect(s.docsMode).toBe("nested");
-    expect(chooseTemplate(INITIAL, cat, "knowledge-only").docsMode).toBe("plain");
   });
   it("offers every feature except core as a choice", () => {
     expect(choosable(cat.templates[0])).toEqual(["kb", "tasks", "gates", "videos", "acs"]);
@@ -79,8 +77,8 @@ describe("advancing", () => {
 
 describe("the request", () => {
   it("sends the trimmed name, an empty folder means the chosen place, never an empty string", () => {
-    const req = planRequest({ ...INITIAL, templateId: "knowledge-only", title: "  Plumbline  ", location: "  ", features: ["core", "kb"], docsMode: "plain" });
-    expect(req).toEqual({ template: "knowledge-only", title: "Plumbline", features: ["core", "kb"], docs_mode: "plain",
+    const req = planRequest({ ...INITIAL, templateId: "knowledge-only", title: "  Plumbline  ", location: "  ", features: ["core", "kb"] });
+    expect(req).toEqual({ template: "knowledge-only", title: "Plumbline", features: ["core", "kb"],
       classification: "internal", assistant_access: "read", storage: "managed" });
     expect(req).not.toHaveProperty("location");
   });

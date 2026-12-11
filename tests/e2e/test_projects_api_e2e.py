@@ -145,9 +145,9 @@ class ProjectsApiE2E(unittest.TestCase):
             self.assertFalse((proj / "docs" / "scripts").exists(), "an engine copy was written into the project")
             self.assertEqual(len(list((proj / "docs" / "kb" / "initiatives").glob("*.md"))), 1)
             self.assertEqual(len(list((proj / "docs" / "kb" / "tasks").glob("*.md"))), 1)
-            self.assertIn("initialise", _git(proj / "docs", "log", "--oneline"))          # nested: docs is its own repo
-            self.assertEqual(_git(proj, "status", "--porcelain"), "")                     # project repo clean, docs/ ignored
-            self.assertNotIn("docs/", _git(proj, "ls-files"))
+            self.assertFalse((proj / "docs" / ".git").exists(), "a second, hidden repository")          # ADR-2343: one repository
+            self.assertEqual(_git(proj, "status", "--porcelain"), "")
+            self.assertIn("docs/kb/tasks/", _git(proj, "ls-files"))
             # registry + reads
             lst = c.own.get(_URL).json()
             self.assertEqual([x["id"] for x in lst["projects"] if not x.get("builtin")], ["lie-detector-videos"])
@@ -256,7 +256,7 @@ class ProjectsApiE2E(unittest.TestCase):
             (proj / "README.md").write_text("# my own readme\n", encoding="utf-8")
             _git(proj, "-c", "user.name=u", "-c", "user.email=u@u", "commit", "-qam", "user: own readme")
             before = _tree_hash(proj)
-            git_before = _git(proj / "docs", "rev-parse", "HEAD")
+            git_before = _git(proj, "rev-parse", "HEAD^{tree}")
             # kb has an active dependant (tasks): refused without cascade, nothing changes
             r = c.own.put(f"{_URL}/{pid}/features", json={"set": {"kb": False}}, headers=hdr)
             self.assertEqual(r.status_code, 409, r.text)
@@ -272,7 +272,7 @@ class ProjectsApiE2E(unittest.TestCase):
             self.assertEqual(r.status_code, 200, r.text)
             self.assertEqual(_tree_hash(proj), before, "the round trip changed a file")
             self.assertEqual(_git(proj, "status", "--porcelain"), "")
-            self.assertEqual(_git(proj / "docs", "rev-parse", "HEAD"), git_before)
+            self.assertEqual(_git(proj, "rev-parse", "HEAD^{tree}"), git_before)       # what Corvin wrote is committed (ADR-2343)
             self.assertEqual((proj / "README.md").read_text(), "# my own readme\n")
             # switching on something that needs more: refused until the dependency is accepted
             c.own.put(f"{_URL}/{pid}/features", json={"set": {"tasks": False}}, headers=hdr)

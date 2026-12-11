@@ -92,7 +92,7 @@ class RolesAndSettings(_Base):
             self.assertEqual(c.other.put(f"{_URL}/{pid}/settings", json={"classification": "secret"},
                                          headers={"X-CSRF-Token": c.other_csrf}).status_code, 404)
             after = _all_hashes(root)
-            self.assertEqual({k for k in after if before.get(k) != after[k]}, {"project.yaml"})
+            self.assertEqual({k for k in after if before.get(k) != after[k] and not k.startswith(".git/")}, {"project.yaml"})
             ev = base._audit_events(c.home)
             changed = [e for e in ev if (e.get("event") or e.get("event_type")) == "project.settings_changed"]
             self.assertGreaterEqual(len(changed), 2)

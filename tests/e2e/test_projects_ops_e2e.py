@@ -283,7 +283,7 @@ class AdoptRenameMove(_Base):
             self.assertNotIn("matches the registry", row["detail"])
             y.write_text(y.read_text().replace("id: beta", f"id: {pid}"))   # what the sentence says
             self.assertNotIn("manifest", self._failed(c, pid))
-            y.write_text(good.replace("tenant: _default", "tenant: acme"))
+            y.write_text(good + "tenant: acme\n")
             row = next(x for x in c.own.get(f"{_URL}/{pid}/health").json()["checks"] if x["id"] == "manifest")
             self.assertIn("another tenant", row["detail"])
 
@@ -460,7 +460,7 @@ class AdoptRenameMove(_Base):
             self.assertEqual(r.json()["id"], pid)
             self.assertEqual(r.json()["title"], "A better name")
             after = _all_hashes(root)
-            self.assertEqual({k for k in after if before.get(k) != after[k]}, {"project.yaml"})
+            self.assertEqual({k for k in after if before.get(k) != after[k] and not k.startswith(".git/")}, {"project.yaml"})
             self.assertEqual(c.own.put(f"{_URL}/{pid}/title", json={"title": "  "}, headers=self._h(c)).status_code, 400)
             self.assertEqual(c.own.put(f"{_URL}/{pid}/title", json={"title": "x"}).status_code in (401, 403), True)
             self.assertEqual(c.other.put(f"{_URL}/{pid}/title", json={"title": "x"}, headers={"X-CSRF-Token": c.other_csrf}).status_code, 404)

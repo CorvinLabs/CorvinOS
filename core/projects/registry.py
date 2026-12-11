@@ -930,7 +930,7 @@ def validate_location(tenant_id: str, raw: str, *, purpose: Optional[str] = None
                 man = manifest.load(resolved)
             except manifest.ManifestError as exc:
                 _refuse("wrong_manifest", f"the directory has no valid project.yaml ({exc})")
-            if man.get("tenant") != tenant_id:
+            if not manifest.belongs_to(man, tenant_id):
                 _refuse("other_tenant")
     elif purpose == "relocate":
         if not resolved.is_dir():
@@ -939,7 +939,7 @@ def validate_location(tenant_id: str, raw: str, *, purpose: Optional[str] = None
             man = manifest.load(resolved)
         except manifest.ManifestError:
             _refuse("wrong_manifest")
-        if man.get("tenant") != tenant_id or (project_id is not None and man.get("id") != project_id):
+        if not manifest.belongs_to(man, tenant_id) or (project_id is not None and man.get("id") != project_id):
             _refuse("wrong_manifest")
     elif purpose == "projects_root":
         if resolved.exists() and not resolved.is_dir():
@@ -1090,7 +1090,7 @@ def rebuild(tenant_id: str) -> dict[str, Any]:
             man = manifest.load(d)
         except manifest.ManifestError:
             continue
-        if man.get("tenant") != tenant_id:
+        if not manifest.belongs_to(man, tenant_id):
             skipped.append(man.get("id", d.name))
             continue
         if get(tenant_id, man["id"]) is not None:
@@ -1235,6 +1235,17 @@ def set_mcp(*, tenant_id: str, project_id: str, sha: Optional[str]) -> None:
                 else:
                     e.pop("mcp_sha", None)
         data["projects"] = lst
+        _save(tenant_id, data)
+
+
+def set_shared(tenant_id: str, project_id: str, url: str) -> None:
+    """The repository address the operator agreed to share this project with (ADR-2343). An address changed in the project's own git
+    configuration - a file an assistant or a cloned folder could write - is another one, so the next sync asks again."""
+    with _lock(tenant_id):
+        data = load(tenant_id)
+        for e in data.get("projects", []):
+            if isinstance(e, dict) and e.get("id") == project_id:
+                e["shared_to"] = url
         _save(tenant_id, data)
 
 

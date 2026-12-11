@@ -9,10 +9,11 @@
 import { Link, useLocation, useSearchParams } from "react-router-dom";
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { AlertTriangle, Blocks, Download, FolderKanban, Plus, RefreshCw, Trash2, Upload, ArrowRight } from "lucide-react";
+import { AlertTriangle, Blocks, Download, FolderKanban, Plus, RefreshCw, Trash2, Upload, Users, ArrowRight } from "lucide-react";
 import { NewProjectDialog } from "./wizard-dialog";
 import { AdoptSection, DefaultPlaceDialog } from "./manage";
 import { ExportDialog, ImportDialog } from "./share-dialogs";
+import { JoinDialog } from "./join-dialog";
 import { TrashSection } from "./trash-section";
 import { trashLinkLabel } from "./inspector-logic";
 import { exportSelectedLabel, pruneSelected, selectable, toggleSelected } from "./share-logic";
@@ -92,7 +93,7 @@ function ProjectCard({ p, where, selected, onSelect, templates }: { p: ProjectSu
         )}
         <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-xs text-muted-foreground">
           <dt>Template</dt><dd>{templateLabel(p.template, templates)}</dd>
-          {p.docs_mode && (<><dt>Docs</dt><dd>{p.docs_mode === "nested" ? "own repository" : "inside the project repository"}</dd></>)}
+          {p.docs_mode && (<><dt>Repository</dt><dd>{p.docs_mode === "nested" ? "knowledge base apart - open the project and save" : "one, with everything"}</dd></>)}
           <dt>Where</dt>
           <dd className="flex min-w-0 items-center gap-1.5" data-testid="project-where" data-storage={w.kind}>
             {w.kind !== "builtin" && <StorageBadge kind={w.kind} title={w.title} />}{w.kind !== "builtin" && " "}
@@ -118,6 +119,7 @@ export default function ProjectsPage() {
   const [whereSel, setWhereSel] = useState<WhereKind | "all">("all");
   const [placeOpen, setPlaceOpen] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
+  const [joinOpen, setJoinOpen] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
   const [picked, setPicked] = useState<string[]>([]);
   const [params, setParams] = useSearchParams();
@@ -155,6 +157,9 @@ export default function ProjectsPage() {
             data-testid="new-project-button">
             <Plus className="mr-2 h-4 w-4" aria-hidden /> New project
           </Button>
+          <Button variant="outline" size="sm" onClick={() => setJoinOpen(true)} data-testid="join-start">
+            <Users className="mr-2 h-4 w-4" aria-hidden /> Join a project
+          </Button>
           <AdoptSection />
           <Button variant="outline" size="sm" onClick={() => setImportOpen(true)} data-testid="import-start">
             <Upload className="mr-2 h-4 w-4" aria-hidden /> Import project…
@@ -171,6 +176,7 @@ export default function ProjectsPage() {
         </div>
       </header>
       <NewProjectDialog open={wizardOpen} onOpenChange={setWizardOpen} />
+      <JoinDialog open={joinOpen} onOpenChange={setJoinOpen} />
       <ImportDialog open={importOpen} onOpenChange={setImportOpen} />
       <ExportDialog open={exportOpen} onOpenChange={setExportOpen} ids={selected} label={all.find((p) => p.id === selected[0])?.title ?? selected[0] ?? ""} />
       {!showTrash && selected.length > 0 && (

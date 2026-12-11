@@ -88,8 +88,11 @@ existing workspace).
 ## The directory is the truth
 
 `project.yaml` (schema 1): `id` (kebab-case, 1-28 chars: the projector's scope label `prj-<id>` must
-pass its 32-char rule), `title`, `tenant`, `template` (`<id>@<n>`), `docs_mode` (`nested`|`plain`,
-default `nested`, see ADR-2315 amendment), `features` (id -> bool), optional `videos`, `directory.peers`.
+pass its 32-char rule), `title`, `template` (`<id>@<n>`), `docs_mode` (`plain`: one repository, every new project;
+`nested`: `docs/` is a second repository, only projects made before ADR-2343; a file without the key reads `nested`),
+`features` (id -> bool), optional `repository` (`{url, branch}` of the team's repository), `videos`, `directory.peers`.
+`tenant` is optional and no longer written: the file is shared, the workspace is each computer's own (the registry's
+`_other_tenants_claiming` keeps one folder with one tenant). A file that names ANOTHER tenant is still refused.
 No secret and no machine-local path. Unknown top-level keys are kept on rewrite.
 
 The registry holds `{"schema": 1, "projects": [{id, path, template, added_at, storage}]}` and is rebuilt from
@@ -206,6 +209,46 @@ keywords `adopt`/`unmanaged`/`ignore` are still accepted by `validate_location` 
 its temp dir the OWN home: `tests/e2e/_projects_fixtures.py::Sandbox` and `sandbox_home_env(tmp)` set `HOME`,
 `XDG_DATA_HOME` (on Windows also `USERPROFILE`, `LOCALAPPDATA`, `APPDATA`) into it and restore them. There is no
 test-only mode in the rule.
+
+## One repository, shared with a team (ADR-2343)
+
+**One project, one repository.** Code, knowledge base (`docs/`), tasks and `project.yaml` are in the project's own git repository.
+Until ADR-2343 a new project kept `docs/` as a second repository that the project's `.gitignore` left out, so a clone had no
+knowledge and no tasks. New projects are `docs_mode: plain`; an older one is joined by the first **Save** or **Sync**
+(`core/projects/repository.py::unify`): both histories in one merge commit, no file in the working tree changes, what the user has
+staged stays staged, the old `docs/.git` is kept in `.corvin/local/docs-git-<time>/`. The doctor row `one_repository` names a project
+that is still split. Not in the repository: `.corvin/local/`, `.mcp.json` (this computer's paths), `docs/kb/graph/` (generated).
+
+**Corvin commits what it writes** (`projects_service._autosaved`: rename, features, repair, protection, new video; the engine commits
+every knowledge-base write) - exactly the files that were clean before the call. An assistant with write access is told to commit its
+own finished changes. Everything else is committed by Save.
+
+| Route | What it does |
+|---|---|
+| `GET /{id}/repository` | the Team card's state; no network call |
+| `POST /{id}/repository/save` | `{message?}`: join a split project, commit everything; `left_out` names files that look like a password or are over 95 MB |
+| `PUT /{id}/repository` | `{url}`: names `origin`; sends nothing |
+| `POST /{id}/repository/sync` | `{confirm}`: save, fetch, merge, `kb heal`, scan the new commits for credentials, push; never forced |
+| `GET /{id}/project-file` | `<id>.corvin.yaml`: `corvin_project: 1`, id, title, `repository {url, branch}` - no content, no path, no access |
+| `POST /join` | `{url}` or `{project_file}` (also a shared `project.yaml`): clone into the default place, register, write the machine-local files, put the tasks on the board |
+
+* **Two people at once.** `docs/.gitattributes` has `kb/audit.jsonl merge=union`; two tasks with the same number are told apart by
+  `kb heal` after the merge, before the push. The same line changed twice is 409 `merge_conflict` with the files; the project is left
+  exactly as it was.
+* **Nothing leaves unasked.** The first sync to an address is 409 `confirm_required` and says who will be able to read the project. The
+  agreed address is in the registry (`shared_to`): one changed in `.git/config` is asked about again. A `secret` project is never
+  uploaded; L35 egress rules apply; a credential in the new commits is 409 `secret_in_history` before anything is sent.
+* **The project's own git configuration never steers a transport.** Fetch and push run in a throw-away git directory that borrows the
+  object store; only the operator's global configuration (their credentials) applies. Allowed addresses: https, http, ssh,
+  `user@host:path`; no password in the address. Git LFS repositories are refused (409 `git_filter`).
+* **Boundary:** Save does not check that code works, and the credential scan finds known shapes only. A pre-push hook of the project does
+  not run. Corvin itself (`corvin`) is not joined: its knowledge base is private, its code is public.
+
+Proof: `tests/e2e/test_projects_team_e2e.py` (two people, a real git server), `web-next/tests/unit/projects-team.test.tsx`.
+
+**Must NOT do:** create a project with a second repository for `docs/` · run fetch, push or clone with the project's own git
+configuration · force a push · upload to an address the operator has not agreed to · write a `tenant` into a new `project.yaml` ·
+commit a user's unfinished files in an automatic commit.
 
 ## Picker: the server-side folder browser (ADR-2322, T-0390)
 
@@ -352,8 +395,7 @@ Fragments are DATA: no template code runs. The only active steps are the closed 
   `<!-- user:begin -->` and `<!-- user:end -->` is kept byte-identical on repair; an existing
   `CLAUDE.md` that carries no generated marker is never overwritten (a warning instead).
   `.gitignore` is managed between `# corvin:begin`/`# corvin:end`; lines outside are the user's.
-  In `docs_mode: nested` the project's `.gitignore` lists `docs/` (docs is its own repository; a gitlink
-  would record no content - the trap the reference project hit).
+  Only in `docs_mode: nested` (projects before ADR-2343) the project's `.gitignore` lists `docs/`.
 * **Order of a create plan:** `git_init`, then `kb_scaffold` BEFORE any file (the scaffold step refuses a
   `docs/` that already holds something it did not create), then every fragment's files, `kb_seed`
   (initiative, epic `E-001`, the fragments' `seed_tasks` through the BOUND KB's engine), then the nested
@@ -393,7 +435,7 @@ another tenant is 404 on every route (never a hint). Paths from a client exist o
 |---|---|
 | `GET /` | the tenant's projects (state `ok`, `missing` (folder gone), `invalid` (no readable `project.yaml`, or one that does not match the registry entry), `pending` (an import still being applied - `pending: "import"`, reason "Being imported" - or Corvin's built-in project before its knowledge base exists), each non-`ok` state with a `reason`; active features, `storage` `managed`/`own`/`builtin`, `display_path` `Corvin workspace › <id>` / `~/…` / OS form) + `default_storage`, `managed_root`, `projects_root`, `projects_root_set`, `workspace` (`ok`/`foreign`/`unavailable`), `hint_source` (null, or why the path gate's hint test cannot be loaded - § Hint words), `trashed` (every trashed list entry with state `trashed` and reason "In Trash", listed apart from `projects`, for the scope switcher - § Trash) and `trash_count`; binds the managed workspace on read (ADR-2321) |
 | `GET /templates` | templates, features (requires/suggests), the tenant plugins each needs and their state; `available:false` + reason when the template plugin is not enabled for the tenant |
-| `POST /plan` | `{template, title, [project_id, location, features, docs_mode, storage]}`: no project write; without `location` the place is `storage` when given (`managed`\|`root`, the wizard's step 2 - it replaces the tenant default for this one create; `root` without a stored projects folder is 409 `root_required`, another value 400), else `default_storage` (`<managed_root>/<id>` or `<projects_root>/<id>`); a `location` wins over `storage`; returns `location`, `storage`, the file list with owners, `pulled` dependencies, warnings, conflicts, plugin states, `plan_id` (15 min, in memory); audit `project.plan_created`; 422 `workspace_foreign` when the workspace belongs to another installation |
+| `POST /plan` | `{template, title, [project_id, location, features, docs_mode, storage]}` (`docs_mode` defaults to `plain`, whatever the template says): no project write; without `location` the place is `storage` when given (`managed`\|`root`, the wizard's step 2 - it replaces the tenant default for this one create; `root` without a stored projects folder is 409 `root_required`, another value 400), else `default_storage` (`<managed_root>/<id>` or `<projects_root>/<id>`); a `location` wins over `storage`; returns `location`, `storage`, the file list with owners, `pulled` dependencies, warnings, conflicts, plugin states, `plan_id` (15 min, in memory); audit `project.plan_created`; 422 `workspace_foreign` when the workspace belongs to another installation |
 | `POST /` | `{plan_id}`: re-validates location, catalogue version and plugins, then writes `project.yaml`, registers, applies, seeds the KB; 201 |
 | `POST /adopt` | `{location}`: registers an existing directory whose `project.yaml` names this tenant; writes nothing in it |
 | `GET /{id}`, `GET /{id}/health` | detail with the feature catalogue (dependants, plugin states, suggestions) and `location_warnings` (`[{class: "hint_word", message}]` for an `own` folder whose path the path gate's hint test matches, else `[]`; the Settings tab's Location section shows the message); a checklist of real checks (manifest, features closed, generated files in sync, tenant plugins, `kb check`) - never a score |

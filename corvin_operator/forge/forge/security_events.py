@@ -873,6 +873,10 @@ EVENT_SEVERITY: dict[str, str] = {
     # ADR-2323 Decisions 13/14: the apply of an import and a duplicate (requested / applied / error)
     "project.imported":             "INFO",
     "project.duplicated":           "INFO",
+    # ADR-2343: one repository per project, shared with a team (never an address, a host, a path or a file name)
+    "project.saved":                "INFO",
+    "project.synced":               "WARNING",
+    "project.joined":               "WARNING",
     # ADR-0103 — A2A Network Membership Attestation.
     # Metadata only — SesT bytes, instruction, pairing cert body NEVER in chain.
     # Allow-list: instance_id, sest_fp_prefix (16 hex chars), pairing_id,
@@ -4064,6 +4068,8 @@ _EVENT_ALLOWLIST: dict[str, frozenset[str]] = {
     # ADR-2323 Decisions 13/14: project_id = the NEW id; reason_class on an error (a closed step/conflict vocabulary)
     "project.imported": frozenset({"project_id", "files", "parts", "outcome", "reason_class", "tenant_id"}),
     "project.duplicated": frozenset({"project_id", "files", "parts", "outcome", "reason_class", "tenant_id"}),
+    **{_et: frozenset({"project_id", "files", "outcome", "reason_class", "tenant_id"})
+       for _et in ("project.saved", "project.synced", "project.joined")},
     "task_item.kb_create": frozenset({
         "kind", "outcome", "kb_id", "actor_kind", "sid_fingerprint", "tenant_id",
         "scope",   # ADR-2316: the project scope (a project id, never a path)

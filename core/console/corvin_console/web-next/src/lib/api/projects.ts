@@ -687,3 +687,56 @@ export function duplicateProject(
 ): Promise<ImportApplied> {
   return api<ImportApplied>(`/projects/${encodeURIComponent(id)}/duplicate`, { method: "POST", body, csrf, timeoutMs: 300_000 });
 }
+
+// ── one repository, shared with a team (ADR-2343) ───────────────────────────
+
+export interface RepositoryState {
+  project_id: string;
+  /** Code, knowledge base and tasks are in one repository (false: docs/ is a second, hidden one). */
+  one_repository: boolean;
+  has_repository: boolean;
+  kb: boolean;
+  /** Files a save would commit. */
+  unsaved: number;
+  remote: string | null;
+  branch: string | null;
+  /** Commits not uploaded yet; null before the first sync. */
+  ahead: number | null;
+  /** The operator agreed to upload to exactly this address. */
+  confirmed: boolean;
+  /** Why this folder's repository cannot be used, in words. */
+  note: string | null;
+  file_name: string;
+}
+export interface SaveResult extends RepositoryState {
+  saved: string | null;
+  files: number;
+  left_out: { path: string; reason: string }[];
+  joined_commits: number;
+}
+export interface SyncResult extends SaveResult { received: boolean; uploaded: number; warnings: string[] }
+
+export function getRepository(id: string, signal?: AbortSignal): Promise<RepositoryState> {
+  return api<RepositoryState>(`/projects/${encodeURIComponent(id)}/repository`, { signal });
+}
+
+export function setRepositoryAddress(id: string, url: string, csrf: string): Promise<RepositoryState> {
+  return api<RepositoryState>(`/projects/${encodeURIComponent(id)}/repository`, { method: "PUT", body: { url }, csrf });
+}
+
+export function saveProject(id: string, csrf: string): Promise<SaveResult> {
+  return api<SaveResult>(`/projects/${encodeURIComponent(id)}/repository/save`, { method: "POST", body: {}, csrf });
+}
+
+/** 409 `confirm_required` before the first upload to an address: the message says who will be able to read the project. */
+export function syncProject(id: string, confirm: boolean, csrf: string): Promise<SyncResult> {
+  return api<SyncResult>(`/projects/${encodeURIComponent(id)}/repository/sync`, { method: "POST", body: { confirm }, csrf });
+}
+
+export function projectFileUrl(id: string): string {
+  return `${BASE}/projects/${encodeURIComponent(id)}/project-file`;
+}
+
+export function joinProject(body: { url: string } | { project_file: string }, csrf: string): Promise<{ project: ProjectDetail; warnings: string[] }> {
+  return api<{ project: ProjectDetail; warnings: string[] }>("/projects/join", { method: "POST", body, csrf });
+}

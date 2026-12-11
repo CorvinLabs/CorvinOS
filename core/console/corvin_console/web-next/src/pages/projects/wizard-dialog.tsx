@@ -233,11 +233,6 @@ export function NewProjectDialog({ open, onOpenChange }: { open: boolean; onOpen
                 );
               })}
             </ul>
-            <label className="flex items-center gap-2 text-sm">
-              <input type="checkbox" data-testid="docs-separate" checked={s.docsMode === "nested"}
-                onChange={(e) => set({ docsMode: e.target.checked ? "nested" : "plain" })} />
-              Keep the knowledge base in its own git repository (recommended)
-            </label>
           </section>
         )}
 
@@ -256,7 +251,7 @@ export function NewProjectDialog({ open, onOpenChange }: { open: boolean; onOpen
               <dt className="text-muted-foreground">Protection</dt><dd data-testid="review-protection">{badgeLine({ classification: plan.classification, assistant_access: plan.assistant_access })}</dd>
               <dt className="text-muted-foreground">Features</dt><dd data-testid="review-features">{featureNames(plan.features).join(", ") || "none"}</dd>
               <dt className="text-muted-foreground">Files</dt><dd data-testid="review-files">{plan.files.length} to write</dd>
-              <dt className="text-muted-foreground">Git</dt><dd>{plan.docs_mode === "nested" ? "knowledge base in its own repository" : "one repository"}</dd>
+              <dt className="text-muted-foreground">Git</dt><dd>one repository: code, knowledge base and tasks</dd>
             </dl>
             {plan.pulled.length > 0 && (
               <p data-testid="review-pulled" className="text-muted-foreground">

@@ -13,7 +13,7 @@ import time
 from typing import Annotated, Any, AsyncIterator, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from fastapi.responses import StreamingResponse
+from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from core.projects import activity
@@ -24,6 +24,7 @@ from core.projects.fsutil import LockBusy, UnsafePath, WriteFailed
 from core.task_tracking import service as tt
 
 from .. import auth as session_auth
+from .. import project_team as team
 from .. import projects_service as svc
 from ..deps import require_csrf, require_session
 
@@ -604,7 +605,64 @@ def detach(body: AttachBody, rec: SessCsrf) -> dict:
     return _call(svc.detach_chat, rec.tenant_id, body.session_id)
 
 
+class JoinBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    url: Optional[str] = Field(default=None, max_length=500)
+    project_file: Optional[str] = Field(default=None, max_length=70_000)
+
+
+@router.post("/join", status_code=201)
+async def join(body: JoinBody, rec: SessCsrf) -> dict:
+    """Get a team's project from its repository address or its project file (ADR-2343). ``/projects/join`` has no GET twin, so a
+    project named ``join`` stays reachable."""
+    if (body.url is None) == (body.project_file is None):
+        raise HTTPException(status_code=422, detail={"message": "Give the repository's address or a project file.", "reason_class": "invalid"})
+    return await asyncio.to_thread(_call, team.join, rec.tenant_id, url=body.url, project_file_text=body.project_file)
+
+
 router.include_router(collection)
+
+
+class SaveBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    message: Optional[str] = Field(default=None, max_length=200)
+
+
+class RemoteBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    url: str = Field(min_length=1, max_length=500)
+
+
+class SyncBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    confirm: bool = False
+
+
+@router.get("/{project_id}/repository")
+async def get_repository(project_id: str, rec: Sess) -> dict:
+    return await asyncio.to_thread(_call, team.state, rec.tenant_id, project_id)
+
+
+@router.put("/{project_id}/repository")
+async def put_repository(project_id: str, body: RemoteBody, rec: SessCsrf) -> dict:
+    return await asyncio.to_thread(_call, team.set_remote, rec.tenant_id, project_id, body.url)
+
+
+@router.post("/{project_id}/repository/save")
+async def save_repository(project_id: str, body: SaveBody, rec: SessCsrf) -> dict:
+    return await asyncio.to_thread(_call, team.save, rec.tenant_id, project_id, body.message)
+
+
+@router.post("/{project_id}/repository/sync")
+async def sync_repository(project_id: str, body: SyncBody, rec: SessCsrf) -> dict:
+    return await asyncio.to_thread(_call, team.sync, rec.tenant_id, project_id, confirm=body.confirm)
+
+
+@router.get("/{project_id}/project-file")
+async def get_project_file(project_id: str, rec: Sess) -> Response:
+    name, text = await asyncio.to_thread(_call, team.project_file, rec.tenant_id, project_id)
+    return Response(text, media_type="application/yaml; charset=utf-8",
+                    headers={"Content-Disposition": f'attachment; filename="{name}"', "Cache-Control": "no-store"})
 
 
 @router.post("/{project_id}/attach")

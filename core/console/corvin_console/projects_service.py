@@ -363,6 +363,39 @@ def _project_locked(fn):
     return wrapper
 
 
+def _autosaved(message: str):
+    """Corvin commits what IT writes into a project (ADR-2343): the files a call made or changed, and only those that were clean
+    before it - the user's own edits and staged files are left alone. Best effort: a commit that cannot be made never undoes the
+    change; 'Save' on the project's page commits it later."""
+    import functools  # noqa: PLC0415
+
+    def deco(fn):
+        @functools.wraps(fn)
+        def wrapper(tenant_id: str, project_id: str, *args: Any, **kwargs: Any) -> Any:
+            from core.projects import changes, repository  # noqa: PLC0415
+            root: Optional[Path] = None
+            before: set[str] = set()
+            try:
+                root = Path(str((registry.get(tenant_id, project_id) or {})["path"]))
+                if not (root / ".git").is_dir() or changes.repo_problem(root) or repository.busy(root) or repository.head(root) is None:
+                    root = None
+                else:
+                    before = set(repository.changed_paths(root))
+            except Exception:  # noqa: BLE001 - no repository Corvin may use: nothing to commit
+                root = None
+            result = fn(tenant_id, project_id, *args, **kwargs)
+            if root is not None:
+                try:
+                    mine = sorted(set(repository.changed_paths(root)) - before)
+                    if mine and not any(passes_link(root, root / p) for p in mine):
+                        repository.commit_paths(root, mine, f"project: {message}")
+                except Exception:  # noqa: BLE001
+                    logging.getLogger(__name__).info("project %s: '%s' was not committed", project_id, message, exc_info=True)
+            return result
+        return wrapper
+    return deco
+
+
 def slug(title: str) -> str:
     """A kebab-case id from a title or folder name: German umlauts spelled out (Büro -> buero), other accents dropped
     (café -> cafe), never a route word and never a Windows device name (the id is the default folder name)."""
@@ -522,7 +555,7 @@ def list_templates(tenant_id: str) -> dict[str, Any]:
                       "plugins": [{"plugin": p, "state": plugin_state(tenant_id, p)} for p in f.requires_plugins]})
     return {"available": True, "projects_root": str(registry.projects_root(tenant_id)),
             "templates": [{"id": t.id, "version": t.version, "title": t.title, "description": t.description,
-                           "features": list(t.features), "offered": list(t.offered), "docs_mode": t.docs_mode,
+                           "features": list(t.features), "offered": list(t.offered), "docs_mode": "plain",
                            "role": t.role, "classification": t.classification,
                            "assistant_access": t.assistant_access, "outcome": t.outcome}
                           for t in cat.templates.values()],
@@ -556,7 +589,7 @@ def plan_project(tenant_id: str, *, template: str, title: str, project_id: Optio
     outside = [f for f in selected if f not in tpl.offered]
     if outside:
         raise ProjectsError(f"features not offered by this template: {outside}")
-    mode = docs_mode or tpl.docs_mode
+    mode = docs_mode or "plain"                    # one project, one repository (ADR-2343); a template no longer decides it
     if mode not in manifest.DOCS_MODES:
         raise ProjectsError(f"docs_mode must be one of {manifest.DOCS_MODES}")
     cls = classification or tpl.classification
@@ -746,6 +779,9 @@ def _runner(tenant_id: str, root: Path):
                 res = {"status": "error", "error": (r.stderr or r.stdout)[-200:]}
             if res.get("status") not in ("created", "ok"):
                 raise ProjectsError(f"knowledge base scaffold failed: {str(res.get('error') or res)[:200]}")
+            if op.args.get("docs_mode") == "plain":
+                from core.projects import repository  # noqa: PLC0415
+                repository.keep_both_kb_logs(root)
         elif op.action == "kb_seed":
             engine = bound_engine(tenant_id)
 
@@ -768,7 +804,7 @@ def _manifest_for(rec_tenant: str, pid: str, title: str, template: str, version:
                   role: str = "", classification: str = manifest.DEFAULT_CLASS,
                   assistant_access: str = manifest.DEFAULT_ACCESS) -> dict[str, Any]:
     on = set(features)
-    man: dict[str, Any] = {"schema": manifest.SCHEMA, "id": pid, "title": title, "tenant": rec_tenant,
+    man: dict[str, Any] = {"schema": manifest.SCHEMA, "id": pid, "title": title,
                            "template": f"{template}@{version}",
                            "created": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
                            "docs_mode": mode, "classification": classification, "assistant_access": assistant_access,
@@ -943,7 +979,7 @@ def adopt_project(tenant_id: str, location: str, *, project_id: Optional[str] = 
     if len(registry.entries(tenant_id)) >= registry.MAX_PROJECTS:
         raise Conflict(f"at most {registry.MAX_PROJECTS} projects per tenant", "limit")
     mode, feats = _detect_adopted(loc)
-    data = {"schema": manifest.SCHEMA, "id": pid, "title": ttl, "tenant": tenant_id,
+    data = {"schema": manifest.SCHEMA, "id": pid, "title": ttl,
             "template": "adopted@1", "docs_mode": mode, "features": feats}
     manifest.validate(data)
     with _audited(tenant_id, "project.adopted", dict(project_id=pid, template="adopted@1")):
@@ -964,6 +1000,7 @@ def adopt_project(tenant_id: str, location: str, *, project_id: Optional[str] = 
 
 
 @_project_locked
+@_autosaved("rename")
 def rename_project(tenant_id: str, project_id: str, title: str) -> dict[str, Any]:
     """Change the title in ``project.yaml``. The id (the KB scope label, the registry key) never changes. The title rule of every
     other path (``manifest.check_title``: one line, no control character) runs BEFORE the audit record, so a refused title leaves
@@ -1144,7 +1181,7 @@ def _summary(tenant_id: str, e: dict[str, Any]) -> dict[str, Any]:
         man = manifest.load(root)
     except manifest.ManifestError as exc:
         return {**out, "state": "missing" if not root.exists() else "invalid", "reason": str(exc)}
-    if man.get("tenant") != tenant_id or man.get("id") != e["id"]:
+    if not manifest.belongs_to(man, tenant_id) or man.get("id") != e["id"]:
         return {**out, "state": "invalid", "reason": "project.yaml does not match the registry entry"}
     kb_dir = not passes_link(root, root / "docs" / "kb" / "_meta") and (root / "docs" / "kb" / "_meta").is_dir()
     feats = man.get("features", {})
@@ -1270,12 +1307,13 @@ def _load_project(tenant_id: str, project_id: str) -> tuple[Path, dict[str, Any]
         man = manifest.load(root)
     except manifest.ManifestError as exc:
         raise Conflict(f"project.yaml is not usable: {exc}", "manifest_invalid") from None
-    if man.get("tenant") != tenant_id or man.get("id") != project_id:
+    if not manifest.belongs_to(man, tenant_id) or man.get("id") != project_id:
         raise Conflict("project.yaml does not match the registry entry", "manifest_invalid")
     return root, man
 
 
 @_project_locked
+@_autosaved("change features")
 def set_features(tenant_id: str, project_id: str, changes: dict[str, bool], *, accept_dependencies: bool = False,
                  cascade: bool = False) -> dict[str, Any]:
     _refuse_builtin(project_id)
@@ -1358,6 +1396,7 @@ def _repair_marker(tenant_id: str, project_id: str, root: Path, *, dry_run: bool
 
 
 @_project_locked
+@_autosaved("refresh generated files")
 def repair(tenant_id: str, project_id: str, *, dry_run: bool = False) -> dict[str, Any]:
     _refuse_builtin(project_id)
     e = _entry(tenant_id, project_id)
@@ -2010,12 +2049,12 @@ def health(tenant_id: str, project_id: str) -> dict[str, Any]:
     manifest_ok = False
     try:
         man = manifest.load(root)
-        manifest_ok = man.get("id") == project_id and man.get("tenant") == tenant_id
+        manifest_ok = man.get("id") == project_id and manifest.belongs_to(man, tenant_id)
         # the detail names what differs (REVIEW-0077 N20 - a failed row used to read "valid and matches the registry")
         if man.get("id") != project_id:
             add("manifest", False, f"project.yaml names the id '{_clip(man.get('id'))}', the list has '{project_id}' - put "
                                    f"'id: {project_id}' back into project.yaml")
-        elif man.get("tenant") != tenant_id:
+        elif not manifest.belongs_to(man, tenant_id):
             add("manifest", False, f"project.yaml names another tenant ('{_clip(man.get('tenant'))}') - put "
                                    f"'tenant: {tenant_id}' back into project.yaml")
         else:
@@ -2026,10 +2065,18 @@ def health(tenant_id: str, project_id: str) -> dict[str, Any]:
     _location_checks(tenant_id, project_id, e, root, add, checks)
     prot = registry.protection(tenant_id, project_id)
     if prot and manifest_ok:                                 # saving the protection needs a project.yaml that names this project (REVIEW-0079 N24)
-        same = prot.get("classification") == manifest.classification_of(man) and prot.get("assistant_access") == manifest.access_of(man)
+        # what the assistant may do is each person's own choice, so in a shared project the file may say something else (ADR-2343)
+        same = prot.get("classification") == manifest.classification_of(man) and (
+            prot.get("assistant_access") == manifest.access_of(man) or bool(man.get("repository")))
         add("protection", same, "project.yaml matches the project's protection setting" if same else
             "project.yaml was changed by hand or by the assistant: the setting still applies (save the protection in Settings to rewrite the file)")
     active = manifest.active_features(man)
+    if "kb" in active:
+        from core.projects import repository  # noqa: PLC0415
+        split = repository.is_nested(root)
+        add("one_repository", not split, "code, knowledge base and tasks are in one repository" if not split else
+            "the knowledge base and the tasks are in a second, hidden repository (docs/.git), so a clone of the project does not contain "
+            "them - click Save on the project's page to join them")
     try:
         cat = catalogue(tenant_id)
         closed = F.closure(cat, active)
@@ -2288,6 +2335,7 @@ def _kb_initiative(root: Path) -> Optional[str]:
 
 
 @_project_locked
+@_autosaved("add a video")
 def new_video(tenant_id: str, project_id: str, name: str) -> dict[str, Any]:
     _refuse_builtin(project_id)
     """Create one video's folder (source/, build/, sources.md), a row in the project's videos/INDEX.md and,
@@ -2687,6 +2735,7 @@ def _class_refusal(tenant_id: str, classification: str) -> Optional[str]:
 # ── settings: classification and what the assistant may do (T-0369, ADR-2319) ───────────────
 
 @_project_locked
+@_autosaved("change the protection setting")
 def set_settings(tenant_id: str, project_id: str, *, classification: Optional[str] = None,
                  assistant_access: Optional[str] = None, confirm: bool = False) -> dict[str, Any]:
     _refuse_builtin(project_id)
@@ -2859,7 +2908,7 @@ def relocate_project(tenant_id: str, project_id: str, location: str) -> dict[str
     old = Path(str(e.get("path")))
     try:
         man = manifest.load(old)
-        still = man.get("id") == project_id and man.get("tenant") == tenant_id
+        still = man.get("id") == project_id and manifest.belongs_to(man, tenant_id)
     except manifest.ManifestError:
         still = False
     if still:
@@ -3843,8 +3892,8 @@ def _place_tree(tmp: Path, loc: Path) -> None:
 
 
 def _imported_manifest(raw: dict[str, Any], tenant_id: str, pid: str, title: Optional[str], cls: str, access: str) -> dict[str, Any]:
-    """The project.yaml an import writes: the bundle's, naming this tenant, the new id and title and the registry's protection."""
-    return {**raw, "tenant": tenant_id, "id": pid, "title": (title or raw.get("title") or pid)[:120],
+    """The project.yaml an import writes: the bundle's, with the new id and title and the registry's protection."""
+    return {**{k: v for k, v in raw.items() if k != "tenant"}, "id": pid, "title": (title or raw.get("title") or pid)[:120],
             "classification": cls, "assistant_access": access}
 
 

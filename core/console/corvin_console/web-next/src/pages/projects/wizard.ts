@@ -21,14 +21,13 @@ export interface WizardState {
   /** Only read when `place` is "custom". */
   location: string;
   features: string[];
-  docsMode: "nested" | "plain";
   /** Starts from the template's default (a role proposes, the user decides). */
   classification: DataClass;
   access: Access;
 }
 
 export const INITIAL: WizardState = { step: 1, templateId: null, title: "", projectId: "", place: "managed", location: "", features: [],
-  docsMode: "nested", classification: "internal", access: "read" };
+  classification: "internal", access: "read" };
 
 /** The wizard starts at the tenant's default place; the projects folder only while one is set. */
 export function initialPlace(defaultStorage: DefaultStorage | undefined, rootSet: boolean): Place {
@@ -42,7 +41,7 @@ export function templateById(cat: TemplateCatalogue | undefined, id: string | nu
 /** Choosing a template starts from its default features and its default docs mode. */
 export function chooseTemplate(s: WizardState, cat: TemplateCatalogue | undefined, id: string): WizardState {
   const t = templateById(cat, id);
-  return { ...s, templateId: id, features: t ? [...t.features] : [], docsMode: t?.docs_mode ?? "nested",
+  return { ...s, templateId: id, features: t ? [...t.features] : [],
     classification: t?.classification ?? "internal", access: t?.assistant_access ?? "read" };
 }
 
@@ -91,7 +90,6 @@ export function planRequest(s: WizardState): PlanRequest {
     ...(s.projectId.trim() ? { project_id: s.projectId.trim() } : {}),
     ...(s.place === "custom" ? (s.location.trim() ? { location: s.location.trim() } : {}) : { storage: s.place }),
     features: s.features,
-    docs_mode: s.docsMode,
     classification: s.classification,
     assistant_access: s.access,
   };
