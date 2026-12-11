@@ -33,7 +33,8 @@ MAX_FILE_BYTES = 95 * 1024 * 1024
 _OID = re.compile(r"^[0-9a-f]{40}(?:[0-9a-f]{24})?$")
 _HOST = r"(?:[A-Za-z0-9](?:[A-Za-z0-9.-]{0,252}[A-Za-z0-9])?|\[[0-9A-Fa-f:.]+\])"
 _URL = re.compile(r"^(https?|ssh)://(?:([A-Za-z0-9._-]{1,64})@)?(" + _HOST + r")(?::(\d{1,5}))?(/[^\s\x00-\x1f\\]*)$")
-_SCP = re.compile(r"^([A-Za-z0-9._][A-Za-z0-9._-]{0,63})@(" + _HOST + r"):([^\s\x00-\x1f\\:-][^\s\x00-\x1f\\]*)$")
+#: ``git@host:path``, or ``alias:path`` with a host name from the operator's ssh configuration (two letters at least: ``C:`` is a drive)
+_SCP = re.compile(r"^(?:([A-Za-z0-9._][A-Za-z0-9._-]{0,63})@)?(" + _HOST + r"):(?!//)([^\s\x00-\x1f\\:-][^\s\x00-\x1f\\]*)$")
 _BRANCH = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._/-]{0,199}$")
 
 
@@ -65,7 +66,7 @@ def parse_remote(raw: object) -> tuple[str, str]:
         if m and ".." not in m.group(5).split("/") and len(m.group(5)) > 1 and (not m.group(4) or 0 < int(m.group(4)) < 65536):
             return s, m.group(3).strip("[]").lower()
         m = _SCP.match(s)
-        if m and ".." not in m.group(3).split("/"):
+        if m and ".." not in m.group(3).split("/") and (m.group(1) or len(m.group(2)) > 1):
             return s, m.group(2).strip("[]").lower()
     raise RepositoryError("This is not a repository address Corvin can use. It starts with https:// or looks like "
                           "git@host:team/project.git.", "remote_invalid")
@@ -170,7 +171,16 @@ def remote_of(root: Path) -> Optional[str]:
     return u or None
 
 
+def shown(url: str) -> str:
+    """An address as it may be shown: never with the name or password a person put in front of the host."""
+    return re.sub(r"^([a-z]+://)[^/@]*@", r"\1", url)
+
+
 def set_remote(root: Path, url: str) -> None:
+    old = remote_of(root)
+    if old is not None and old != url:                        # what was uploaded there says nothing about the new place
+        for ref in out(root, "for-each-ref", "--format=%(refname)", "refs/remotes/origin", check=False).split():
+            run(root, "update-ref", "-d", ref)
     if remote_of(root) is None:
         run(root, "remote", "add", "origin", url)
     else:
@@ -453,50 +463,150 @@ def _entries_added(root: Path, base: str, commit: str) -> dict[str, tuple[str, s
     return found
 
 
+_MEMBERS = "docs/kb/_meta/members.yaml"
+_KB_LOG = "docs/kb/audit.jsonl"
+
+
+def _members(data: Optional[bytes]) -> dict[str, dict[str, Any]]:
+    """``member_id -> row`` of a knowledge base's team register (written by ``kb member`` only); {} when it cannot be read."""
+    from . import safe_yaml  # noqa: PLC0415
+    try:
+        doc = safe_yaml.load((data or b"").decode("utf-8")) or {}
+        return {str(r["member_id"]): dict(r) for r in doc.get("members") or [] if isinstance(r, dict) and r.get("member_id")}
+    except Exception:  # noqa: BLE001 - not our register: the merge treats it like any other file
+        return {}
+
+
+def _merge_members(base: Optional[bytes], ours: bytes, theirs: bytes) -> Optional[bytes]:
+    """Both sides' team members. A person erased on one side is erased (GDPR Art. 17), one set inactive stays inactive."""
+    b, o, t = _members(base), _members(ours), _members(theirs)
+    if not o or not t:
+        return None
+    rows = []
+    for mid in sorted({*o, *t}):
+        if mid not in o or mid not in t:
+            rows.append(o.get(mid) or t[mid])
+            continue
+        gone = next((x for x in (o[mid], t[mid]) if x.get("erased")), None)
+        row = gone or _merge_keys(b.get(mid) or {}, o[mid], t[mid], lambda _c: 0)
+        if not gone and False in (o[mid].get("active", True), t[mid].get("active", True)):
+            row["active"] = False
+        rows.append(row)
+    head_ = "".join(ln for ln in theirs.decode("utf-8").splitlines(keepends=True) if ln.startswith("#"))
+    return (head_ + manifest.yaml.safe_dump({"members": rows}, sort_keys=False, allow_unicode=True, width=100)).encode("utf-8")
+
+
 def renumber_ours(root: Path, theirs: str) -> list[tuple[str, str]]:
-    """Two people numbered new entries at the same time. Ours are not uploaded yet, so ours get the next free number - the file, its
-    id and every mention of it in what we changed - BEFORE the merge. Afterwards nobody could tell whose ``epic: E-002`` is meant."""
+    """Two people numbered new entries - or team members - at the same time. Ours are not uploaded yet, so ours get the next free number:
+    the file, its id, its lines in the knowledge base's log and every mention below ``docs/`` in what we changed. BEFORE the merge:
+    afterwards nobody could tell whose ``epic: E-002`` or ``assignee: M-0001`` is meant."""
     mine = head(root)
     base = out(root, "merge-base", mine, theirs, check=False) if mine else ""
     if not _OID.match(base):
         return []
     ours_new, theirs_new = _entries_added(root, base, mine), _entries_added(root, base, theirs)
     taken = {i: u for i, u in theirs_new.values()}
-    clash = sorted((i, rel) for rel, (i, u) in ours_new.items() if taken.get(i, u) != u)
-    if not clash:
-        return []
-    names = out(root, "ls-tree", "-r", "--name-only", "-z", mine, "--", "docs").split("\0") + out(root, "ls-tree", "-r", "--name-only", "-z", theirs, "--", "docs").split("\0")
     used: dict[str, int] = {}
-    for word in [*(n.rsplit("/", 1)[-1] for n in names), *taken, *(i for i, _u in ours_new.values())]:
+
+    def see(word: str) -> None:
         m = re.match(r"([A-Z]+)-(\d+)", word)
         if m:
             used[m.group(1)] = max(used.get(m.group(1), 0), int(m.group(2)))
-    new_id: dict[str, str] = {}
-    for old, _rel in clash:
+    for commit in (mine, theirs):
+        for name in out(root, "ls-tree", "-r", "--name-only", "-z", commit, "--", "docs").split("\0"):
+            see(name.rsplit("/", 1)[-1])
+    for word in [*taken, *(i for i, _u in ours_new.values())]:
+        see(word)
+
+    def following(old: str) -> str:
         kind, num = old.split("-")
-        used[kind] += 1
-        new_id[old] = f"{kind}-{used[kind]:0{len(num)}d}"
-    word = re.compile(r"(?<![\w-])(" + "|".join(map(re.escape, new_id)) + r")(?!\w)")
-    touched = run(root, "diff", "--name-only", "--no-renames", "--diff-filter=AM", "-z", base, mine, "--", "docs").stdout.decode("utf-8", "surrogateescape").split("\0")
-    paths: list[str] = []
-    for rel in (x for x in touched if x.endswith((".md", ".yaml", ".yml"))):
-        p = root / rel
-        if passes_link(root, p) or not p.is_file():
+        used[kind] = used.get(kind, 0) + 1
+        return f"{kind}-{used[kind]:0{len(num)}d}"
+    new_id: dict[str, str] = {}
+    for old in sorted({i for i, u in ours_new.values() if taken.get(i, u) != u}):
+        new_id[old] = following(old)
+    b, o, t = (_members(_blob(root, f"{c}:{_MEMBERS}")) for c in (base, mine, theirs))
+    for mid in (*o, *t):
+        see(mid)
+    login = {str(r.get("github_login") or "").lower(): mid for mid, r in t.items() if r.get("github_login")}
+    for mid, row in o.items():
+        if mid in b:
             continue
-        text = p.read_bytes().decode("utf-8", "surrogateescape")
-        fresh = word.sub(lambda m: new_id[m.group(1)], text)
+        same = login.get(str(row.get("github_login") or "").lower())
+        if same and same != mid:
+            new_id[mid] = same                                # the teammate added this very person already
+        elif not same and mid in t:
+            new_id[mid] = following(mid)
+    if not new_id:
+        return []
+    word = re.compile(r"(?<![\w-])(" + "|".join(map(re.escape, sorted(new_id, key=len, reverse=True))) + r")(?!\w)")
+    unsaved = set(changed_paths(root))
+    touched = run(root, "diff", "--name-only", "--no-renames", "--diff-filter=AM", "-z", base, mine, "--", "docs").stdout.decode("utf-8", "surrogateescape").split("\0")
+    todo: list[tuple[str, str, bytes]] = []
+    for rel in (x for x in touched if x.endswith((".md", ".yaml", ".yml")) or x == _KB_LOG):
+        data = _blob(root, f"{mine}:{rel}")                  # what is committed - never what a save left out of the repository
+        if data is None:
+            continue
+        text = data.decode("utf-8", "surrogateescape")
+        keep = ""
+        if rel == _KB_LOG:                                    # only the lines we added
+            old = (_blob(root, f"{base}:{rel}") or b"").decode("utf-8", "surrogateescape")
+            if not text.startswith(old):
+                continue
+            keep, text = old, text[len(old):]
+        fresh = keep + word.sub(lambda m: new_id[m.group(1)], text)
         target = rel
         if rel in ours_new and ours_new[rel][0] in new_id:
             folder, _s, name = rel.rpartition("/")
             target = f"{folder}/{name.replace(ours_new[rel][0], new_id[ours_new[rel][0]], 1)}"
-        if fresh != text or target != rel:
-            atomic_write(root / target, fresh.encode("utf-8", "surrogateescape"), root=root)
-            paths.append(target)
-            if target != rel:
-                p.unlink()
-                paths.append(rel)
-    commit_paths(root, paths, "project: new numbers for " + ", ".join(new_id) + " (a teammate used them first)")
+        if fresh != keep + text or target != rel:
+            if rel in unsaved or passes_link(root, root / rel) or passes_link(root, root / target):
+                raise RepositoryError(f"{rel} needs a new number, because a teammate used the same one first, but it holds changes that were "
+                                      "not saved (a save leaves out what looks like a password). Take that out of the file, then sync again.",
+                                      "file_in_the_way", files=[rel])
+            todo.append((rel, target, fresh.encode("utf-8", "surrogateescape")))
+    for rel, target, data in todo:
+        atomic_write(root / target, data, root=root)
+        if target != rel:
+            (root / rel).unlink()
+    commit_paths(root, [p for rel, target, _d in todo for p in (rel, target)],
+                 "project: new numbers for " + ", ".join(new_id) + " (a teammate used them first)")
     return sorted(new_id.items())
+
+
+def in_the_way(root: Path, theirs: str) -> list[str]:
+    """Files on this computer git does not track here (ignored, or left out of a save) at a place where the team has one. git treats an
+    ignored file as expendable and would overwrite it, and an aborted merge would then delete it."""
+    mine = head(root)
+    if mine is None:
+        return []
+    tracked = set(run(root, "ls-files", "-z").stdout.decode("utf-8", "surrogateescape").split("\0"))
+    added = run(root, "diff", "--name-only", "--no-renames", "--diff-filter=A", "-z", mine, theirs).stdout.decode("utf-8", "surrogateescape").split("\0")
+    base = out(root, "merge-base", mine, theirs, check=False)
+    if _OID.match(base):                                      # we stopped tracking it on purpose and they left it alone: the merge writes nothing
+        same = set(added) - set(run(root, "diff", "--name-only", "--no-renames", "-z", base, theirs).stdout.decode("utf-8", "surrogateescape").split("\0"))
+        added = [x for x in added if x not in same]
+    found: list[str] = []
+    folders: dict[str, bool] = {}                             # a folder of theirs -> a file of ours stands there
+    for rel in (x for x in added if x and x not in tracked):
+        p = root / rel
+        up = ""
+        for part in rel.split("/")[:-1]:
+            up = f"{up}/{part}" if up else part
+            if up not in folders:
+                folders[up] = up not in tracked and (is_link(root / up) or (os.path.lexists(root / up) and not (root / up).is_dir()))
+            if folders[up]:
+                found.append(up)
+                break
+        else:
+            if not os.path.lexists(p):
+                continue
+            if not is_link(p) and p.is_dir():
+                if any(p.iterdir()):
+                    found.append(rel)
+            elif is_link(p) or p.stat().st_size > MAX_FILE_BYTES or p.read_bytes() != _blob(root, f"{theirs}:{rel}"):
+                found.append(rel)
+    return sorted(set(found))
 
 
 def _merge_file(ours: bytes, base: bytes, theirs: bytes, how: str) -> Optional[bytes]:
@@ -510,8 +620,9 @@ def _merge_file(ours: bytes, base: bytes, theirs: bytes, how: str) -> Optional[b
         return r.stdout if 0 <= r.returncode < 128 else None
 
 
-def _merge_keys(base: Any, ours: Any, theirs: Any, rank: Callable[[str], int], key: str = "") -> Any:
-    """Three-way merge of a mapping by key. Both changed the same value: the stricter data class, otherwise the team's."""
+def _merge_keys(base: Any, ours: Any, theirs: Any, rank: Callable[[str], int], key: str = "", lost: Optional[list[str]] = None) -> Any:
+    """Three-way merge of a mapping by key. Both changed the same value: the stricter data class, otherwise the team's - and the key is
+    named in *lost*, so the person is told."""
     if ours == theirs or theirs == base:
         return ours
     if ours == base:
@@ -520,12 +631,14 @@ def _merge_keys(base: Any, ours: Any, theirs: Any, rank: Callable[[str], int], k
         b = base if isinstance(base, dict) else {}
         merged = {}
         for k in dict.fromkeys([*theirs, *ours]):
-            v = _merge_keys(b.get(k), ours.get(k), theirs.get(k), rank, str(k))
+            v = _merge_keys(b.get(k), ours.get(k), theirs.get(k), rank, str(k), lost)
             if v is not None:
                 merged[k] = v
         return merged
     if key == "classification":
         return max((x for x in (ours, theirs) if isinstance(x, str)), key=rank, default=theirs)
+    if lost is not None:
+        lost.append(key)
     return theirs
 
 
@@ -540,16 +653,37 @@ def _usable_manifest(data: Optional[bytes], project_id: str) -> Optional[dict[st
     return {k: v for k, v in man.items() if k != "tenant"} if man.get("id") == project_id else None
 
 
+def _other_id(data: bytes, project_id: str) -> Optional[str]:
+    try:
+        pid = manifest.parse(data.decode("utf-8-sig"))["id"]
+    except (manifest.ManifestError, UnicodeError):
+        return None
+    return pid if pid != project_id else None
+
+
 def merge(root: Path, theirs: str, *, project_id: str, prefer: Optional[str] = None) -> dict[str, Any]:
     """Take *theirs* in: ``{changed, regenerate, manifest_kept}``. What two people change in the same place is settled by rule where
     there is one (``project.yaml`` by key, Corvin's own files by keeping both); for the rest ``prefer`` (``mine`` | ``team``) decides
     the places in conflict. Without it the project is left exactly as it was and the files are named."""
-    res: dict[str, Any] = {"changed": False, "regenerate": False, "manifest_kept": False}
+    res: dict[str, Any] = {"changed": False, "regenerate": False, "manifest_kept": False, "team_wins": []}
     mine = head(root)
     if mine is not None and is_ancestor(root, theirs, mine):
         return res
     ours_yaml = _blob(root, f"HEAD:{manifest.FILE}") if mine else None
-    theirs_man = _usable_manifest(_blob(root, f"{theirs}:{manifest.FILE}"), project_id)
+    theirs_yaml = _blob(root, f"{theirs}:{manifest.FILE}")
+    theirs_man = _usable_manifest(theirs_yaml, project_id)
+    if theirs_man is None and theirs_yaml is not None and mine is not None:
+        base_yaml = _blob(root, f"{out(root, 'merge-base', mine, theirs, check=False) or mine}:{manifest.FILE}")
+        other = _other_id(theirs_yaml, project_id)
+        if other and _usable_manifest(base_yaml, project_id) is None:
+            raise RepositoryError(f"Your team's project in that repository is called '{other}', this one here was set up separately as "
+                                  f"'{project_id}'. Remove '{project_id}' from your list (its files stay) and use 'Join a project' with the same "
+                                  "address.", "other_id", other_id=other)
+    blocked = in_the_way(root, theirs)
+    if blocked:
+        raise RepositoryError("The team has a file where you have one of your own that is not in the repository: " + ", ".join(blocked[:5])
+                              + (" ..." if len(blocked) > 5 else "") + ". Yours was not touched. Rename or move it, then sync again.",
+                              "file_in_the_way", files=blocked[:50])
     res["changed"] = True
     if theirs_man is not None and (mine is None or is_ancestor(root, mine, theirs)):
         r = run(root, "merge", "-q", "--ff-only", "--no-verify", theirs, check=False, timeout=TRANSPORT_TIMEOUT)
@@ -585,10 +719,12 @@ def merge(root: Path, theirs: str, *, project_id: str, prefer: Optional[str] = N
             elif rel == manifest.FILE:
                 b, o = _usable_manifest(side.get(1), project_id), _usable_manifest(side.get(2), project_id)
                 if o is not None and theirs_man is not None:
-                    done = manifest.encoded(_merge_keys(b or {}, o, theirs_man, manifest.CLASSES.index))
+                    done = manifest.encoded(_merge_keys(b or {}, o, theirs_man, manifest.CLASSES.index, lost=res["team_wins"]))
                     res["regenerate"] = True
                 else:
                     done = side.get(2)
+            elif rel == _MEMBERS and 2 in side and 3 in side and _merge_members(side.get(1), side[2], side[3]) is not None:
+                done = _merge_members(side.get(1), side[2], side[3])
             elif rel in _KEEP_BOTH and 2 in side and 3 in side:
                 done = _merge_file(side[2], side.get(1) or b"", side[3], "union")
                 res["regenerate"] = True
@@ -610,7 +746,7 @@ def merge(root: Path, theirs: str, *, project_id: str, prefer: Optional[str] = N
                 open_.append(rel)
         if open_:
             raise RepositoryError("You and a teammate changed the same place in: " + ", ".join(sorted(open_)[:5]) + (" ..." if len(open_) > 5 else "")
-                                  + ". Nothing was changed here. Choose whose version of these places counts; the other one stays in the history.",
+                                  + ". Your files are as they were. Choose whose version of these places counts; the other one stays in the history.",
                                   "merge_conflict", files=sorted(open_)[:50])
         if theirs_man is None and ours_yaml is not None:
             atomic_write(root / manifest.FILE, ours_yaml, root=root)

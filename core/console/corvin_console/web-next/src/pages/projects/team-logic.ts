@@ -23,7 +23,7 @@ export function stateSentence(r: RepositoryState): string {
 
 function openSentence(r: RepositoryState): string {
   const open = r.unsaved > 0 ? `${n(r.unsaved, "file")} not saved yet` : null;
-  if (!r.remote) return open ? `${open}.` : "Everything is saved in this project's repository.";
+  if (!r.remote || r.address_problem) return open ? `${open}.` : "Everything is saved in this project's repository.";
   if (!r.confirmed) return "Not shared yet: sync uploads it for the first time.";
   const up = r.ahead ? `${n(r.ahead, "commit")} not uploaded yet` : null;
   return open || up ? `${[open, up].filter(Boolean).join(", ")}.` : "Everything is saved and uploaded.";

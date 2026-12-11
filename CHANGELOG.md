@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+### Added — one project, one repository, shared with a team (2026-12-11, ADR-2343)
+- **A project is complete in its repository.** Code, knowledge base and tasks of a new project are in one git repository; an older
+  project with a separate `docs/` repository is joined by the first **Save**, with both histories and no changed file.
+- **Team card on the project page.** Save commits everything, Sync exchanges it with the team's repository (first upload to an
+  address asks once, nothing is ever forced, passwords stay out). Two people adding tasks at the same time both keep theirs.
+- **Project file** `<id>.corvin.yaml` and **Join a project**: a teammate opens the file (or pastes the address) and has the project
+  in the list, on the Tasks board and in the Knowledge Graph.
+- Corvin commits what it writes into a project itself; unfinished files of the user are left alone.
+- `project.yaml` no longer names a tenant. A Corvin older than this cannot open such a project: a team updates together.
+
 ### Changed — panels and own plugins appear without a confirmation question (2026-12-10)
 - **Asking is the consent.** "Create me a plugin that ..." shows the preview and builds in the same turn; nothing asks the
   user to confirm, install or enable. "Only show me the plan" still stops after the preview (ADR-2341 amendment).

@@ -704,6 +704,8 @@ export interface RepositoryState {
   /** Changed files that are never saved: a repository inside the project, a file named like a key. */
   stays_here: number;
   remote: string | null;
+  /** Why `remote` cannot be synced with, in words; saving still works. */
+  address_problem: string | null;
   branch: string | null;
   /** Commits not uploaded yet; null before the first sync. */
   ahead: number | null;

@@ -724,6 +724,261 @@ class ProjectsTeamReviewE2E(ProjectsTeamE2E):
             self.assertEqual(rows, {"intro": (mate / "videos" / "intro").is_dir(), "older": False})
             self.assertTrue(rows["intro"])
 
+    # ── review round 2 ─────────────────────────────────────────────────────
+
+    def _sync(self, c, body=None, *, mate=False, want=200):
+        r = self._post(c, "alpha/repository/sync", body, mate=mate)
+        self.assertEqual(r.status_code, want, r.text)
+        return r.json() if want == 200 else r.json()["detail"]
+
+    def test_a_file_git_ignores_here_is_never_overwritten_or_deleted_by_a_teammates(self):
+        with self._ctx() as c:
+            root = self._new(c)
+            self._share(c)
+            mate = self._join(c)
+            (mate / ".git" / "info").mkdir(exist_ok=True)
+            (mate / ".git" / "info" / "exclude").write_text("notes.txt\ndata\nown.txt\n")
+            (mate / "notes.txt").write_text("only here")
+            (mate / "data").write_text("a file where the team has a folder")
+            (root / "notes.txt").write_text("the team's")
+            (root / "data").mkdir()
+            (root / "data" / "x.csv").write_text("1")
+            self._sync(c)
+            for body in ({}, {"prefer": "team"}, {"prefer": "mine"}):
+                d = self._sync(c, body, mate=True, want=409)
+                self.assertEqual((d["reason_class"], d["files"]), ("file_in_the_way", ["data", "notes.txt"]))
+                self.assertEqual(((mate / "notes.txt").read_text(), (mate / "data").is_file()), ("only here", True))
+                self.assertEqual(_git(mate, "status", "--porcelain"), "")
+            # the same content is in nobody's way; moved away it works, also as a real merge
+            (mate / "data").rename(mate / "own.txt")
+            (mate / "notes.txt").write_text("the team's")
+            (mate / "mine.txt").write_text("m")
+            self._sync(c, mate=True)
+            self.assertTrue((mate / "data" / "x.csv").exists())
+            # a file one person stopped tracking on purpose stays on their computer and blocks nothing
+            _git(mate, "rm", "-q", "--cached", "notes.txt")
+            (mate / "notes.txt").write_text("my own version")
+            (root / "more.txt").write_text("m")
+            self._sync(c)
+            self._sync(c, mate=True)
+            self.assertEqual(((mate / "notes.txt").read_text(), (mate / "more.txt").exists()), ("my own version", True))
+
+    def test_one_agreement_lasts_through_a_conflict_and_ends_with_the_address(self):
+        with self._ctx() as c:
+            root = self._new(c)
+            url = self._share(c)
+            self._join(c)
+            # the owner's registry forgets the agreement; the first sync of this address meets a conflict
+            other = self.tmp / "o"
+            subprocess.run(["git", "clone", "-q", url, str(other)], check=True, capture_output=True)
+            (other / "README.md").write_text("theirs\n")
+            _git(other, "commit", "-qam", "o")
+            _git(other, "push", "-q", "origin", "HEAD:main")
+            (root / "README.md").write_text("ours\n")
+            from core.projects import registry
+            registry.set_shared("_default", "alpha", None)
+            self.assertEqual(self._sync(c, want=409)["reason_class"], "confirm_required")
+            self.assertEqual(self._sync(c, {"confirm": url}, want=409)["reason_class"], "merge_conflict")
+            self._sync(c, {"prefer": "mine"})                          # no second question
+            new = self.server.new("moved.git")
+            self._post(c, "alpha/repository", {"url": new}, method="put")
+            st = c.own.get(f"{_URL}/alpha/repository").json()
+            self.assertEqual((st["confirmed"], st["ahead"]), (False, None), "the old address' upload counts for the new one")
+            self.assertEqual(c.own.get(f"{_URL}/alpha/project-file").status_code, 409)
+
+    def test_renumbering_never_commits_what_a_save_left_out(self):
+        with self._ctx() as c:
+            root = self._new(c)
+            self._share(c)
+            mate = self._join(c)
+            for d in (root / "docs", mate / "docs"):
+                self._new_entry(d, "task", "Same time", "--epic", "E-001", "--dod", "x")
+            p = next((mate / "docs" / "kb" / "tasks").glob("T-0002*"))
+            key = "sk-" + "ant-api03-" + "A1b2C3d4" * 10
+            p.write_text(p.read_text() + key + "\n")
+            self._sync(c)
+            d = self._sync(c, mate=True, want=409)
+            self.assertEqual((d["reason_class"], d["files"]), ("file_in_the_way", [f"docs/kb/tasks/{p.name}"]))
+            self.assertNotIn(key, _git(mate, "log", "-p", "--all"))
+            p.write_text(p.read_text().replace(key, "x"))
+            self.assertIn("T-0002 is now T-0003", " ".join(self._sync(c, mate=True)["warnings"]))
+
+    def test_a_save_takes_only_what_an_upload_can_send(self):
+        with self._ctx() as c:
+            root = self._new(c)
+            self._share(c)
+            key = b"sk-" + b"ant-api03-" + b"A1b2C3d4" * 10
+            (root / "blob.bin").write_bytes(b"\0\1\2" * 50 + key + b"\0")
+            (root / "__pycache__").mkdir()
+            (root / "__pycache__" / "m.pyc").write_bytes(b"\0\1" + key)
+            r = self._sync(c)
+            self.assertEqual([x["path"] for x in r["left_out"]], ["blob.bin"])
+            self._sync(c)
+            lines = (root / ".gitignore").read_text().splitlines()
+            self.assertEqual((lines.count("__pycache__/"), _git(root, "ls-files", "--", "__pycache__", "blob.bin")), (1, ""))
+
+    def test_an_address_corvin_cannot_use_never_blocks_saving(self):
+        from core.projects import repository as R
+        self.assertEqual(R.parse_remote("work:team/x.git")[1], "work")
+        for bad in ("C:/x/y.git", "c:x", "ext::sh -c x", "-work:x", "/srv/x.git"):
+            with self.assertRaises(R.RepositoryError, msg=bad):
+                R.parse_remote(bad)
+        with self._ctx() as c:
+            root = self._new(c)
+            _git(root, "remote", "add", "origin", "https://me:hunter22@example.org/t/p.git")
+            (root / "x.txt").write_text("x")
+            st = c.own.get(f"{_URL}/alpha/repository").json()
+            self.assertTrue(st["address_problem"] and st["note"] is None and st["unsaved"] == 1, st)
+            self.assertNotIn("hunter22", json.dumps(st))
+            self.assertEqual(self._post(c, "alpha/repository/save").json()["files"], 1)
+            url = self.server.new("ok.git")
+            r = self._post(c, "alpha/repository", {"url": url}, method="put").json()
+            self.assertEqual((r["remote"], r["address_problem"]), (url, None))
+
+    def test_the_same_repository_set_up_twice_says_what_to_do(self):
+        with self._ctx() as c:
+            url = self.server.new("code.git")
+            for who, pid in (("a", "first"), ("b", "second")):
+                d = self.tmp / who
+                subprocess.run(["git", "clone", "-q", url, str(d)], check=True, capture_output=True)
+                if who == "a":
+                    (d / "a.py").write_text("a")
+                    _git(d, "add", "-A")
+                    _git(d, "commit", "-qm", "a")
+                    _git(d, "push", "-q", "origin", "HEAD:main")
+            a, b = self.tmp / "a", self.tmp / "b"
+            for d, pid in ((a, "first"), (b, "second")):
+                _git(d, "config", "user.name", "x")
+                (d / "project.yaml").write_text(f"schema: 1\nid: {pid}\ntitle: {pid}\ndocs_mode: plain\n")
+                _git(d, "add", "-A")
+                _git(d, "commit", "-qm", "project")
+            from core.projects import repository as R
+            _git(b, "fetch", "-q", str(a), "HEAD:refs/remotes/origin/main")
+            head = _git(b, "rev-parse", "HEAD")
+            with self.assertRaises(R.RepositoryError) as e:
+                R.merge(b, _git(a, "rev-parse", "HEAD"), project_id="second")
+            self.assertEqual((e.exception.reason_class, e.exception.extra["other_id"]), ("other_id", "first"))
+            self.assertIn("Join a project", str(e.exception))
+            self.assertEqual((_git(b, "rev-parse", "HEAD"), _git(b, "status", "--porcelain")), (head, ""))
+
+    def test_two_people_add_team_members_at_the_same_time(self):
+        with self._ctx() as c:
+            root = self._new(c)
+            self._share(c)
+            mate = self._join(c)
+            for docs, people in ((root / "docs", ("ann", "bob")), (mate / "docs", ("bob", "cid"))):
+                for who in people:
+                    self._kb(docs, "member", "add", who)
+                self._new_entry(docs, "task", f"For {people[1]}", "--epic", "E-001", "--dod", "x")
+                self._kb(docs, "assign", "T-0002", people[1])
+            self._sync(c)
+            r = self._sync(c, mate=True)
+            self.assertIn("your M-0001 is now M-0002", " ".join(r["warnings"]))
+            self._sync(c)
+            for d in (root / "docs", mate / "docs"):
+                self.assertEqual(self._kb(d, "check")["blocking"], 0)
+                who = {m["member_id"]: m["github_login"] for m in self._kb(d, "member", "list")["members"]}
+                self.assertEqual(sorted(who.values()), ["ann", "bob", "cid"])
+                for p in (d / "kb" / "tasks").glob("*-for-*.md"):
+                    mid = next(x for x in p.read_text().splitlines() if x.startswith("assignee:")).split()[1].strip("'\"")
+                    self.assertIn(f"-for-{who[mid]}", p.name, "a task hangs on the wrong person")
+            # erased on one side, changed on the other: erased
+            self._kb(root / "docs", "member", "erase", "ann")
+            self._kb(mate / "docs", "member", "verify", "ann")
+            self._sync(c)
+            self._sync(c, mate=True)
+            self.assertNotIn("ann", (mate / "docs" / "kb" / "_meta" / "members.yaml").read_text())
+            gone = next(m for m in self._kb(mate / "docs", "member", "list")["members"] if m["erased"])
+            self.assertEqual((gone["verified"], gone["active"]), (False, False), "half of an erased person came back")
+
+    def test_both_rename_the_project_and_the_person_is_told(self):
+        with self._ctx() as c:
+            self._new(c)
+            self._share(c)
+            mate = self._join(c)
+            for title, m in (("Owner's", False), ("Mate's", True)):
+                r = self._post(c, "alpha/title", {"title": title}, mate=m, method="put")
+                self.assertEqual(r.status_code, 200, r.text)
+            self._sync(c)
+            self.assertIn("the team's counts: title", " ".join(self._sync(c, mate=True)["warnings"]))
+            self.assertIn("Owner", (mate / "project.yaml").read_text())
+
+    def test_a_new_number_is_told_also_when_the_upload_fails(self):
+        with self._ctx() as c:
+            from core.projects import repository as R
+            root = self._new(c)
+            self._share(c)
+            mate = self._join(c)
+            for d in (root / "docs", mate / "docs"):
+                self._new_entry(d, "task", "Same time", "--epic", "E-001", "--dod", "x")
+            self._sync(c)
+            with mock.patch.object(R, "push", side_effect=R.RepositoryError("No.", "remote_unreachable")):
+                r = self._post(c, "alpha/repository/sync", mate=True)
+            self.assertIn("T-0002 is now T-0003", r.text)
+
+    def test_small_rules_of_the_repository_module(self):
+        from core.projects import manifest
+        from core.projects import repository as R
+        from corvin_console import projects_service as svc
+        with self._ctx() as c:
+            root = self._new(c)
+            self._share(c)
+            mate = self._join(c)
+            # a failed commit leaves the index as it was
+            (root / "a.txt").write_text("a")
+            _git(root, "add", "a.txt")
+            (root / "b.txt").write_text("b")
+            idx, real = _git(root, "diff", "--cached", "--name-only"), R.run
+
+            def failing(r, *a, **k):
+                if a[0] == "commit":
+                    raise R.RepositoryError("disk", "git_failed")
+                return real(r, *a, **k)
+            with mock.patch.object(R, "run", failing), self.assertRaises(R.RepositoryError):
+                R.commit_all(root, "x", leave_out=[])
+            self.assertEqual(_git(root, "diff", "--cached", "--name-only"), idx)
+            # a settled conflict keeps the executable bit
+            (root / "run.sh").write_text("0\n")
+            (root / "run.sh").chmod(0o755)
+            self._sync(c)
+            self._sync(c, mate=True)
+            (root / "run.sh").write_text("1\n")
+            (mate / "run.sh").write_text("2\n")
+            self._sync(c)
+            self._sync(c, {"prefer": "mine"}, mate=True)
+            self.assertTrue(_git(mate, "ls-files", "-s", "run.sh").startswith("100755") and os.access(mate / "run.sh", os.X_OK))
+            self.assertEqual((mate / "run.sh").read_text(), "2\n")
+            # lines two people add to .gitignore are both kept
+            self._sync(c)
+            for d, t in ((root, "owner"), (mate, "mate")):
+                with (d / ".gitignore").open("a") as fh:
+                    fh.write(f"{t}.tmp\n")
+            self._sync(c)
+            self._sync(c, mate=True)
+            self.assertLessEqual({"owner.tmp", "mate.tmp"}, set((mate / ".gitignore").read_text().splitlines()))
+            # the stricter data class counts, whoever set it
+            rank = manifest.CLASSES.index
+            for o, t in (("secret", "public"), ("public", "secret")):
+                self.assertEqual(R._merge_keys({"classification": "internal"}, {"classification": o}, {"classification": t}, rank)["classification"], "secret")
+            # a file that only became visible during a call is not Corvin's to commit
+            (root / "private.dat").write_text("p")
+            (root / ".gitignore").write_text((root / ".gitignore").read_text() + "private.dat\n")
+            self._post(c, "alpha/repository/save")
+            os.utime(root / "private.dat", (1, 1))
+            real_lstat = Path.lstat
+
+            def old(p, *a):
+                st = real_lstat(p, *a)
+                return os.stat_result((*st[:7], 1, 1, 1)) if p.name == "private.dat" else st
+
+            @svc._autosaved("test")
+            def change(_t, _p):
+                (root / ".gitignore").write_text((root / ".gitignore").read_text().replace("private.dat\n", ""))
+            with mock.patch.object(Path, "lstat", old):
+                change("_default", "alpha")
+            self.assertEqual(_git(root, "log", "-1", "--format=%s"), "project: test")
+            self.assertEqual(_git(root, "ls-files", "--", "private.dat"), "")
+
     def test_the_cleanup_of_an_interrupted_join_takes_only_its_own_folder(self):
         with self._ctx() as c:
             self._new(c)

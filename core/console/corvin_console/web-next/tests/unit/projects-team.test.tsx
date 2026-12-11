@@ -10,7 +10,7 @@ import { savedSentence, stateSentence, syncedSentence } from "@/pages/projects/t
 
 vi.mock("@/lib/auth", () => ({ useAuth: () => ({ session: { csrf_token: "c" } }) }));
 
-const BASE_STATE: RepositoryState = { project_id: "alpha", one_repository: true, has_repository: true, kb: true, unsaved: 0, stays_here: 0, remote: null, branch: "main",
+const BASE_STATE: RepositoryState = { project_id: "alpha", one_repository: true, has_repository: true, kb: true, unsaved: 0, stays_here: 0, remote: null, address_problem: null, branch: "main",
   ahead: null, confirmed: false, note: null, file_name: "alpha.corvin.yaml" };
 const result = (x: Partial<SyncResult> = {}): SyncResult => ({ ...BASE_STATE, remote: "https://h/t/a.git", confirmed: true, ahead: 0, saved: null, files: 0,
   left_out: [], joined_commits: 0, received: false, uploaded: 0, warnings: [], ...x });
@@ -83,6 +83,16 @@ describe("the Team card", () => {
     expect(calls.filter((x) => x.method === "POST").map((x) => x.body)).toEqual([{}, { prefer: "team" }]);
     fireEvent.click(screen.getByTestId("team-address-change"));
     expect((screen.getByTestId("team-address") as HTMLInputElement).value).toBe("https://h/t/typo.git");
+  });
+  it("an address Corvin cannot use never blocks saving, and can be changed", async () => {
+    answer = (m) => [200, m === "GET" ? { ...BASE_STATE, unsaved: 2, remote: "/srv/git/a.git", address_problem: "This is not a repository address Corvin can use." } : result()];
+    show(<TeamCard projectId="alpha" csrf="c" onChanged={() => undefined} />);
+    expect((await screen.findByTestId("team-address-problem")).textContent).toContain("not a repository address");
+    expect(screen.getByTestId("team-state").textContent).toBe("2 files not saved yet.");
+    expect((screen.getByTestId("team-sync") as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByTestId("team-save") as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.click(screen.getByTestId("team-address-change"));
+    expect((screen.getByTestId("team-address") as HTMLInputElement).value).toBe("");
   });
   it("a split project that already has an address can be saved without an upload", async () => {
     answer = (m) => [200, m === "GET" ? { ...BASE_STATE, one_repository: false, remote: "https://h/t/a.git" } : result()];

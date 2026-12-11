@@ -107,7 +107,7 @@ def state(tenant_id: str, project_id: str) -> dict[str, Any]:
     root, man = svc._load_project(tenant_id, project_id)
     kb = bool((man.get("features") or {}).get("kb"))
     base = {"project_id": project_id, "one_repository": not R.is_nested(root), "kb": kb, "has_repository": False, "unsaved": 0, "stays_here": 0,
-            "remote": None, "branch": None, "ahead": None, "confirmed": False, "note": None, "file_name": f"{project_id}.corvin.yaml"}
+            "remote": None, "address_problem": None, "branch": None, "ahead": None, "confirmed": False, "note": None, "file_name": f"{project_id}.corvin.yaml"}
     if not (root / ".git").exists():
         return base
     why = changes.repo_problem(root)
@@ -125,18 +125,17 @@ def state(tenant_id: str, project_id: str) -> dict[str, Any]:
         if url is not None:
             try:
                 url, _host = R.parse_remote(url)
-            except R.RepositoryError as exc:
-                return {**base, "has_repository": True, "unsaved": unsaved, "branch": br,
-                        "note": f"The repository's own address cannot be used here: {exc}"}
+            except R.RepositoryError as exc:                                    # everything but a sync still works
+                return {**base, "has_repository": True, "unsaved": unsaved, "branch": br, "remote": R.shown(url), "address_problem": str(exc)}
         return {**base, "has_repository": True, "unsaved": unsaved, "remote": url, "branch": br,
-                "ahead": R.ahead(root, br) if url and br else None, "confirmed": bool(url) and _shared_to(tenant_id, project_id) == url}
+                "ahead": R.ahead(root, br) if url and br else None, "confirmed": bool(url and br) and _shared_to(tenant_id, project_id) == url and R.ahead(root, br) is not None}
 
 
 # ── save: everything in one repository ────────────────────────────────────────────────────────────────────────────────────
 
 def _left_out(root: Path) -> list[dict[str, str]]:
     """Changed files a save does not commit: something that looks like a password, or a file no host takes."""
-    from core.bundle_common.secrets import scan_stream  # noqa: PLC0415
+    from core.bundle_common.secrets import scan_bytes, scan_stream  # noqa: PLC0415
     from core.projects import bundle  # noqa: PLC0415
     out: list[dict[str, str]] = []
     for rel in R.changed_paths(root):
@@ -145,17 +144,19 @@ def _left_out(root: Path) -> list[dict[str, str]]:
             out.append({"path": rel, "reason": why})
             continue
         p = root / rel
-        if is_link(p) or not p.is_file():
+        if passes_link(root, p) or not p.is_file():
             continue
         if p.stat().st_size > R.MAX_FILE_BYTES:
             out.append({"path": rel, "reason": "larger than 95 MB"})
             continue
         with p.open("rb") as fh:
-            if not bundle.is_text(fh.read(8192)):
-                continue
-            fh.seek(0)
             try:
-                scan_stream(fh, rel)
+                # the same two rules the check before an upload has (bundle.scan_history): what a save takes, a sync can send
+                if p.stat().st_size <= bundle.LIMITS["max_history_blob_scan_bytes"]:
+                    scan_bytes(fh.read(), rel)
+                elif bundle.is_text(fh.read(8192)):
+                    fh.seek(0)
+                    scan_stream(fh, rel)
             except bundle.BundleCheckError:
                 out.append({"path": rel, "reason": "it contains something that looks like a password or key"})
     return out
@@ -185,6 +186,8 @@ def _stop_ignoring_docs(text: str) -> str:
 
 def _ignore_machine_local(root: Path) -> None:
     """``.corvin/local/`` and ``.mcp.json`` carry this computer's paths; a project Corvin did not create may not leave them out yet."""
+    if any("__pycache__/" in p for p in R.changed_paths(root)):          # generated per computer, and it repeats what the source holds
+        _edit_lines(root, ".gitignore", lambda t: t if "__pycache__/" in t.splitlines() else t + ("" if not t or t.endswith("\n") else "\n") + "__pycache__/\n")
     need = [pat for pat, probe in ((".corvin/local/", ".corvin/local/x"), (".mcp.json", ".mcp.json"))
             if R.run(root, "check-ignore", "-q", "--no-index", probe, check=False).returncode == 1 and not R.out(root, "ls-files", "--", probe)]
     if not need:
@@ -362,6 +365,7 @@ def sync(tenant_id: str, project_id: str, *, confirm: Optional[str] = None, pref
         url, host = R.parse_remote(url)
         _gate_upload(tenant_id, project_id, man, url, confirm)
         _egress(tenant_id, host)
+        registry.set_shared(tenant_id, project_id, url)          # agreed: a question that follows (a conflict) does not ask this one again
         base: dict[str, Any] = {"project_id": project_id}
         with _recorded(tenant_id, "project.synced", base):
             res = _save(tenant_id, project_id, root, man, None)
@@ -387,6 +391,8 @@ def sync(tenant_id: str, project_id: str, *, confirm: Optional[str] = None, pref
                     if m["changed"]:
                         received = True
                         warnings += _refresh_after_pull(tenant_id, project_id, root, regenerate=m["regenerate"])
+                    if m["team_wins"]:
+                        warnings.append("You and a teammate changed the same project setting; the team's counts: " + ", ".join(m["team_wins"]) + ".")
                     if m["manifest_kept"]:
                         warnings.append("A teammate's project.yaml could not be used; yours was kept.")
                 mine = R.head(root)
@@ -399,9 +405,8 @@ def sync(tenant_id: str, project_id: str, *, confirm: Optional[str] = None, pref
                     break
                 except R.RepositoryError as exc:
                     if exc.reason_class != "remote_moved" or attempt == 2:
-                        raise
+                        raise R.RepositoryError(" ".join([str(exc), *warnings]), exc.reason_class, **exc.extra) from None
             R.note_synced(root, br, R.head(root))
-            registry.set_shared(tenant_id, project_id, url)
             base["files"] = res["files"]
     _project_now(tenant_id, project_id)
     return {**state(tenant_id, project_id), **res, "received": received, "uploaded": uploaded, "warnings": warnings}
@@ -418,7 +423,7 @@ def project_file(tenant_id: str, project_id: str) -> tuple[str, str]:
         if url is None:
             raise Conflict("Enter the address of the team's repository first; the project file tells your teammates where it is.", "no_remote")
         url, _host = R.parse_remote(url)
-        if _shared_to(tenant_id, project_id) != url:
+        if _shared_to(tenant_id, project_id) != url or R.ahead(root, R.branch(root)) is None:
             raise Conflict("Sync the project once first, so your teammates find it in the repository.", "not_shared")
         data = {"corvin_project": PROJECT_FILE_VERSION, "id": project_id, "title": man.get("title") or project_id,
                 "repository": {"url": url, "branch": R.branch(root)}}

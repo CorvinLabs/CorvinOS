@@ -67,7 +67,7 @@ export function TeamCard({ projectId, csrf, onChanged }: { projectId: string; cs
             <p className="text-xs text-muted-foreground">
               <span className="break-all font-mono" data-testid="team-remote">{r.remote}</span>{" "}
               {!editing && <button type="button" className="underline" disabled={busy} data-testid="team-address-change"
-                onClick={() => { setUrl(r.remote ?? ""); setError(null); setAsk(null); setEditing(true); }}>Change address</button>}
+                onClick={() => { setUrl(r.address_problem ? "" : r.remote ?? ""); setError(null); setAsk(null); setEditing(true); }}>Change address</button>}
             </p>
           )}
         </div>
@@ -78,7 +78,7 @@ export function TeamCard({ projectId, csrf, onChanged }: { projectId: string; cs
             </Button>
           )}
           {r.remote ? (
-            <Button size="sm" disabled={busy || !!r.note} onClick={() => sync.mutate({})} data-testid="team-sync">
+            <Button size="sm" disabled={busy || !!r.note || !!r.address_problem} onClick={() => sync.mutate({})} data-testid="team-sync">
               <RefreshCw className={cn("mr-2 h-4 w-4", sync.isPending && "animate-spin")} aria-hidden /> {sync.isPending ? "Syncing…" : "Sync with team"}
             </Button>
           ) : !editing && (
@@ -92,6 +92,9 @@ export function TeamCard({ projectId, csrf, onChanged }: { projectId: string; cs
         </div>
       </div>
       {r.note && <p className="text-sm text-amber-800 dark:text-amber-300" data-testid="team-note">{r.note}</p>}
+      {r.address_problem && !editing && (
+        <p className="text-sm text-amber-800 dark:text-amber-300" data-testid="team-address-problem">This address cannot be synced with: {r.address_problem}</p>
+      )}
       {editing && (
         <form className="space-y-2" onSubmit={(e) => { e.preventDefault(); remote.mutate(); }} data-testid="team-address-form">
           <label className="block text-sm">Address of an empty repository your team can reach

@@ -226,18 +226,28 @@ own finished changes. Everything else is committed by Save.
 | Route | What it does |
 |---|---|
 | `GET /{id}/repository` | the Team card's state; no network call |
-| `POST /{id}/repository/save` | `{message?}`: join a split project, commit everything; `left_out` names what stays out, also when it was staged: a file that looks like a password, one over 95 MB, a git repository inside the project; 409 `no_branch` on a detached HEAD |
+| `POST /{id}/repository/save` | `{message?}`: join a split project, commit everything; `left_out` names what stays out, also when it was staged: a file that holds something like a password (the same check the upload has, binary files included), one over 95 MB, a git repository inside the project; 409 `no_branch` on a detached HEAD |
 | `PUT /{id}/repository` | `{url}`: names `origin`; sends nothing |
 | `POST /{id}/repository/sync` | `{confirm?, prefer?}`: save, fetch, renumber, merge, `kb heal`, scan the new commits for credentials, push; never forced. `confirm` is the ADDRESS the person agreed to; `prefer` is `mine` or `team` |
 | `GET /{id}/project-file` | `<id>.corvin.yaml`: `corvin_project: 1`, id, title, `repository {url, branch}` - no content, no path, no access |
 | `POST /join` | `{url}` or `{project_file}` (also a shared `project.yaml`): clone into the default place, register, write the machine-local files, put the tasks on the board |
 
 * **Two people at once.** Two new entries with the same number: ours are not uploaded yet, so they get the next free number BEFORE the
-  merge - file, id and every mention in what we changed (`repository.renumber_ours`); afterwards nobody could tell whose
-  `epic: E-002` is meant. `project.yaml` is merged by key (the stricter data class wins), `.gitignore`, `CLAUDE.md`,
+  merge - file, id and every mention below `docs/` in what we changed (`repository.renumber_ours`); afterwards nobody could tell whose
+  `epic: E-002` is meant. Team members (`M-NNNN`) the same way: the same GitHub login becomes the teammate's id, another person gets
+  the next one; the register is merged by person, and one erased on either side stays erased. The note "your T-0002 is now T-0003" is
+  part of the answer also when the sync then stops. `project.yaml` is merged by key (the stricter data class wins; a title or
+  setting both changed is the team's, and the answer says so), `.gitignore`, `CLAUDE.md`,
   `videos/INDEX.md` and the knowledge base's log keep both sides' lines and Corvin then writes its own part anew. The same place
   changed twice elsewhere is 409 `merge_conflict` with the files; the project is left exactly as it was, and the card offers "my
   version there" / "the team's version there". A teammate's unusable `project.yaml` never replaces a working one.
+* **A file that is only here is never overwritten.** git treats an ignored file as expendable; `repository.in_the_way` looks before
+  anything is written and answers 409 `file_in_the_way` with the names (also for a file that needs a new number but holds changes a
+  save left out).
+* **Two people added the same existing repository separately.** Their project ids differ: 409 `other_id` says to remove the own entry
+  and join by address.
+* **An address Corvin cannot sync with** (`address_problem`: a local path, a password in it) blocks Sync only; Save works and the address
+  can be changed. Changing it forgets what was uploaded to the old one.
 * **Protection in a team.** A stricter data class from the team applies here too; a less strict one does not. What the assistant may do
   is each person's own setting.
 * **Nothing leaves unasked.** The first sync to an address is 409 `confirm_required` and says who will be able to read the project. The
@@ -245,7 +255,7 @@ own finished changes. Everything else is committed by Save.
   uploaded; L35 egress rules apply; a redirect is not followed; a credential in the new commits is 409 `secret_in_history` before anything is sent.
 * **The project's own git configuration never steers a transport.** Fetch and push run in a throw-away git directory that borrows the
   object store; only the operator's global configuration (their credentials) applies. Allowed addresses: https, http, ssh,
-  `user@host:path`; a password is refused and a user name in an http(s) address is dropped (it can be a token). Git LFS repositories are refused (409 `git_filter`).
+  `user@host:path`, `alias:path` from the ssh configuration; a password is refused and a user name in an http(s) address is dropped (it can be a token). Git LFS repositories are refused (409 `git_filter`).
 * **Boundary:** Save does not check that code works, and the credential scan finds known shapes only. A pre-push hook of the project does
   not run. Corvin itself (`corvin`) is not joined: its knowledge base is private, its code is public.
 
