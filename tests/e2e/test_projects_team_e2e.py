@@ -1252,6 +1252,26 @@ class ProjectsTeamReviewE2E(ProjectsTeamE2E):
             self._sync(c, {"prefer": "mine"}, mate=True)
             self.assertIn("corrected", (mate / "new.md").read_text())
 
+    def test_a_link_of_the_repository_becomes_a_folder_and_a_heading_is_no_separator(self):
+        from core.projects import repository as R
+        oid = "a" * 40
+        block = f"<<<<<<<< HEAD:x\nMine\n========\ntext\n========\nTheirs\n========\nt\n>>>>>>>> {oid}:y\n".encode()
+        self.assertIsNone(R._settle(block, oid, "mine"))
+        self.assertEqual(R._settle(f"a\r\n<<<<<<<< HEAD:x\r\nM\r\n========\r\nT\r\n>>>>>>>> {oid}:y\r\nb".encode(), oid, "team"), b"a\r\nT\r\nb")
+        with self._ctx() as c:
+            root = self._new(c)
+            (root / "l").symlink_to("README.md")
+            _git(root, "add", "l")
+            _git(root, "commit", "-qm", "link")
+            self._share(c)
+            mate = self._join(c)
+            (mate / "l").unlink()
+            (mate / "l").mkdir()
+            (mate / "l" / "x.txt").write_text("x")
+            self._sync(c, mate=True)
+            self._sync(c)
+            self.assertEqual((root / "l" / "x.txt").read_text(), "x")
+
     def test_only_the_disputed_place_of_a_renamed_file_is_settled(self):
         with self._ctx() as c:
             root = self._new(c)
@@ -1371,8 +1391,9 @@ class ProjectsTeamReviewE2E(ProjectsTeamE2E):
                 os.utime(mate / ".git" / n, (time.time() - 1.9,) * 2)
             time.sleep(0.3)
             (mate / "unrelated.txt").write_text("u")
+            (mate / "m.txt").write_text("the person goes on in their own file")
             self._sync(c, mate=True)
-            self.assertEqual((mate / "unrelated.txt").read_text(), "u")
+            self.assertEqual(((mate / "unrelated.txt").read_text(), (mate / "m.txt").read_text()), ("u", "the person goes on in their own file"))
             self.assertTrue((mate / "o.txt").exists() and (mate / "m.txt").exists() and not (mate / ".git" / "corvin-merge").exists())
             # cut off again, and this time the person settles it: their work stays
             (root / "o.txt").write_text("o2")

@@ -767,7 +767,8 @@ def refuse_other_project(root: Path, theirs: str, project_id: str) -> None:
 
 
 def _refuse_behind_links(root: Path, names: bytes) -> None:
-    links = sorted(q for q in {q for p in names.decode("utf-8", "surrogateescape").split("\0") if p for q in parents_and_self(p)[:-1]} if is_link(root / q))
+    links = sorted(q for q in {q for p in names.decode("utf-8", "surrogateescape").split("\0") if p for q in parents_and_self(p)[:-1]} if is_link(root / q)
+                   and not out(root, "ls-tree", "HEAD", "--", f":(top,literal){q}", check=False).startswith("120000"))      # a link of the repository's own: git knows it
     if links:
         raise RepositoryError("The repository holds files in " + ", ".join(links[:5]) + ", but on this computer a link stands there, so the team's "
                               "changes cannot be taken in. Put the folder back in its place, then sync again.", "linked_changes", files=links[:50])
@@ -779,6 +780,8 @@ def _settle(data: bytes, theirs: str, prefer: Optional[str]) -> Optional[bytes]:
     end = rb"(?m)^(>{7,}) " + theirs.encode()
     for n in {len(m.group(1)) for m in re.finditer(end, data)}:
         block = rb"(?ms)^<{%d} HEAD[^\n]*\n(.*?)^={%d}\r?\n(.*?)^>{%d} " % (n, n, n) + theirs.encode() + rb"[^\n]*(?:\n|\Z)"
+        if any(re.search(rb"(?m)^={%d}\r?$" % n, m.group(2)) for m in re.finditer(block, data)):
+            return None                                       # a heading underlined just like git's separator: no guess
         data = re.sub(block, lambda m: m.group(1 if prefer == "mine" else 2), data)
     return None if re.search(end, data) else data
 
@@ -828,7 +831,7 @@ def undo_interrupted_merge(root: Path) -> None:
         last = max(note.stat().st_mtime, (g / "MERGE_HEAD").stat().st_mtime) + 2.0
         theirs = (g / "MERGE_HEAD").read_text(encoding="ascii", errors="replace").strip()
         names = [run(root, "diff", *a, "--name-only", "--no-renames", "-z", check=False).stdout.decode("utf-8", "surrogateescape").split("\0")
-                 for a in (("HEAD", theirs), ("--cached", "HEAD"))]
+                 for a in ((f"HEAD...{theirs}",), ("--cached", "HEAD"))]
         there = set(run(root, "ls-tree", "-r", "--name-only", "-z", theirs, check=False).stdout.decode("utf-8", "surrogateescape").split("\0"))
         for rel in {x for part in names for x in part if x}:
             p = root / rel
