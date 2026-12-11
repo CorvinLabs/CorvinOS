@@ -208,16 +208,17 @@ class ProjectsTeamE2E(unittest.TestCase):
             root = self._new(c, docs_mode="nested")
             (root / "docs" / "results.csv").write_text("a,b\n")
             (root / "docs" / ".git" / "info" / "exclude").write_text("results.csv\n")
-            gi = (root / ".gitignore").read_text().replace("docs/\n", "")
-            (root / ".gitignore").write_text(gi)
+            (root / ".gitignore").unlink()                                     # as measured on a real project: none at all
             moved = root / "docs-git-away"
             (root / "docs" / ".git").rename(moved)
-            _git(root, "add", "-A", "docs", ".gitignore")
+            _git(root, "add", "-A", "docs")
+            _git(root, "rm", "-q", "--cached", ".gitignore")
             _git(root, "commit", "-qm", "docs by hand")
             moved.rename(root / "docs" / ".git")
             self.assertEqual(self._post(c, "alpha/repository/save").status_code, 200)
             self.assertIn("docs/results.csv", _git(root, "ls-files"))
             self.assertEqual(_git(root, "log", "--format=%s", "--diff-filter=D", "--", "docs/results.csv"), "")
+            self.assertEqual(_git(root, "ls-files", "--", ".corvin/local", ".mcp.json"), "")
             self.assertEqual(_git(root, "status", "--porcelain"), "")
 
     def test_a_running_write_or_an_unfinished_merge_refuses_and_changes_nothing(self):

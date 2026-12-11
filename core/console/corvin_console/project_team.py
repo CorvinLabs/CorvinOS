@@ -166,6 +166,22 @@ def _stop_ignoring_docs(text: str) -> str:
     return text[:a] + "".join(ln for ln in text[a:b].splitlines(keepends=True) if ln.strip() != "docs/") + text[b:]
 
 
+def _ignore_machine_local(root: Path) -> None:
+    """``.corvin/local/`` and ``.mcp.json`` carry this computer's paths; a project Corvin did not create may not leave them out yet."""
+    need = [pat for pat, probe in ((".corvin/local/", ".corvin/local/x"), (".mcp.json", ".mcp.json"))
+            if R.run(root, "check-ignore", "-q", "--no-index", probe, check=False).returncode == 1 and not R.out(root, "ls-files", "--", probe)]
+    if not need:
+        return
+
+    def add(text: str) -> str:
+        span = F._marker_span(text, F.GI_BEGIN, F.GI_END) if text else None
+        if span is None:
+            return text + ("" if not text or text.endswith("\n") else "\n") + "\n".join([F.GI_BEGIN, *need, F.GI_END]) + "\n"
+        end = text.index(F.GI_END, span[0])
+        return text[:end] + "".join(f"{x}\n" for x in need) + text[end:]
+    _edit_lines(root, ".gitignore", add)
+
+
 def _one_repository(tenant_id: str, root: Path, man: dict[str, Any]) -> int:
     """Bring a second ``docs/`` repository into the project's own and make the project's files say so. Returns the commits taken over."""
     joined = 0
@@ -179,6 +195,7 @@ def _one_repository(tenant_id: str, root: Path, man: dict[str, Any]) -> int:
     elif not (root / ".git").exists():
         svc._git_init(root)
     _edit_lines(root, ".gitignore", _stop_ignoring_docs)
+    _ignore_machine_local(root)
     R.keep_both_kb_logs(root)
     new = {k: v for k, v in man.items() if k != "tenant"}
     new["docs_mode"] = "plain"
