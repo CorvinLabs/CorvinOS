@@ -704,6 +704,24 @@ class ProjectsTeamReviewE2E(ProjectsTeamE2E):
             self.assertNotIn("private.md", _git(root, "ls-files"))
             self.assertNotIn("top.md", _git(root, "ls-files"))
 
+    def test_the_video_list_names_no_path_of_one_computer(self):
+        with self._ctx() as c:
+            root = self._new(c)
+            src = api._MARKET.parents[2] / "project_templates" / "src" / "fragments" / "videos"
+            (root / "videos" / "TEMPLATE-sources.md").write_text(next(src.rglob("*sources*.md")).read_text())
+            v = self._post(c, "alpha/videos", {"name": "intro"})
+            self.assertEqual(v.status_code, 201, v.text)
+            idx = root / "videos" / "INDEX.md"
+            self.assertIn("| `videos/intro` |", idx.read_text())
+            idx.write_text(idx.read_text() + f"| older | yes | yes | `{root}/videos/older` | started |\n")      # as before ADR-2343
+            (root / "videos" / "older").mkdir()
+            self._share(c)
+            self.assertNotIn(str(root), _git(root, "show", "HEAD:videos/INDEX.md"))
+            mate = self._join(c)
+            rows = {r["name"]: r["folder_exists"] for r in c.other.get(f"{_URL}/alpha/structure").json()["videos"]}
+            self.assertEqual(rows, {"intro": (mate / "videos" / "intro").is_dir(), "older": False})
+            self.assertTrue(rows["intro"])
+
     def test_the_cleanup_of_an_interrupted_join_takes_only_its_own_folder(self):
         with self._ctx() as c:
             self._new(c)

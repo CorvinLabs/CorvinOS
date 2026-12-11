@@ -2437,7 +2437,8 @@ def new_video(tenant_id: str, project_id: str, name: str) -> dict[str, Any]:
         index = root / "videos" / "INDEX.md"
         if not passes_link(root, index) and index.is_file():
             row = "| {} | {} | {} | `{}` | started |".format(
-                name, "yes" if "de" in langs else "-", "yes" if "en" in langs else "-", vdir)
+                name, "yes" if "de" in langs else "-", "yes" if "en" in langs else "-",
+                vdir.relative_to(root).as_posix() if vdir.is_relative_to(root) else vdir)      # shared file: no path of this computer
             _append_index_row(root, index, row)
     except BaseException as exc:
         # roll back only what this call created: nothing that existed before is removed
@@ -2635,7 +2636,7 @@ def _video_rows(root: Path, man: dict[str, Any], vroot: Optional[Path] = None) -
                 # lexically inside the videos folder BEFORE any filesystem call: a row naming \\host\share must never make the
                 # console open an SMB connection (it would hand the host account's NTLM hash to that host)
                 # the videos folder is trusted (judged by _videos_root); a row is only looked up when it lies lexically inside it
-                lex = Path(os.path.abspath(folder))
+                lex = Path(os.path.abspath(os.path.join(root, folder)))         # relative = inside the project
                 if lex == vroot or vroot in lex.parents:
                     fp = registry._resolve_forgiving(lex)
                     exists = (fp == vroot or vroot in fp.parents) and not passes_link(vroot, lex) and fp.is_dir()

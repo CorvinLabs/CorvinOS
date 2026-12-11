@@ -215,6 +215,8 @@ def _one_repository(tenant_id: str, root: Path, man: dict[str, Any]) -> int:
         svc._git_init(root)
     _edit_lines(root, ".gitignore", _stop_ignoring_docs)
     _ignore_machine_local(root)
+    if (root / "videos" / "INDEX.md").is_file():              # rows written before ADR-2343 name the folder with this computer's path
+        _edit_lines(root, "videos/INDEX.md", lambda t: t.replace(f"`{root}{os.sep}", "`"))
     R.keep_both_kb_logs(root)
     new = {k: v for k, v in man.items() if k != "tenant"}
     new["docs_mode"] = "plain"
@@ -376,12 +378,15 @@ def sync(tenant_id: str, project_id: str, *, confirm: Optional[str] = None, pref
                     continue
                 if theirs is not None:
                     renamed = R.renumber_ours(root, theirs)
-                    m = R.merge(root, theirs, project_id=project_id, prefer=prefer)
+                    if renamed:
+                        warnings.append("A teammate used the same numbers first: " + ", ".join(f"your {a} is now {b}" for a, b in renamed) + ".")
+                    try:
+                        m = R.merge(root, theirs, project_id=project_id, prefer=prefer)
+                    except R.RepositoryError as exc:
+                        raise R.RepositoryError(" ".join([str(exc), *warnings]), exc.reason_class, **exc.extra) from None
                     if m["changed"]:
                         received = True
                         warnings += _refresh_after_pull(tenant_id, project_id, root, regenerate=m["regenerate"])
-                    if renamed:
-                        warnings.append("A teammate used the same numbers first: " + ", ".join(f"your {a} is now {b}" for a, b in renamed) + ".")
                     if m["manifest_kept"]:
                         warnings.append("A teammate's project.yaml could not be used; yours was kept.")
                 mine = R.head(root)
