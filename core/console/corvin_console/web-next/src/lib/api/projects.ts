@@ -690,6 +690,9 @@ export function duplicateProject(
 
 // ── one repository, shared with a team (ADR-2343) ───────────────────────────
 
+/** Up- and downloads: the server stops after ten minutes. */
+const LONG_MS = 11 * 60_000;
+
 export interface RepositoryState {
   project_id: string;
   /** Code, knowledge base and tasks are in one repository (false: docs/ is a second, hidden one). */
@@ -698,6 +701,8 @@ export interface RepositoryState {
   kb: boolean;
   /** Files a save would commit. */
   unsaved: number;
+  /** Changed files that are never saved: a repository inside the project, a file named like a key. */
+  stays_here: number;
   remote: string | null;
   branch: string | null;
   /** Commits not uploaded yet; null before the first sync. */
@@ -725,12 +730,18 @@ export function setRepositoryAddress(id: string, url: string, csrf: string): Pro
 }
 
 export function saveProject(id: string, csrf: string): Promise<SaveResult> {
-  return api<SaveResult>(`/projects/${encodeURIComponent(id)}/repository/save`, { method: "POST", body: {}, csrf });
+  return api<SaveResult>(`/projects/${encodeURIComponent(id)}/repository/save`, { method: "POST", body: {}, csrf, timeoutMs: LONG_MS });
 }
 
-/** 409 `confirm_required` before the first upload to an address: the message says who will be able to read the project. */
-export function syncProject(id: string, confirm: boolean, csrf: string): Promise<SyncResult> {
-  return api<SyncResult>(`/projects/${encodeURIComponent(id)}/repository/sync`, { method: "POST", body: { confirm }, csrf });
+export interface SyncChoice {
+  /** The address the person agreed to upload to (409 `confirm_required` names it in `url`). */
+  confirm?: string;
+  /** Whose version counts where both changed the same place (409 `merge_conflict`). */
+  prefer?: "mine" | "team";
+}
+
+export function syncProject(id: string, choice: SyncChoice, csrf: string): Promise<SyncResult> {
+  return api<SyncResult>(`/projects/${encodeURIComponent(id)}/repository/sync`, { method: "POST", body: choice, csrf, timeoutMs: LONG_MS });
 }
 
 export function projectFileUrl(id: string): string {
@@ -738,5 +749,5 @@ export function projectFileUrl(id: string): string {
 }
 
 export function joinProject(body: { url: string } | { project_file: string }, csrf: string): Promise<{ project: ProjectDetail; warnings: string[] }> {
-  return api<{ project: ProjectDetail; warnings: string[] }>("/projects/join", { method: "POST", body, csrf });
+  return api<{ project: ProjectDetail; warnings: string[] }>("/projects/join", { method: "POST", body, csrf, timeoutMs: LONG_MS });
 }

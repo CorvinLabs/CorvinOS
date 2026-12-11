@@ -55,6 +55,12 @@ class GitServer:
             def _cgi(self):
                 path, _q, query = self.path.partition("?")
                 body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                while self.headers.get("Transfer-Encoding") == "chunked":
+                    n = int(self.rfile.readline().strip(), 16)
+                    body += self.rfile.read(n)
+                    self.rfile.readline()
+                    if n == 0:
+                        break
                 if self.headers.get("Content-Encoding") == "gzip":
                     import gzip
                     body = gzip.decompress(body)
@@ -133,7 +139,7 @@ class ProjectsTeamE2E(unittest.TestCase):
         url = self.server.new(repo)
         r = self._post(c, f"{pid}/repository", {"url": url}, method="put")
         self.assertEqual(r.status_code, 200, r.text)
-        r = self._post(c, f"{pid}/repository/sync", {"confirm": True})
+        r = self._post(c, f"{pid}/repository/sync", {"confirm": url})
         self.assertEqual(r.status_code, 200, r.text)
         return url
 
@@ -286,7 +292,10 @@ class ProjectsTeamE2E(unittest.TestCase):
             self.assertIn("127.0.0.1", r.json()["detail"]["message"])
             self.assertEqual(_git(self.server.root / "alpha.git", "for-each-ref"), "", "something was uploaded before the confirmation")
             self.assertEqual(c.own.get(f"{_URL}/alpha/project-file").json()["detail"]["reason_class"], "not_shared")
-            r = self._post(c, "alpha/repository/sync", {"confirm": True})
+            self.assertEqual(r.json()["detail"]["url"], url)
+            wrong = self._post(c, "alpha/repository/sync", {"confirm": url + "x"})       # agreed to another address
+            self.assertEqual(wrong.json()["detail"]["reason_class"], "confirm_required")
+            r = self._post(c, "alpha/repository/sync", {"confirm": url})
             self.assertEqual(r.status_code, 200, r.text)
             self.assertTrue(r.json()["uploaded"] > 0 and r.json()["ahead"] == 0 and r.json()["confirmed"], r.json())
             self.assertEqual(self._post(c, "alpha/repository/sync").status_code, 200, "asked again for the same address")
@@ -324,7 +333,8 @@ class ProjectsTeamE2E(unittest.TestCase):
             self.assertEqual(self._post(c, "alpha/repository/sync").status_code, 200)
             r = self._post(c, "alpha/repository/sync", mate=True)
             self.assertEqual(r.status_code, 200, r.text)
-            self.assertTrue(r.json()["received"] and r.json()["warnings"] == [], r.json())
+            self.assertTrue(r.json()["received"], r.json())
+            self.assertEqual(r.json()["warnings"], ["A teammate used the same numbers first: your T-0002 is now T-0003."])
             r = self._post(c, "alpha/repository/sync")
             self.assertTrue(r.json()["received"], r.json())
             want = ["Capture the goal", "From the mate", "From the owner"]
@@ -348,6 +358,25 @@ class ProjectsTeamE2E(unittest.TestCase):
             self.assertEqual((r.status_code, r.json()["detail"]["reason_class"], r.json()["detail"]["files"]), (409, "merge_conflict", ["README.md"]))
             self.assertEqual((mate / "README.md").read_text(), "mate\n")
             self.assertEqual((_git(mate, "status", "--porcelain"), (mate / ".git" / "MERGE_HEAD").exists()), ("", False))
+            self.assertEqual(_git(mate, "rev-parse", "origin/main"), _git(root, "rev-parse", "HEAD"), "a terminal merge finds nothing to merge")
+            # one click settles it, in either direction; what both agree on is kept
+            r = self._post(c, "alpha/repository/sync", {"prefer": "team"}, mate=True)
+            self.assertEqual(r.status_code, 200, r.text)
+            self.assertEqual((mate / "README.md").read_text(), "owner\n")
+            (root / "README.md").write_text("owner 2\n")
+            (root / "gone.txt").write_text("x")
+            self._post(c, "alpha/repository/sync")
+            self._post(c, "alpha/repository/sync", mate=True)
+            (root / "gone.txt").unlink()
+            (root / "README.md").write_text("owner 3\n")
+            self._post(c, "alpha/repository/sync")
+            (mate / "gone.txt").write_text("mate edits it")
+            (mate / "README.md").write_text("mate 3\n")
+            self.assertEqual(self._post(c, "alpha/repository/sync", mate=True).json()["detail"]["files"], ["README.md", "gone.txt"])
+            r = self._post(c, "alpha/repository/sync", {"prefer": "mine"}, mate=True)
+            self.assertEqual(r.status_code, 200, r.text)
+            self.assertEqual(((mate / "README.md").read_text(), (mate / "gone.txt").read_text()), ("mate 3\n", "mate edits it"))
+            self.assertIn("owner 3", _git(mate, "log", "-p", "--all", "--full-history", "--", "README.md"))
 
     def test_a_password_in_the_history_is_not_uploaded(self):
         with self._ctx() as c:
@@ -390,8 +419,9 @@ class ProjectsTeamE2E(unittest.TestCase):
     def test_a_secret_project_never_leaves_and_another_tenant_sees_nothing(self):
         with self._ctx() as c:
             self._new(c, classification="secret")
-            self._post(c, "alpha/repository", {"url": self.server.new("s.git")}, method="put")
-            r = self._post(c, "alpha/repository/sync", {"confirm": True})
+            url = self.server.new("s.git")
+            self._post(c, "alpha/repository", {"url": url}, method="put")
+            r = self._post(c, "alpha/repository/sync", {"confirm": url})
             self.assertEqual((r.status_code, r.json()["detail"]["reason_class"]), (409, "classification"))
             self.assertEqual(_git(self.server.root / "s.git", "for-each-ref"), "")
             for m, p in (("get", "repository"), ("get", "project-file")):
@@ -404,7 +434,7 @@ class ProjectsTeamE2E(unittest.TestCase):
         with self._ctx() as c:
             for bad, why in (("/etc", "remote_invalid"), ("file:///etc", "remote_invalid"), ("ext::sh -c id", "remote_invalid"),
                              ("--upload-pack=id", "remote_invalid"), ("git@-oProxyCommand=id:x", "remote_invalid"), ("-x@h:p", "remote_invalid"),
-                             ("https://u:tok@github.com/a/b", "remote_password"), ("https://h/../x", "remote_invalid"), ("", "remote_invalid")):
+                             ("https://u:tok@h.invalid/a/b", "remote_password"), ("https://h/../x", "remote_invalid"), ("", "remote_invalid")):
                 r = self._post(c, "join", {"url": bad}, mate=True)
                 self.assertEqual((r.status_code, r.json()["detail"]["reason_class"]), (409, why), (bad, r.text))
             for text, why in (("hello", "project_file_invalid"), ("[1]", "project_file_invalid"), ("a: &x [*x]", "project_file_invalid"),
@@ -450,10 +480,244 @@ class ProjectsTeamE2E(unittest.TestCase):
             self.assertIn("Sync with team", r.json()["warnings"][0])
             # the owner updates and syncs; the teammate syncs: the tasks are there
             self._post(c, "alpha/repository", {"url": url}, method="put")
-            self.assertEqual(self._post(c, "alpha/repository/sync", {"confirm": True}).status_code, 200)
+            self.assertEqual(self._post(c, "alpha/repository/sync", {"confirm": url}).status_code, 200)
             r = self._post(c, "alpha/repository/sync", mate=True)
             self.assertEqual(r.status_code, 200, r.text)
             self.assertEqual(self._board(c.other), ["Capture the goal"])
+
+
+# ── adversarial review round 1 (2026-12-11) ─────────────────────────────────────────────────────────────────────────────────
+
+class ProjectsTeamReviewE2E(ProjectsTeamE2E):
+    """One test per finding; inherits only the harness (the base tests run once)."""
+
+    def _new_entry(self, docs, kind, title, *more):
+        return self._kb(docs, "new", kind, "--title", title, *more)["id"]
+
+    def test_equal_numbers_equal_titles_and_references_survive_a_merge(self):
+        with self._ctx() as c:
+            root = self._new(c)
+            self._share(c)
+            mate = self._join(c)
+            for who, docs in (("owner", root / "docs"), ("mate", mate / "docs")):
+                e = self._new_entry(docs, "epic", f"Video of the {who}", "--initiative", "I-01")
+                self.assertEqual(e, "E-002")
+                for lang in ("de", "en"):
+                    self._new_entry(docs, "task", f"Narration {lang}", "--epic", "E-002", "--dod", "x")          # the same titles on both sides
+            self._post(c, "alpha/repository/sync")
+            r = self._post(c, "alpha/repository/sync", mate=True)
+            self.assertEqual(r.status_code, 200, r.text)
+            self.assertIn("your E-002 is now E-003", " ".join(r.json()["warnings"]))
+            self._post(c, "alpha/repository/sync")
+            for d in (root / "docs", mate / "docs"):
+                self.assertEqual(self._kb(d, "check")["blocking"], 0)
+                epic = {}
+                for p in (d / "kb" / "epics").glob("*.md"):
+                    t = p.read_text()
+                    epic[next(x for x in t.splitlines() if x.startswith("title:"))] = next(x for x in t.splitlines() if x.startswith("id:")).split()[1]
+                tasks = [p.read_text() for p in (d / "kb" / "tasks").glob("*narration*")]
+                self.assertEqual(len(tasks), 4)
+                for title, eid in epic.items():
+                    if "Video" in title:
+                        self.assertEqual(sum(f"epic: {eid}" in t for t in tasks), 2, "a task hangs on the other person's epic")
+
+    def test_what_stays_out_is_out_also_when_it_was_staged_and_a_repository_inside_never_locks_the_project(self):
+        with self._ctx() as c:
+            root = self._new(c)
+            (root / "config.py").write_text("K='" + "sk-" + "ant-api03-" + "A1b2C3d4" * 10 + "'\n")
+            _git(root, "add", "config.py")
+            (root / "lib").mkdir()
+            _git(root / "lib", "init", "-q")
+            (root / "lib" / "a.txt").write_text("a")
+            _git(root / "lib", "add", "-A")
+            _git(root / "lib", "commit", "-qm", "a")
+            _git(root, "worktree", "add", "-q", str(root / ".claude" / "worktrees" / "agent1"))
+            (root / "ok.txt").write_text("ok")
+            for _ in range(2):
+                r = self._post(c, "alpha/repository/save")
+                self.assertEqual(r.status_code, 200, r.text)
+                self.assertEqual(sorted(x["path"] for x in r.json()["left_out"]), [".claude/worktrees/agent1/", "config.py", "lib/"])
+            self.assertEqual(r.json()["stays_here"], 2)
+            tracked = _git(root, "ls-files").splitlines()
+            self.assertIn("ok.txt", tracked)
+            self.assertFalse({"config.py", "lib"} & set(tracked))
+            self.assertEqual(c.own.get(f"{_URL}/alpha/changes").status_code, 200)
+
+    def test_a_received_sync_does_not_download_the_history_again(self):
+        with self._ctx() as c:
+            root = self._new(c)
+            for i in range(130):                                      # more than git unpacks loose
+                (root / f"big{i}.bin").write_bytes(os.urandom(20_000))
+            self._share(c)
+            mate = self._join(c)
+
+            def size() -> int:
+                return sum(p.stat().st_size for p in (mate / ".git" / "objects").rglob("*") if p.is_file())
+            before = size()
+            for i in range(3):
+                (root / "n.txt").write_text(str(i))
+                self._post(c, "alpha/repository/sync")
+                self.assertTrue(self._post(c, "alpha/repository/sync", mate=True).json()["received"])
+            self.assertLess(size() - before, 200_000)
+
+    def test_a_feature_switched_off_never_publishes_what_it_kept_out(self):
+        with self._ctx() as c:
+            root = self._new(c)
+            h = {"set": {"acs": True}, "accept_dependencies": True}
+            self.assertEqual(self._post(c, "alpha/features", h, method="put").status_code, 200)
+            (root / ".corvin" / "forge").mkdir(parents=True, exist_ok=True)
+            (root / ".corvin" / "forge" / "customers.csv").write_text("name\n")
+            self.assertEqual(self._post(c, "alpha/features", {"set": {"acs": False}}, method="put").status_code, 200)
+            self._post(c, "alpha/repository/save")
+            self.assertNotIn("customers.csv", _git(root, "ls-files"))
+
+    def test_different_features_a_stricter_class_and_a_broken_manifest(self):
+        with self._ctx() as c:
+            root = self._new(c)
+            self._share(c)
+            mate = self._join(c)
+            self.assertEqual(self._post(c, "alpha/features", {"set": {"gates": True}}, method="put").status_code, 200)
+            self.assertEqual(self._post(c, "alpha/features", {"set": {"claude": True}}, mate=True, method="put").status_code, 200)
+            self.assertEqual(self._post(c, "alpha/settings", {"classification": "confidential"}, method="put").status_code, 200)
+            self.assertEqual(self._post(c, "alpha/repository/sync").status_code, 200)
+            r = self._post(c, "alpha/repository/sync", mate=True)
+            self.assertEqual(r.status_code, 200, r.text)
+            self.assertIn("marked confidential", " ".join(r.json()["warnings"]))
+            got = c.other.get(f"{_URL}/alpha").json()
+            self.assertEqual((got["classification"], got["features"]["gates"], got["features"]["claude"]), ("confidential", True, True))
+            with mock.patch.dict(os.environ, MATE):
+                bad = [x for x in c.other.get(f"{_URL}/alpha/health").json()["checks"] if not x["ok"]]
+            self.assertEqual(bad, [])
+            # a teammate breaks project.yaml: the other one keeps a working project and repairs it for both with the next sync
+            good = (root / "project.yaml").read_text()
+            for broken in ("id: other\nschema: 1\ntitle: x\n", "{{{"):
+                _git(root, "pull", "-q", "origin", "main")
+                (root / "project.yaml").write_text(broken)
+                _git(root, "commit", "-qam", "oops")
+                _git(root, "push", "-q", "origin", "HEAD:main")
+                r = self._post(c, "alpha/repository/sync", mate=True)
+                self.assertEqual(r.status_code, 200, r.text)
+                self.assertIn("yours was kept", " ".join(r.json()["warnings"]))
+                self.assertEqual(c.other.get(f"{_URL}/alpha").json()["state"], "ok")
+                _git(root, "pull", "-q", "origin", "main")
+                self.assertIn("id: alpha", (root / "project.yaml").read_text())
+            self.assertIn("title: Alpha", good)
+
+    def test_addresses_are_cleaned_moved_hosts_and_detached_heads_are_refused(self):
+        from core.projects import repository as R
+        self.assertEqual(R.parse_remote("https://ghp_abc@github.com/t/p.git"), ("https://github.com/t/p.git", "github.com"))
+        self.assertEqual(R.parse_remote("git@github.com:t/p.git")[1], "github.com")
+        self.assertTrue(R.same_remote("git@github.com:t/p.git", "https://github.com/T/p"))
+        with self._ctx() as c:
+            root = self._new(c)
+            url = self._share(c)
+            _git(root, "checkout", "-q", "--detach")
+            (root / "x.txt").write_text("x")
+            for what in ("save", "sync"):
+                r = self._post(c, f"alpha/repository/{what}")
+                self.assertEqual((r.status_code, r.json()["detail"]["reason_class"]), (409, "no_branch"), r.text)
+            self.assertIn("x.txt", _git(root, "status", "--porcelain"))
+            _git(root, "checkout", "-q", "main")
+            # another spelling of the same address does not rewrite the shared file
+            before = (root / "project.yaml").read_text()
+            self._post(c, "alpha/repository", {"url": url.removesuffix(".git") + ".git"}, method="put")
+            self._post(c, "alpha/repository/save")
+            self.assertEqual((root / "project.yaml").read_text(), before)
+            # a host that sends the upload somewhere else is not followed
+            import http.server as hs
+            outer = self
+
+            class Redirect(hs.BaseHTTPRequestHandler):
+                def do_GET(self):
+                    self.send_response(301)
+                    self.send_header("Location", f"http://127.0.0.1:{outer.server.srv.server_port}" + self.path.replace("/r.git", "/alpha.git"))
+                    self.end_headers()
+
+                def log_message(self, *_a):
+                    pass
+            srv = hs.ThreadingHTTPServer(("127.0.0.1", 0), Redirect)
+            threading.Thread(target=srv.serve_forever, daemon=True).start()
+            try:
+                moved = f"http://127.0.0.1:{srv.server_port}/r.git"
+                self._post(c, "alpha/repository", {"url": moved}, method="put")
+                r = self._post(c, "alpha/repository/sync", {"confirm": moved})
+                self.assertEqual((r.status_code, r.json()["detail"]["reason_class"]), (409, "remote_moved_away"), r.text)
+            finally:
+                srv.shutdown()
+                srv.server_close()
+
+    def test_the_guards_of_an_upload_are_really_asked(self):
+        with self._ctx() as c:
+            from corvin_console import project_team as team
+            from core.projects import repository as R
+            root = self._new(c)
+            url = self._share(c)
+            text = c.own.get(f"{_URL}/alpha/project-file").text
+            with mock.patch.object(team, "_egress", side_effect=team.Conflict("no", "egress_denied")):
+                for path, body, mate in (("alpha/repository/sync", {}, False), ("join", {"project_file": text}, True)):
+                    r = self._post(c, path, body, mate=mate)
+                    self.assertEqual((r.status_code, "egress_denied" in r.text), (409, True), (path, r.text[:300]))
+            # somebody else uploads between our fetch and our push: taken in and tried again
+            other = self.tmp / "o"
+            subprocess.run(["git", "clone", "-q", url, str(other)], check=True, capture_output=True)
+            (other / "o.txt").write_text("o")
+            _git(other, "add", "-A")
+            _git(other, "commit", "-qm", "o")
+            real, seen = R.push, []
+
+            def racing(*a):
+                if not seen:
+                    _git(other, "push", "-q", "origin", "HEAD:main")
+                seen.append(1)
+                return real(*a)
+            (root / "mine.txt").write_text("m")
+            with mock.patch.object(R, "push", racing):
+                r = self._post(c, "alpha/repository/sync")
+            self.assertEqual((r.status_code, len(seen)), (200, 2), r.text)
+            self.assertTrue((root / "o.txt").exists())
+            (root / "huge.bin").write_bytes(b"x")
+            with mock.patch.object(R, "MAX_FILE_BYTES", 0):
+                self.assertIn("huge.bin", [x["path"] for x in self._post(c, "alpha/repository/save").json()["left_out"]])
+            (root / ".gitattributes").write_text("*.psd filter=lfs\n")
+            (root / "a.psd").write_text("x")
+            _git(root, "add", "-A")
+            _git(root, "commit", "-qm", "lfs")
+            r = self._post(c, "alpha/repository/sync")
+            self.assertEqual(r.status_code, 409, (r.text, _git(root, "ls-files"), _git(root, "status", "--porcelain")))
+            self.assertEqual(r.json()["detail"]["reason_class"], "git_filter", r.text)
+            env = R._transport_env()
+            self.assertEqual(env["GIT_ALLOW_PROTOCOL"], "https:http:ssh")
+
+    def test_joining_an_older_split_repository_keeps_what_was_hidden_and_refuses_half_a_history(self):
+        with self._ctx() as c:
+            root = self._new(c, docs_mode="nested")
+            (root / "docs" / ".git" / "info").mkdir(exist_ok=True)
+            (root / "docs" / ".git" / "info" / "exclude").write_text("private.md\n/top.md\n")
+            for n in ("private.md", "top.md", "kb/private.md"):
+                (root / "docs" / n).write_text("mine")
+            (root / "docs" / ".git" / "shallow").write_text("")
+            r = self._post(c, "alpha/repository/save")
+            self.assertEqual((r.status_code, r.json()["detail"]["reason_class"]), (409, "shallow"), r.text)
+            self.assertTrue((root / "docs" / ".git").is_dir())
+            (root / "docs" / ".git" / "shallow").unlink()
+            self.assertEqual(self._post(c, "alpha/repository/save").status_code, 200)
+            self.assertNotIn("private.md", _git(root, "ls-files"))
+            self.assertNotIn("top.md", _git(root, "ls-files"))
+
+    def test_the_cleanup_of_an_interrupted_join_takes_only_its_own_folder(self):
+        with self._ctx() as c:
+            self._new(c)
+            self._share(c)
+            for n in (".join-notes", ".join-0123456789abcdef"):
+                (c.mate_root / n).mkdir()
+                os.utime(c.mate_root / n, (1, 1))
+            self._join(c)
+            self.assertEqual(sorted(p.name for p in c.mate_root.iterdir()), [".join-notes", "alpha"])
+
+
+for _name in [n for n in dir(ProjectsTeamE2E) if n.startswith("test_")]:
+    if _name not in ProjectsTeamReviewE2E.__dict__:
+        setattr(ProjectsTeamReviewE2E, _name, None)                   # the harness, not its tests a second time
 
 
 if __name__ == "__main__":

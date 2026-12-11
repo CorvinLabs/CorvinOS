@@ -8,12 +8,11 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { FileDown } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { ApiError } from "@/lib/api/client";
 import { joinProject } from "@/lib/api/projects";
 import { useAuth } from "@/lib/auth";
 import { cn } from "@/lib/utils";
 import { explain } from "./wizard";
-import { joinBody, reasonOf } from "./team-logic";
+import { joinBody, reasonOf, refusalField } from "./team-logic";
 
 const MAX_FILE = 64 * 1024;
 
@@ -48,7 +47,7 @@ function JoinBody({ onClose, setBusy }: { onClose: () => void; setBusy: (b: bool
       openProject(r.project.id, ["You have the project. Its tasks are on the Tasks board and its knowledge is in the Knowledge Graph.", ...r.warnings].join(" "));
     },
     onError: (e) => {
-      const id = e instanceof ApiError && reasonOf(e) === "already_joined" ? (e.detail as { detail: { project_id?: string } }).detail.project_id : null;
+      const id = reasonOf(e) === "already_joined" ? refusalField(e, "project_id") : null;
       if (id) openProject(id, "This project is already in your list. Use Sync with team to get the newest state.");
       else setError(explain(e));
     },

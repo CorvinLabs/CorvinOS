@@ -10,7 +10,7 @@ import { savedSentence, stateSentence, syncedSentence } from "@/pages/projects/t
 
 vi.mock("@/lib/auth", () => ({ useAuth: () => ({ session: { csrf_token: "c" } }) }));
 
-const BASE_STATE: RepositoryState = { project_id: "alpha", one_repository: true, has_repository: true, kb: true, unsaved: 0, remote: null, branch: "main",
+const BASE_STATE: RepositoryState = { project_id: "alpha", one_repository: true, has_repository: true, kb: true, unsaved: 0, stays_here: 0, remote: null, branch: "main",
   ahead: null, confirmed: false, note: null, file_name: "alpha.corvin.yaml" };
 const result = (x: Partial<SyncResult> = {}): SyncResult => ({ ...BASE_STATE, remote: "https://h/t/a.git", confirmed: true, ahead: 0, saved: null, files: 0,
   left_out: [], joined_commits: 0, received: false, uploaded: 0, warnings: [], ...x });
@@ -53,10 +53,10 @@ describe("the sentences", () => {
 
 describe("the Team card", () => {
   it("goes from the address straight to the first upload, which asks once", async () => {
-    answer = (m, p, body: { confirm?: boolean }) => {
+    answer = (m, p, body: { confirm?: string }) => {
       if (m === "GET") return [200, BASE_STATE];
       if (m === "PUT") return [200, { ...BASE_STATE, remote: "https://h/t/a.git" }];
-      return p.endsWith("/sync") && !body.confirm ? [409, { detail: { message: "This uploads everything to h.", reason_class: "confirm_required" } }]
+      return p.endsWith("/sync") && body.confirm !== "https://h/t/a.git" ? [409, { detail: { message: "This uploads everything to h.", reason_class: "confirm_required", url: "https://h/t/a.git" } }]
         : [200, result({ uploaded: 4 })];
     };
     show(<TeamCard projectId="alpha" csrf="c" onChanged={() => undefined} />);
@@ -66,11 +66,30 @@ describe("the Team card", () => {
     expect((await screen.findByTestId("team-confirm")).textContent).toContain("This uploads everything to h.");
     expect(screen.queryByTestId("team-failed")).toBeNull();
     expect(calls.filter((x) => x.method !== "GET").map((x) => [x.path, x.body])).toEqual([
-      ["/alpha/repository", { url: "https://h/t/a.git" }], ["/alpha/repository/sync", { confirm: false }]]);
+      ["/alpha/repository", { url: "https://h/t/a.git" }], ["/alpha/repository/sync", {}]]);
     fireEvent.click(screen.getByTestId("team-confirm-yes"));
     await waitFor(() => expect(screen.getByTestId("team-result").textContent).toBe("Synced: uploaded 4 commits."));
     expect(screen.getByTestId("team-file").getAttribute("href")).toBe("/v1/console/projects/alpha/project-file");
     expect(screen.queryByTestId("team-confirm")).toBeNull();
+  });
+  it("a conflict asks whose version counts, and a wrong address can be corrected", async () => {
+    const shared = { ...BASE_STATE, remote: "https://h/t/typo.git", confirmed: true };
+    answer = (m, p, body: { prefer?: string }) => m === "GET" ? [200, shared] : m === "PUT" ? [200, shared]
+      : body.prefer ? [200, result({ received: true, remote: "https://h/t/typo.git" })] : [409, { detail: { message: "You and a teammate changed the same place in: README.md.", reason_class: "merge_conflict", files: ["README.md"] } }];
+    show(<TeamCard projectId="alpha" csrf="c" onChanged={() => undefined} />);
+    fireEvent.click(await screen.findByTestId("team-sync"));
+    fireEvent.click(await screen.findByTestId("team-prefer-team"));
+    await waitFor(() => expect(screen.getByTestId("team-result").textContent).toContain("received your team's changes"));
+    expect(calls.filter((x) => x.method === "POST").map((x) => x.body)).toEqual([{}, { prefer: "team" }]);
+    fireEvent.click(screen.getByTestId("team-address-change"));
+    expect((screen.getByTestId("team-address") as HTMLInputElement).value).toBe("https://h/t/typo.git");
+  });
+  it("a split project that already has an address can be saved without an upload", async () => {
+    answer = (m) => [200, m === "GET" ? { ...BASE_STATE, one_repository: false, remote: "https://h/t/a.git" } : result()];
+    show(<TeamCard projectId="alpha" csrf="c" onChanged={() => undefined} />);
+    fireEvent.click(await screen.findByTestId("team-save"));
+    await waitFor(() => expect(calls.at(-1)?.path === "/alpha/repository/save" || calls.some((x) => x.path.endsWith("/save"))).toBe(true));
+    expect(calls.some((x) => x.path.endsWith("/sync"))).toBe(false);
   });
   it("offers Save for a project whose knowledge base is still apart, and shows a refusal in words", async () => {
     answer = (m) => m === "GET" ? [200, { ...BASE_STATE, one_repository: false }] : [409, { detail: { message: "The knowledge base is being written right now.", reason_class: "busy" } }];

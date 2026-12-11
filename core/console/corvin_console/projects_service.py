@@ -375,6 +375,7 @@ def _autosaved(message: str):
             from core.projects import changes, repository  # noqa: PLC0415
             root: Optional[Path] = None
             before: set[str] = set()
+            started = time.time() - 1.0
             try:
                 root = Path(str((registry.get(tenant_id, project_id) or {})["path"]))
                 if not (root / ".git").is_dir() or changes.repo_problem(root) or repository.busy(root) or repository.head(root) is None:
@@ -386,7 +387,15 @@ def _autosaved(message: str):
             result = fn(tenant_id, project_id, *args, **kwargs)
             if root is not None:
                 try:
-                    mine = sorted(set(repository.changed_paths(root)) - before)
+                    # written by this call: new to git AND written now. A file that only became visible (a .gitignore line went away
+                    # with a feature) is the user's data, not Corvin's
+                    def fresh(rel: str) -> bool:
+                        p = root / rel
+                        if rel.endswith("/") or not os.path.lexists(p):
+                            return not rel.endswith("/")
+                        st = p.lstat()
+                        return max(st.st_mtime, st.st_ctime) >= started
+                    mine = sorted(p for p in set(repository.changed_paths(root)) - before if fresh(p))
                     if mine and not any(passes_link(root, root / p) for p in mine):
                         repository.commit_paths(root, mine, f"project: {message}")
                 except Exception:  # noqa: BLE001
@@ -511,6 +520,12 @@ def _mcp_server_problems(root: Path) -> Optional[list[str]]:
             if same and not _module_found(mod, extra):
                 out.append(f"{name} (module {mod} not found)")
     return out
+
+
+def _docs_mode(root: Path) -> str:
+    """Whether ``docs/`` IS a second repository (a project from before ADR-2343 that was not saved since). Never creates one."""
+    from core.projects import repository  # noqa: PLC0415
+    return "nested" if repository.is_nested(root) else "plain"
 
 
 def _context(tenant_id: str, project_id: str, title: str, root: Path) -> dict[str, str]:
@@ -1355,9 +1370,9 @@ def set_features(tenant_id: str, project_id: str, changes: dict[str, bool], *, a
     if not added and not removed:
         return get_project(tenant_id, project_id)
     ctx = _context(tenant_id, project_id, man.get("title", project_id), root)
-    plan = F.build_plan(cat, root, sorted(want), ctx, docs_mode=man.get("docs_mode", "nested"), mode="repair")
+    plan = F.build_plan(cat, root, sorted(want), ctx, docs_mode=_docs_mode(root), mode="repair")
     if added:
-        _require_plugins(tenant_id, F.build_plan(cat, root, added, ctx, docs_mode=man.get("docs_mode", "nested"),
+        _require_plugins(tenant_id, F.build_plan(cat, root, added, ctx, docs_mode=_docs_mode(root),
                                                  mode="repair"), project_id)
     if "kb" in added:
         bound_engine(tenant_id)
@@ -1367,6 +1382,7 @@ def set_features(tenant_id: str, project_id: str, changes: dict[str, bool], *, a
                for f in [*added, *removed]]                                    # one record each, requested -> applied | error
     with _audited(tenant_id, "project.feature_toggled", *toggles):
         before = dict(man)
+        man["docs_mode"] = _docs_mode(root)
         man["features"] = {**man.get("features", {}), **{f: (f in want) for f in dict.fromkeys([*man.get("features", {}), *want, *active])}}
         manifest.write(root, man)
         try:
@@ -1409,7 +1425,7 @@ def repair(tenant_id: str, project_id: str, *, dry_run: bool = False) -> dict[st
     marker_written = _repair_marker(tenant_id, project_id, root, dry_run=dry_run)
     cat = catalogue(tenant_id)
     ctx = _context(tenant_id, project_id, man.get("title", project_id), root)
-    plan = F.build_plan(cat, root, manifest.active_features(man), ctx, docs_mode=man.get("docs_mode", "nested"),
+    plan = F.build_plan(cat, root, manifest.active_features(man), ctx, docs_mode=_docs_mode(root),
                         mode="repair")
     pending = plan.pending()
     listed = [{"path": o.path or o.action, "status": o.status, "diff": o.diff} for o in pending]
@@ -2068,6 +2084,8 @@ def health(tenant_id: str, project_id: str) -> dict[str, Any]:
         # what the assistant may do is each person's own choice, so in a shared project the file may say something else (ADR-2343)
         same = prot.get("classification") == manifest.classification_of(man) and (
             prot.get("assistant_access") == manifest.access_of(man) or bool(man.get("repository")))
+        if man.get("repository") and prot.get("classification") in manifest.CLASSES:
+            same = manifest.CLASSES.index(prot["classification"]) >= manifest.CLASSES.index(manifest.classification_of(man))
         add("protection", same, "project.yaml matches the project's protection setting" if same else
             "project.yaml was changed by hand or by the assistant: the setting still applies (save the protection in Settings to rewrite the file)")
     active = manifest.active_features(man)
@@ -2083,7 +2101,7 @@ def health(tenant_id: str, project_id: str) -> dict[str, Any]:
         add("features_closed", set(closed) == set(active), "every active feature has its requirements active"
             if set(closed) == set(active) else f"missing requirements: {sorted(set(closed) - set(active))}")
         ctx = _context(tenant_id, project_id, man.get("title", project_id), root)
-        plan = F.build_plan(cat, root, active, ctx, docs_mode=man.get("docs_mode", "nested"), mode="repair")
+        plan = F.build_plan(cat, root, active, ctx, docs_mode=_docs_mode(root), mode="repair")
         drift = [o.path or o.action for o in plan.pending()]
         add("generated_files_in_sync", not drift, "generated and machine-local files match the active features"
             if not drift else f"out of sync (repair fixes): {drift[:6]}", repairable=manifest_ok)

@@ -12,10 +12,12 @@ from __future__ import annotations
 import contextlib
 import logging
 import os
+import re
 import secrets
 import shutil
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 from typing import Any, Optional
@@ -30,6 +32,8 @@ log = logging.getLogger(__name__)
 
 PROJECT_FILE_VERSION = 1
 _JOIN_PREFIX = ".join-"
+_JOIN_DIR = re.compile(r"^\.join-[0-9a-f]{16}$")          # only what join() itself makes
+_joining = threading.Lock()
 Conflict = svc.Conflict
 
 
@@ -89,12 +93,20 @@ def _shared_to(tenant_id: str, project_id: str) -> Optional[str]:
     return v if isinstance(v, str) else None
 
 
+def _stays_here(rel: str) -> Optional[str]:
+    """Why a changed path is never part of a save, judged by its name alone (the card asks every few seconds)."""
+    from core.projects import bundle_rules  # noqa: PLC0415
+    if rel.endswith("/"):
+        return "it is a git repository of its own, a teammate would get an empty folder"
+    return "its name says it holds a password or key" if bundle_rules.history_secret_path(rel) else None
+
+
 def state(tenant_id: str, project_id: str) -> dict[str, Any]:
     """What the Team card shows. Local only: no network call."""
     svc._refuse_builtin(project_id)
     root, man = svc._load_project(tenant_id, project_id)
     kb = bool((man.get("features") or {}).get("kb"))
-    base = {"project_id": project_id, "one_repository": not R.is_nested(root), "kb": kb, "has_repository": False, "unsaved": 0,
+    base = {"project_id": project_id, "one_repository": not R.is_nested(root), "kb": kb, "has_repository": False, "unsaved": 0, "stays_here": 0,
             "remote": None, "branch": None, "ahead": None, "confirmed": False, "note": None, "file_name": f"{project_id}.corvin.yaml"}
     if not (root / ".git").exists():
         return base
@@ -102,13 +114,17 @@ def state(tenant_id: str, project_id: str) -> dict[str, Any]:
     if why:
         return {**base, "note": why}
     with _explained():
-        unsaved = len(R.changed_paths(root)) + (len(R.changed_paths(root / "docs")) if R.is_nested(root) and not changes.repo_problem(root / "docs") else 0)
+        paths = R.changed_paths(root)
+        if R.is_nested(root) and not changes.repo_problem(root / "docs"):
+            paths += R.changed_paths(root / "docs")
+        base["stays_here"] = sum(1 for p in paths if _stays_here(p))
+        unsaved = len(paths) - base["stays_here"]
         url, br = R.remote_of(root), None
         with contextlib.suppress(R.RepositoryError):
             br = R.branch(root)
         if url is not None:
             try:
-                R.parse_remote(url)
+                url, _host = R.parse_remote(url)
             except R.RepositoryError as exc:
                 return {**base, "has_repository": True, "unsaved": unsaved, "branch": br,
                         "note": f"The repository's own address cannot be used here: {exc}"}
@@ -121,14 +137,15 @@ def state(tenant_id: str, project_id: str) -> dict[str, Any]:
 def _left_out(root: Path) -> list[dict[str, str]]:
     """Changed files a save does not commit: something that looks like a password, or a file no host takes."""
     from core.bundle_common.secrets import scan_stream  # noqa: PLC0415
-    from core.projects import bundle, bundle_rules  # noqa: PLC0415
+    from core.projects import bundle  # noqa: PLC0415
     out: list[dict[str, str]] = []
     for rel in R.changed_paths(root):
+        why = _stays_here(rel)
+        if why:
+            out.append({"path": rel, "reason": why})
+            continue
         p = root / rel
         if is_link(p) or not p.is_file():
-            continue
-        if bundle_rules.history_secret_path(rel):
-            out.append({"path": rel, "reason": "its name says it holds a password or key"})
             continue
         if p.stat().st_size > R.MAX_FILE_BYTES:
             out.append({"path": rel, "reason": "larger than 95 MB"})
@@ -186,6 +203,8 @@ def _one_repository(tenant_id: str, root: Path, man: dict[str, Any]) -> int:
     """Bring a second ``docs/`` repository into the project's own and make the project's files say so. Returns the commits taken over."""
     joined = 0
     if R.is_nested(root):
+        if (root / "docs" / ".git" / "index.lock").exists():
+            raise Conflict("The knowledge base is being written right now; try again in a moment.", "busy")
         _edit_lines(root, ".gitignore", _stop_ignoring_docs)
         if (root / ".git").exists() and R.run(root, "check-ignore", "-q", "docs/kb/_meta/sources.yaml", check=False).returncode == 0:
             raise Conflict("Your own .gitignore leaves out docs/, so the knowledge base cannot be part of the repository. Remove that line "
@@ -202,8 +221,10 @@ def _one_repository(tenant_id: str, root: Path, man: dict[str, Any]) -> int:
     url = R.remote_of(root)
     if url is not None:
         with contextlib.suppress(R.RepositoryError):
-            R.parse_remote(url)
-            new["repository"] = {"url": url, "branch": R.branch(root)}
+            url, _host = R.parse_remote(url)
+            here = new.get("repository") or {}
+            if not R.same_remote(str(here.get("url")), url):         # https and ssh name the same place: no rewriting in turns
+                new["repository"] = {"url": url, "branch": R.branch(root)}
     if new != man:
         manifest.write(root, new)
     return joined
@@ -215,13 +236,15 @@ def _save(tenant_id: str, project_id: str, root: Path, man: dict[str, Any], mess
         raise Conflict(f"A git {op} is unfinished in this project. Finish or abort it first; nothing was saved.", "git_busy")
     for p in (root, root / "docs"):
         changes.require_own_repo(p)
+    if (root / ".git").is_dir():
+        R.branch(root)                      # a commit made on no branch would disappear from the folder at the next switch
     joined = _one_repository(tenant_id, root, man)
     left = _left_out(root)
     svc._refuse_linked_changes(root)
-    n = len(R.changed_paths(root))
+    n = len([p for p in R.changed_paths(root) if not any(p == x["path"] for x in left)])
     text = manifest.one_line(message or "", 200) or "project: save"
     sha = R.commit_all(root, text, leave_out=[x["path"] for x in left])
-    return {"saved": sha, "files": n - len(left) if sha else 0, "left_out": left, "joined_commits": joined}
+    return {"saved": sha, "files": n if sha else 0, "left_out": left, "joined_commits": joined}
 
 
 @svc._project_locked
@@ -255,15 +278,16 @@ def set_remote(tenant_id: str, project_id: str, url: str) -> dict[str, Any]:
     return state(tenant_id, project_id)
 
 
-def _gate_upload(tenant_id: str, project_id: str, man: dict[str, Any], url: str, host: str, confirm: bool) -> None:
+def _gate_upload(tenant_id: str, project_id: str, man: dict[str, Any], url: str, confirm: Optional[str]) -> None:
+    """``confirm`` is the address the person agreed to: an address changed between the question and the click is asked about again."""
     cls = svc._protection_of(tenant_id, project_id, man)["classification"]
     if cls == "secret":
         raise Conflict("This project is marked secret, so it is not uploaded anywhere. Change the data class in Settings first.", "classification")
-    if not confirm and _shared_to(tenant_id, project_id) != url:
+    if _shared_to(tenant_id, project_id) != url and confirm != url:
         what = "the knowledge base, the tasks and all files" if (man.get("features") or {}).get("kb") else "all files"
-        raise Conflict(f"This uploads {what} of the project, with their history, to {host}. Everyone who can read that repository can read "
+        raise Conflict(f"This uploads {what} of the project, with their history, to {url}. Everyone who can read that repository can read "
                        "them - if it is public, everyone."
-                       + (" The project is marked confidential." if cls == "confidential" else ""), "confirm_required", host=host)
+                       + (" The project is marked confidential." if cls == "confidential" else ""), "confirm_required", url=url)
 
 
 def _scan_upload(root: Path, mine: str, theirs: Optional[str]) -> None:
@@ -278,7 +302,7 @@ def _scan_upload(root: Path, mine: str, theirs: Optional[str]) -> None:
                          "own terminal if it is harmless.", "secret_in_history", files=hits)
 
 
-def _refresh_after_pull(tenant_id: str, project_id: str, root: Path) -> list[str]:
+def _refresh_after_pull(tenant_id: str, project_id: str, root: Path, *, regenerate: bool = False) -> list[str]:
     """What another person's changes need on THIS computer: equal task numbers told apart, machine-local files, the board."""
     warnings: list[str] = []
     man = manifest.load(root)
@@ -290,8 +314,17 @@ def _refresh_after_pull(tenant_id: str, project_id: str, root: Path) -> list[str
                 warnings.append(f"The knowledge base needs a look: {str(res.get('error') or res)[:160]}")
         except Exception as exc:  # noqa: BLE001 - the files are here; the doctor says what is wrong
             warnings.append(f"The knowledge base could not be checked ({type(exc).__name__}); see the project's checks.")
+    prot = registry.protection(tenant_id, project_id)
+    theirs = manifest.classification_of(man)
+    if prot and manifest.CLASSES.index(theirs) > manifest.CLASSES.index(prot["classification"]):
+        # the team may make a project stricter for everyone; nobody can make it less strict for someone else
+        registry.set_protection(tenant_id, project_id, theirs, prot["assistant_access"])
+        warnings.append(f"The project is now marked {theirs} for you too.")
     with contextlib.suppress(Exception):
-        _write_local_files(tenant_id, project_id, root, man)
+        if regenerate:
+            svc.repair(tenant_id, project_id)            # both changed what Corvin generates: written anew from the merged features
+        else:
+            _write_local_files(tenant_id, project_id, root, man)
     return warnings
 
 
@@ -312,8 +345,9 @@ def _write_local_files(tenant_id: str, project_id: str, root: Path, man: dict[st
 
 
 @svc._project_locked
-def sync(tenant_id: str, project_id: str, *, confirm: bool = False) -> dict[str, Any]:
-    """Save, take in what the team uploaded, upload ours. Never forces, never overwrites: a conflict changes nothing."""
+def sync(tenant_id: str, project_id: str, *, confirm: Optional[str] = None, prefer: Optional[str] = None) -> dict[str, Any]:
+    """Save, take in what the team uploaded, upload ours. Never forced. ``confirm``: the address the person agreed to upload to;
+    ``prefer`` (``mine`` | ``team``): whose version counts where both changed the same place - without it that is a 409."""
     svc._refuse_builtin(project_id)
     svc._need_git()
     root, man = svc._load_project(tenant_id, project_id)
@@ -324,7 +358,7 @@ def sync(tenant_id: str, project_id: str, *, confirm: bool = False) -> dict[str,
         if url is None:
             raise Conflict("This project has no team repository yet. Create an empty one (for example on GitHub) and enter its address.", "no_remote")
         url, host = R.parse_remote(url)
-        _gate_upload(tenant_id, project_id, man, url, host, confirm)
+        _gate_upload(tenant_id, project_id, man, url, confirm)
         _egress(tenant_id, host)
         base: dict[str, Any] = {"project_id": project_id}
         with _recorded(tenant_id, "project.synced", base):
@@ -334,10 +368,22 @@ def sync(tenant_id: str, project_id: str, *, confirm: bool = False) -> dict[str,
             br = R.branch(root)
             received, uploaded, warnings = False, 0, []
             for attempt in range(3):
-                theirs = R.fetch(root, url, br)
-                if theirs is not None and R.merge(root, theirs):
-                    received = True
-                    warnings = _refresh_after_pull(tenant_id, project_id, root)
+                try:
+                    theirs = R.fetch(root, url, br)
+                except R.RepositoryError as exc:
+                    if exc.reason_class != "remote_moved" or attempt == 2:
+                        raise
+                    continue
+                if theirs is not None:
+                    renamed = R.renumber_ours(root, theirs)
+                    m = R.merge(root, theirs, project_id=project_id, prefer=prefer)
+                    if m["changed"]:
+                        received = True
+                        warnings += _refresh_after_pull(tenant_id, project_id, root, regenerate=m["regenerate"])
+                    if renamed:
+                        warnings.append("A teammate used the same numbers first: " + ", ".join(f"your {a} is now {b}" for a, b in renamed) + ".")
+                    if m["manifest_kept"]:
+                        warnings.append("A teammate's project.yaml could not be used; yours was kept.")
                 mine = R.head(root)
                 if mine == theirs:
                     break
@@ -413,12 +459,21 @@ def _already_here(tenant_id: str, url: str) -> Optional[str]:
 def _sweep_joins(parent: Path) -> None:
     for d in parent.glob(_JOIN_PREFIX + "*"):
         with contextlib.suppress(OSError):
-            if d.is_dir() and not is_link(d) and time.time() - d.stat().st_mtime > 86400:
+            if _JOIN_DIR.match(d.name) and d.is_dir() and not is_link(d) and time.time() - d.stat().st_mtime > 86400:
                 shutil.rmtree(d, ignore_errors=True)
 
 
 def join(tenant_id: str, *, url: Optional[str] = None, project_file_text: Optional[str] = None) -> dict[str, Any]:
     """Get a team's project: clone, register, show it on the Tasks board and in the Knowledge Graph. One call, no further step."""
+    if not _joining.acquire(blocking=False):
+        raise Conflict("A project is being fetched right now; it appears in the list when it is done.", "busy")
+    try:
+        return _join(tenant_id, url=url, project_file_text=project_file_text)
+    finally:
+        _joining.release()
+
+
+def _join(tenant_id: str, *, url: Optional[str], project_file_text: Optional[str]) -> dict[str, Any]:
     svc._need_git()
     br: Optional[str] = None
     if project_file_text is not None:

@@ -226,21 +226,26 @@ own finished changes. Everything else is committed by Save.
 | Route | What it does |
 |---|---|
 | `GET /{id}/repository` | the Team card's state; no network call |
-| `POST /{id}/repository/save` | `{message?}`: join a split project, commit everything; `left_out` names files that look like a password or are over 95 MB |
+| `POST /{id}/repository/save` | `{message?}`: join a split project, commit everything; `left_out` names what stays out, also when it was staged: a file that looks like a password, one over 95 MB, a git repository inside the project; 409 `no_branch` on a detached HEAD |
 | `PUT /{id}/repository` | `{url}`: names `origin`; sends nothing |
-| `POST /{id}/repository/sync` | `{confirm}`: save, fetch, merge, `kb heal`, scan the new commits for credentials, push; never forced |
+| `POST /{id}/repository/sync` | `{confirm?, prefer?}`: save, fetch, renumber, merge, `kb heal`, scan the new commits for credentials, push; never forced. `confirm` is the ADDRESS the person agreed to; `prefer` is `mine` or `team` |
 | `GET /{id}/project-file` | `<id>.corvin.yaml`: `corvin_project: 1`, id, title, `repository {url, branch}` - no content, no path, no access |
 | `POST /join` | `{url}` or `{project_file}` (also a shared `project.yaml`): clone into the default place, register, write the machine-local files, put the tasks on the board |
 
-* **Two people at once.** `docs/.gitattributes` has `kb/audit.jsonl merge=union`; two tasks with the same number are told apart by
-  `kb heal` after the merge, before the push. The same line changed twice is 409 `merge_conflict` with the files; the project is left
-  exactly as it was.
+* **Two people at once.** Two new entries with the same number: ours are not uploaded yet, so they get the next free number BEFORE the
+  merge - file, id and every mention in what we changed (`repository.renumber_ours`); afterwards nobody could tell whose
+  `epic: E-002` is meant. `project.yaml` is merged by key (the stricter data class wins), `.gitignore`, `CLAUDE.md`,
+  `videos/INDEX.md` and the knowledge base's log keep both sides' lines and Corvin then writes its own part anew. The same place
+  changed twice elsewhere is 409 `merge_conflict` with the files; the project is left exactly as it was, and the card offers "my
+  version there" / "the team's version there". A teammate's unusable `project.yaml` never replaces a working one.
+* **Protection in a team.** A stricter data class from the team applies here too; a less strict one does not. What the assistant may do
+  is each person's own setting.
 * **Nothing leaves unasked.** The first sync to an address is 409 `confirm_required` and says who will be able to read the project. The
   agreed address is in the registry (`shared_to`): one changed in `.git/config` is asked about again. A `secret` project is never
-  uploaded; L35 egress rules apply; a credential in the new commits is 409 `secret_in_history` before anything is sent.
+  uploaded; L35 egress rules apply; a redirect is not followed; a credential in the new commits is 409 `secret_in_history` before anything is sent.
 * **The project's own git configuration never steers a transport.** Fetch and push run in a throw-away git directory that borrows the
   object store; only the operator's global configuration (their credentials) applies. Allowed addresses: https, http, ssh,
-  `user@host:path`; no password in the address. Git LFS repositories are refused (409 `git_filter`).
+  `user@host:path`; a password is refused and a user name in an http(s) address is dropped (it can be a token). Git LFS repositories are refused (409 `git_filter`).
 * **Boundary:** Save does not check that code works, and the credential scan finds known shapes only. A pre-push hook of the project does
   not run. Corvin itself (`corvin`) is not joined: its knowledge base is private, its code is public.
 

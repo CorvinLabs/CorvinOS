@@ -526,8 +526,12 @@ def _compose_gitignore(cat: Catalogue, active: list[str], existing: Optional[str
     for g in extra:
         if g not in lines:
             lines.append(g)
-    block = "\n".join([GI_BEGIN, *lines, GI_END]) + "\n"
     span = _marker_span(existing, GI_BEGIN, GI_END) if existing else None
+    if span is not None:
+        # a feature that was switched off keeps its files, so what it left out of git stays left out (its data would surface)
+        known = {g for f in cat.fragments.values() for g in f.gitignore}
+        lines += [ln for ln in existing[span[0]:span[1]].splitlines() if ln in known and ln not in lines]
+    block = "\n".join([GI_BEGIN, *lines, GI_END]) + "\n"
     if span is not None:
         a, b = span
         tail = existing[b:].lstrip("\r\n")

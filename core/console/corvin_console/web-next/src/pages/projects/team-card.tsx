@@ -8,10 +8,9 @@ import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Check, Download, RefreshCw, Save, Users } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { ApiError } from "@/lib/api/client";
-import { getRepository, projectFileUrl, saveProject, setRepositoryAddress, syncProject, type RepositoryState } from "@/lib/api/projects";
+import { getRepository, projectFileUrl, saveProject, setRepositoryAddress, syncProject, type RepositoryState, type SyncChoice } from "@/lib/api/projects";
 import { cn } from "@/lib/utils";
-import { reasonOf, savedSentence, stateSentence, syncedSentence } from "./team-logic";
+import { reasonOf, refusalField, savedSentence, stateSentence, syncedSentence } from "./team-logic";
 import { explain } from "./wizard";
 
 export const REPO_KEY = (id: string) => ["projects", "repository", id] as const;
@@ -23,7 +22,8 @@ export function TeamCard({ projectId, csrf, onChanged }: { projectId: string; cs
   const [url, setUrl] = useState("");
   const [note, setNote] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [ask, setAsk] = useState<string | null>(null);            // the server's sentence about who will be able to read the project
+  // the server's question: who will be able to read the project (url = the address agreed to), or whose version counts in a conflict
+  const [ask, setAsk] = useState<{ text: string; url: string | null } | null>(null);
   const done = (r: RepositoryState, sentence: string | null) => {
     setError(null); setAsk(null); setNote(sentence);
     qc.setQueryData(REPO_KEY(projectId), r);
@@ -33,15 +33,20 @@ export function TeamCard({ projectId, csrf, onChanged }: { projectId: string; cs
   };
   const fail = (e: unknown) => {
     setNote(null);
-    if (e instanceof ApiError && reasonOf(e) === "confirm_required") { setError(null); setAsk(explain(e)); return; }
+    const why = reasonOf(e);
+    if (why === "confirm_required" || why === "merge_conflict") {
+      setError(null); setAsk({ text: explain(e), url: refusalField(e, "url") });
+      void q.refetch();
+      return;
+    }
     setAsk(null); setError(explain(e));
     void q.refetch();
   };
   const save = useMutation({ mutationFn: () => saveProject(projectId, csrf), onSuccess: (r) => done(r, savedSentence(r)), onError: fail });
-  const sync = useMutation({ mutationFn: (confirm: boolean) => syncProject(projectId, confirm, csrf), onSuccess: (r) => done(r, syncedSentence(r)), onError: fail });
+  const sync = useMutation({ mutationFn: (choice: SyncChoice) => syncProject(projectId, choice, csrf), onSuccess: (r) => done(r, syncedSentence(r)), onError: fail });
   const remote = useMutation({
     mutationFn: () => setRepositoryAddress(projectId, url.trim(), csrf),
-    onSuccess: (r) => { setEditing(false); done(r, null); sync.mutate(false); },      // straight on: the first sync asks before anything leaves
+    onSuccess: (r) => { setEditing(false); done(r, null); sync.mutate({}); },      // straight on: the first sync asks before anything leaves
     onError: fail,
   });
   const r = q.data;
@@ -58,16 +63,22 @@ export function TeamCard({ projectId, csrf, onChanged }: { projectId: string; cs
           <p className={cn("text-sm", clean ? "text-muted-foreground" : "text-amber-800 dark:text-amber-300")} data-testid="team-state">
             {clean && <Check className="mr-1 inline h-4 w-4 text-emerald-600" aria-hidden />}{stateSentence(r)}
           </p>
-          {r.remote && <p className="break-all font-mono text-xs text-muted-foreground" data-testid="team-remote">{r.remote}</p>}
+          {r.remote && (
+            <p className="text-xs text-muted-foreground">
+              <span className="break-all font-mono" data-testid="team-remote">{r.remote}</span>{" "}
+              {!editing && <button type="button" className="underline" disabled={busy} data-testid="team-address-change"
+                onClick={() => { setUrl(r.remote ?? ""); setError(null); setAsk(null); setEditing(true); }}>Change address</button>}
+            </p>
+          )}
         </div>
         <div className="flex flex-wrap gap-2">
-          {!r.remote && (
-            <Button size="sm" variant={clean ? "outline" : "default"} disabled={busy || clean || !!r.note} onClick={() => save.mutate()} data-testid="team-save">
+          {(!r.remote || !clean) && (
+            <Button size="sm" variant={clean || r.remote ? "outline" : "default"} disabled={busy || clean || !!r.note} onClick={() => save.mutate()} data-testid="team-save">
               <Save className="mr-2 h-4 w-4" aria-hidden /> {save.isPending ? "Saving…" : "Save"}
             </Button>
           )}
           {r.remote ? (
-            <Button size="sm" disabled={busy || !!r.note} onClick={() => sync.mutate(false)} data-testid="team-sync">
+            <Button size="sm" disabled={busy || !!r.note} onClick={() => sync.mutate({})} data-testid="team-sync">
               <RefreshCw className={cn("mr-2 h-4 w-4", sync.isPending && "animate-spin")} aria-hidden /> {sync.isPending ? "Syncing…" : "Sync with team"}
             </Button>
           ) : !editing && (
@@ -81,7 +92,7 @@ export function TeamCard({ projectId, csrf, onChanged }: { projectId: string; cs
         </div>
       </div>
       {r.note && <p className="text-sm text-amber-800 dark:text-amber-300" data-testid="team-note">{r.note}</p>}
-      {editing && !r.remote && (
+      {editing && (
         <form className="space-y-2" onSubmit={(e) => { e.preventDefault(); remote.mutate(); }} data-testid="team-address-form">
           <label className="block text-sm">Address of an empty repository your team can reach
             <input autoFocus className="mt-1 w-full rounded border bg-background px-2 py-1 font-mono text-sm" value={url} maxLength={500}
@@ -95,9 +106,16 @@ export function TeamCard({ projectId, csrf, onChanged }: { projectId: string; cs
       )}
       {ask && (
         <div role="alert" className="space-y-2 rounded-lg border border-amber-500/50 p-3 text-sm" data-testid="team-confirm">
-          <p>{ask}</p>
-          <div className="flex gap-2">
-            <Button size="sm" disabled={busy} onClick={() => sync.mutate(true)} data-testid="team-confirm-yes">Upload</Button>
+          <p className="break-words [overflow-wrap:anywhere]">{ask.text}</p>
+          <div className="flex flex-wrap gap-2">
+            {ask.url ? (
+              <Button size="sm" disabled={busy} onClick={() => sync.mutate({ confirm: ask.url! })} data-testid="team-confirm-yes">Upload</Button>
+            ) : (
+              <>
+                <Button size="sm" disabled={busy} onClick={() => sync.mutate({ prefer: "mine" })} data-testid="team-prefer-mine">Use my version there</Button>
+                <Button size="sm" variant="outline" disabled={busy} onClick={() => sync.mutate({ prefer: "team" })} data-testid="team-prefer-team">Use the team&apos;s version there</Button>
+              </>
+            )}
             <Button size="sm" variant="ghost" disabled={busy} onClick={() => setAsk(null)} data-testid="team-confirm-no">Not now</Button>
           </div>
         </div>

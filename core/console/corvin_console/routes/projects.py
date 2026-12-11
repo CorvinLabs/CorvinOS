@@ -10,7 +10,7 @@ from __future__ import annotations
 import asyncio
 import json
 import time
-from typing import Annotated, Any, AsyncIterator, Optional
+from typing import Annotated, Any, AsyncIterator, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import Response, StreamingResponse
@@ -635,7 +635,8 @@ class RemoteBody(BaseModel):
 
 class SyncBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    confirm: bool = False
+    confirm: Optional[str] = Field(default=None, max_length=500)          # the address the person agreed to upload to
+    prefer: Optional[Literal["mine", "team"]] = None
 
 
 @router.get("/{project_id}/repository")
@@ -655,7 +656,7 @@ async def save_repository(project_id: str, body: SaveBody, rec: SessCsrf) -> dic
 
 @router.post("/{project_id}/repository/sync")
 async def sync_repository(project_id: str, body: SyncBody, rec: SessCsrf) -> dict:
-    return await asyncio.to_thread(_call, team.sync, rec.tenant_id, project_id, confirm=body.confirm)
+    return await asyncio.to_thread(_call, team.sync, rec.tenant_id, project_id, confirm=body.confirm, prefer=body.prefer)
 
 
 @router.get("/{project_id}/project-file")
