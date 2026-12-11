@@ -93,11 +93,13 @@ def _shared_to(tenant_id: str, project_id: str) -> Optional[str]:
     return v if isinstance(v, str) else None
 
 
-def _stays_here(rel: str) -> Optional[str]:
-    """Why a changed path is never part of a save, judged by its name alone (the card asks every few seconds)."""
+def _stays_here(root: Path, rel: str) -> Optional[str]:
+    """Why a changed path is never part of a save, without opening it (the card asks every few seconds)."""
     from core.projects import bundle_rules  # noqa: PLC0415
     if rel.endswith("/"):
         return "it is a git repository of its own, a teammate would get an empty folder"
+    if passes_link(root, root / rel):
+        return "it is a link, or lies behind one; on another computer it leads nowhere"
     return "its name says it holds a password or key" if bundle_rules.history_secret_path(rel) else None
 
 
@@ -114,10 +116,10 @@ def state(tenant_id: str, project_id: str) -> dict[str, Any]:
     if why:
         return {**base, "note": why}
     with _explained():
-        paths = R.changed_paths(root)
+        paths = [(root, p) for p in R.changed_paths(root)]
         if R.is_nested(root) and not changes.repo_problem(root / "docs"):
-            paths += R.changed_paths(root / "docs")
-        base["stays_here"] = sum(1 for p in paths if _stays_here(p))
+            paths += [(root / "docs", p) for p in R.changed_paths(root / "docs")]
+        base["stays_here"] = sum(1 for at, p in paths if _stays_here(at, p))
         unsaved = len(paths) - base["stays_here"]
         url, br = R.remote_of(root), None
         with contextlib.suppress(R.RepositoryError):
@@ -139,12 +141,12 @@ def _left_out(root: Path) -> list[dict[str, str]]:
     from core.projects import bundle  # noqa: PLC0415
     out: list[dict[str, str]] = []
     for rel in R.changed_paths(root):
-        why = _stays_here(rel)
+        why = _stays_here(root, rel)
         if why:
             out.append({"path": rel, "reason": why})
             continue
         p = root / rel
-        if passes_link(root, p) or not p.is_file():
+        if not p.is_file():
             continue
         if p.stat().st_size > R.MAX_FILE_BYTES:
             out.append({"path": rel, "reason": "larger than 95 MB"})
@@ -184,14 +186,16 @@ def _stop_ignoring_docs(text: str) -> str:
     return text[:a] + "".join(ln for ln in text[a:b].splitlines(keepends=True) if ln.strip() != "docs/") + text[b:]
 
 
-#: what the interpreter or the desktop writes per computer: in a shared repository it only gets in a teammate's way
-_GENERATED = ("__pycache__/", ".DS_Store", "Thumbs.db", "desktop.ini")
+#: what a program or the desktop writes per computer: in a shared repository it only gets in a teammate's way
+_GENERATED = ("__pycache__/", ".venv/", "venv/", "node_modules/", ".DS_Store", "Thumbs.db", "desktop.ini")
 
 
 def _ignore_machine_local(root: Path) -> None:
     """``.corvin/local/`` and ``.mcp.json`` carry this computer's paths; a project Corvin did not create may not leave them out yet."""
     found = {part for p in R.changed_paths(root) for part in p.split("/")}
     for name in (n for n in _GENERATED if n.rstrip("/") in found):
+        if name.endswith("/") and R.out(root, "ls-files", "--", f":(top,glob)**/{name}**"):
+            continue                                          # this project keeps it in the repository on purpose
         _edit_lines(root, ".gitignore", lambda t, n=name: t if n in t.splitlines() else t + ("" if not t or t.endswith("\n") else "\n") + n + "\n")
     need = [pat for pat, probe in ((".corvin/local/", ".corvin/local/x"), (".mcp.json", ".mcp.json"))
             if R.run(root, "check-ignore", "-q", "--no-index", probe, check=False).returncode == 1 and not R.out(root, "ls-files", "--", probe)]
@@ -248,6 +252,8 @@ def _name_repository(root: Path, url: str, br: str, *, first: bool) -> None:
 
 
 def _save(tenant_id: str, project_id: str, root: Path, man: dict[str, Any], message: Optional[str]) -> dict[str, Any]:
+    if (root / ".git").is_dir():
+        R.undo_interrupted_merge(root)
     op = R.busy(root) if (root / ".git").is_dir() else None
     if op:
         raise Conflict(f"A git {op} is unfinished in this project. Finish or abort it first; nothing was saved.", "git_busy")
@@ -257,7 +263,6 @@ def _save(tenant_id: str, project_id: str, root: Path, man: dict[str, Any], mess
         R.branch(root)                      # a commit made on no branch would disappear from the folder at the next switch
     joined = _one_repository(tenant_id, root, man)
     left = _left_out(root)
-    svc._refuse_linked_changes(root)
     n = len([p for p in R.changed_paths(root) if not any(p == x["path"] for x in left)])
     text = manifest.one_line(message or "", 200) or "project: save"
     sha = R.commit_all(root, text, leave_out=[x["path"] for x in left])

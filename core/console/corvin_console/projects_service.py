@@ -2777,6 +2777,10 @@ def set_settings(tenant_id: str, project_id: str, *, classification: Optional[st
             _audit(tenant_id, "project.settings_changed", project_id=project_id, classification=new_cls, access=new_acc)
             manifest.write(root, {**man, "classification": new_cls, "assistant_access": new_acc})
         return get_project(tenant_id, project_id)
+    # a shared project.yaml gets only what was asked for: this computer's stricter class is not the team's
+    shared = bool(man.get("repository"))
+    wanted = {k: v for k, v, asked in (("classification", new_cls, classification), ("assistant_access", new_acc, assistant_access))
+              if asked is not None or not shared}
     lowers = manifest.CLASSES.index(new_cls) < manifest.CLASSES.index(old_cls)
     raises = old_acc == "read" and new_acc == "write"
     if (lowers or raises) and not confirm:
@@ -2785,7 +2789,7 @@ def set_settings(tenant_id: str, project_id: str, *, classification: Optional[st
     _audit(tenant_id, "project.settings_changed", project_id=project_id, classification=new_cls, access=new_acc)
     # project.yaml first: if it cannot be written (read-only, locked) NOTHING changed - the record that actually decides is untouched.
     # Only then the authoritative record; if that fails, project.yaml is put back.
-    manifest.write(root, {**man, "classification": new_cls, "assistant_access": new_acc})
+    manifest.write(root, {**man, **wanted})
     try:
         registry.set_protection(tenant_id, project_id, new_cls, new_acc)              # the authoritative record
     except BaseException:

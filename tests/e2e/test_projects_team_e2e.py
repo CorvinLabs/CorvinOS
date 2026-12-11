@@ -1210,6 +1210,133 @@ class ProjectsTeamReviewE2E(ProjectsTeamE2E):
             with mock.patch.dict(os.environ, MATE):
                 self.assertIn(fork, c.other.get(f"{_URL}/alpha/project-file").text)
 
+    # ── review round 5 ─────────────────────────────────────────────────────
+
+    def test_a_settled_rename_never_commits_conflict_markers(self):
+        with self._ctx() as c:
+            root = self._new(c)
+            lines = [f"line {i}\n" for i in range(20)]
+            for n in ("plan.md", "two.md"):
+                (root / n).write_text("".join(lines))
+            self._share(c)
+            mate = self._join(c)
+
+            def edit(d, old, new, who):
+                (d / old).rename(d / new)
+                (d / new).write_text("".join(lines[:5] + [f"{who}\n"] + lines[6:]))
+            edit(root, "plan.md", "plan-a.md", "OWNER")
+            edit(mate, "plan.md", "plan-b.md", "MATE")
+            (root / "two.md").write_text("".join(lines[:5] + ["OWNER\n"] + lines[6:]))
+            (root / "new.md").write_text("owner's new file\n")
+            edit(mate, "two.md", "new.md", "MATE")
+            self._sync(c)
+            self.assertEqual(self._sync(c, mate=True, want=409)["reason_class"], "merge_conflict")
+            self._sync(c, {"prefer": "mine"}, mate=True)
+            self.assertNotRegex("".join(p.read_text() for p in mate.glob("*.md")), "<<<<<<<|>>>>>>>")
+            self.assertIn("MATE", (mate / "plan-b.md").read_text())
+            self.assertIn("OWNER", (mate / "plan-a.md").read_text())
+            self.assertIn("MATE", (mate / "new.md").read_text())
+
+    def test_links_and_package_folders_never_stop_a_save(self):
+        with self._ctx() as c:
+            root = self._new(c)
+            self._share(c)
+            (self.tmp / "outside").mkdir()
+            (self.tmp / "outside" / "s.txt").write_text("private")
+            (root / "data").symlink_to(self.tmp / "outside")
+            for d in (".venv/bin", "web/node_modules/.bin"):
+                (root / d).mkdir(parents=True)
+                (root / d / "x").symlink_to("/usr/bin/env")
+            (root / "a.txt").write_text("a")
+            for _ in range(2):
+                r = self._sync(c)
+                self.assertEqual([x["path"] for x in r["left_out"]], ["data"])
+                self.assertEqual((r["unsaved"], r["stays_here"]), (0, 1))
+            tracked = _git(root, "ls-files").splitlines()
+            self.assertTrue("a.txt" in tracked and not [x for x in tracked if "venv" in x or "node_modules" in x or x.startswith("data")])
+            # a project that keeps such a folder on purpose goes on doing so
+            (root / "venv").mkdir()
+            (root / "venv" / "kept.py").write_text("1")
+            _git(root, "add", "venv")
+            _git(root, "commit", "-qm", "kept")
+            (root / "venv" / "more.py").write_text("2")
+            self._sync(c)
+            self.assertIn("venv/more.py", _git(root, "ls-files"))
+
+    def test_an_interrupted_merge_of_ours_is_undone_and_the_users_own_is_not(self):
+        with self._ctx() as c:
+            from core.projects import repository as R
+            root = self._new(c)
+            self._share(c)
+            mate = self._join(c)
+            (root / "o.txt").write_text("o")
+            (mate / "m.txt").write_text("m")
+            self._sync(c)
+            real = R.run
+
+            def dies(r, *a, **k):
+                if "MERGE_HEAD" in os.listdir(r / ".git") and a[0] in ("commit", "merge"):
+                    raise KeyboardInterrupt
+                return real(r, *a, **k)
+            self._post(c, "alpha/repository/save", mate=True)
+            theirs = _git(root, "rev-parse", "HEAD")
+            _git(mate, "fetch", "-q", "origin")
+            with mock.patch.object(R, "run", dies), self.assertRaises(KeyboardInterrupt):
+                R.merge(mate, theirs, project_id="alpha")
+            self.assertTrue((mate / ".git" / "MERGE_HEAD").exists())
+            self._sync(c, mate=True)
+            self.assertTrue((mate / "o.txt").exists() and (mate / "m.txt").exists() and not (mate / ".git" / "corvin-merge").exists())
+            (mate / ".git" / "MERGE_HEAD").write_text(theirs + "\n")
+            self.assertEqual(self._sync(c, mate=True, want=409)["reason_class"], "git_busy")
+            self.assertTrue((mate / ".git" / "MERGE_HEAD").exists())
+
+    def test_small_findings_of_round_five(self):
+        with self._ctx() as c:
+            from core.projects import repository as R
+            root = self._new(c)
+            (root / "notes").write_text("n\n")
+            url = self._share(c)
+            mate = self._join(c)
+            # a file one person edits where the other makes a folder
+            (root / "notes").unlink()
+            (root / "notes").mkdir()
+            (root / "notes" / "x.txt").write_text("x")
+            (mate / "notes").write_text("edited\n")
+            self._sync(c)
+            for body in ({}, {"prefer": "mine"}):
+                d = self._sync(c, body, mate=True, want=409)
+                self.assertEqual((d["reason_class"], d["files"]), ("file_in_the_way", ["notes"]))
+            (mate / "notes").write_text("n\n")
+            self._sync(c, mate=True)
+            # the lock that is really in the way is named
+            (root / ".git" / "HEAD.lock").write_text("")
+            (root / "z.txt").write_text("z")
+            with mock.patch.object(R, "_LOCK_WAIT", 0.2):
+                self.assertIn("HEAD.lock", self._post(c, "alpha/repository/save").text)
+            (root / ".git" / "HEAD.lock").unlink()
+            # the assistant's access is this person's business: the team's data class stays as the team set it
+            self._post(c, "alpha/settings", {"classification": "confidential"}, method="put")
+            self._sync(c)
+            self._sync(c, mate=True)
+            self.assertEqual(self._post(c, "alpha/settings", {"classification": "internal", "confirm": True}, method="put").status_code, 200)
+            self._sync(c)
+            self._sync(c, mate=True)
+            r = self._post(c, "alpha/settings", {"assistant_access": "write", "confirm": True}, mate=True, method="put")
+            self.assertEqual((r.status_code, c.other.get(f"{_URL}/alpha").json()["classification"]), (200, "confidential"), r.text)
+            self._sync(c, mate=True)
+            self.assertEqual(self._sync(c)["warnings"], [])
+            self.assertEqual(c.own.get(f"{_URL}/alpha").json()["classification"], "internal")
+            # several branches hold a project and the default one none: no guess
+            many = self.server.new("many.git")
+            o = self.tmp / "many"
+            subprocess.run(["git", "clone", "-q", url, str(o)], check=True, capture_output=True)
+            _git(o, "push", "-q", many, "HEAD:one", "HEAD:two")
+            _git(o, "rm", "-q", "project.yaml")
+            _git(o, "commit", "-qm", "none")
+            _git(o, "push", "-q", many, "HEAD:main")
+            with mock.patch("corvin_console.project_team._already_here", lambda *_a: None):
+                self.assertEqual(self._post(c, "join", {"url": many}, mate=True).json()["detail"]["reason_class"], "branch_invalid")
+
     def test_the_cleanup_of_an_interrupted_join_takes_only_its_own_folder(self):
         with self._ctx() as c:
             self._new(c)

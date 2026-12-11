@@ -226,7 +226,7 @@ own finished changes. Everything else is committed by Save.
 | Route | What it does |
 |---|---|
 | `GET /{id}/repository` | the Team card's state; no network call |
-| `POST /{id}/repository/save` | `{message?}`: join a split project, commit everything; `left_out` names what stays out, also when it was staged: a file that holds something like a password (the same check the upload has, binary files included), one over 95 MB, a git repository inside the project; 409 `no_branch` on a detached HEAD |
+| `POST /{id}/repository/save` | `{message?}`: join a split project, commit everything; `left_out` names what stays out, also when it was staged: a file that holds something like a password (the same check the upload has, binary files included), one over 95 MB, a link, a git repository inside the project; 409 `no_branch` on a detached HEAD |
 | `PUT /{id}/repository` | `{url}`: names `origin`; sends nothing |
 | `POST /{id}/repository/sync` | `{confirm?, prefer?}`: save, fetch, renumber, merge, `kb heal`, scan the new commits for credentials, push; never forced. `confirm` is the ADDRESS the person agreed to; `prefer` is `mine` or `team` |
 | `GET /{id}/project-file` | `<id>.corvin.yaml`: `corvin_project: 1`, id, title, `repository {url, branch}` - no content, no path, no access |
@@ -255,7 +255,9 @@ own finished changes. Everything else is committed by Save.
 * **Renames.** A file a teammate puts into a folder the other one renames stays where it was put (`merge.directoryRenames=false`). A file
   without a common version is never removed by "my / the team's version"; one file renamed to two names is kept under both.
 * **The host refuses an upload** (protected branch, size limit): 409 `remote_refused` with the host's own words; the work stays saved here.
-* **Generated files** (`__pycache__/`, `.DS_Store`, `Thumbs.db`, `desktop.ini`) get a line in `.gitignore` at the first save that meets one.
+* **An interrupted merge** (a restart) is undone by the next Save or Sync: `.git/corvin-merge` says that it was Corvin's own.
+* **Generated files** (`__pycache__/`, `.venv/`, `venv/`, `node_modules/`, `.DS_Store`, `Thumbs.db`, `desktop.ini`) get a line in `.gitignore` at the first save that meets one (a folder the repository already
+  holds files of is kept).
 * **An address Corvin cannot sync with** (`address_problem`: a local path, a password in it) blocks Sync only; Save works and the address
   can be changed. Changing it forgets what was uploaded to the old one.
 * **Protection in a team.** A stricter data class from the team applies here too; a less strict one does not. What the assistant may do

@@ -141,7 +141,7 @@ def run(repo: Path, *args: str, check: bool = True, stdin: Optional[bytes] = Non
             break
         if time.monotonic() > until:
             if check:
-                raise RepositoryError(_BUSY, "busy")
+                raise _busy_error(r.stderr)
             break
         time.sleep(0.1)
     if check and r.returncode != 0:
@@ -150,12 +150,17 @@ def run(repo: Path, *args: str, check: bool = True, stdin: Optional[bytes] = Non
 
 
 _LOCK_WAIT = 8.0
-_BUSY = ("Something is being written into this project's repository right now; try again in a moment. If this message stays, a git that "
-         "was interrupted left the file .git/index.lock behind: delete it when no git is running.")
+
+
+def _busy_error(stderr: bytes = b"") -> RepositoryError:
+    m = re.search(r"Unable to create '([^'\n]+)': File exists", stderr.decode("utf-8", "replace"))
+    return RepositoryError("Something is being written into this project's repository right now; try again in a moment."
+                           + (f" If this message stays, a git that was interrupted left the file {m.group(1)} behind: delete it when no git is "
+                              "running." if m else ""), "busy")
 
 
 def _locked(r: subprocess.CompletedProcess) -> bool:
-    return b".lock': File exists" in r.stderr or b"cannot lock ref 'HEAD'" in r.stderr
+    return b".lock': File exists" in r.stderr or b"cannot lock ref 'HEAD'" in r.stderr or b"stash failed" in r.stderr
 
 
 def _said(stderr: bytes) -> str:
@@ -271,14 +276,17 @@ def _put_index_back(index: Path, ours: Optional[bytes], saved: bytes) -> None:
         fd = os.open(lock, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
     except OSError:
         return
+    moved = False
     try:
         with os.fdopen(fd, "wb") as fh:
             same = index.read_bytes() == ours
             fh.write(saved)
         if same:
             os.replace(lock, index)
+            moved = True
     finally:
-        lock.unlink(missing_ok=True)
+        if not moved:                                         # afterwards a lock at this place is somebody else's
+            lock.unlink(missing_ok=True)
 
 
 def commit_paths(root: Path, paths: list[str], message: str) -> Optional[str]:
@@ -626,7 +634,7 @@ def renumber_ours(root: Path, theirs: str) -> list[tuple[str, str]]:
             target = f"{folder}/{name.replace(ours_new[rel][0], new_id[ours_new[rel][0]], 1)}"
         if fresh != keep + text or target != rel:
             if rel == _KB_LOG and rel in unsaved:
-                raise RepositoryError(_BUSY, "busy")
+                raise _busy_error()
             if rel in unsaved or passes_link(root, root / rel) or passes_link(root, root / target):
                 raise RepositoryError(f"{rel} needs a new number, because a teammate used the same one first, but it holds changes that were "
                                       "not saved (a save leaves out what looks like a password). Take that out of the file, then sync again.",
@@ -763,6 +771,33 @@ def merge(root: Path, theirs: str, *, project_id: str, prefer: Optional[str] = N
                               + (" ..." if len(blocked) > 5 else "") + ". Yours was not touched. Rename or move it, then sync again.",
                               "file_in_the_way", files=blocked[:50])
     res["changed"] = True
+    note = root / ".git" / _OWN_MERGE
+    note.write_text(theirs + "\n", encoding="ascii")
+    try:
+        return _merge(root, mine, theirs, theirs_man, ours_yaml, project_id, prefer, res)
+    finally:
+        if not (root / ".git" / "MERGE_HEAD").exists():
+            note.unlink(missing_ok=True)
+
+
+#: names the commit Corvin is merging right now: a merge the console could not finish (a restart) is Corvin's to undo, not the user's
+_OWN_MERGE = "corvin-merge"
+
+
+def undo_interrupted_merge(root: Path) -> None:
+    g = root / ".git"
+    try:
+        own, open_ = ((g / n).read_text(encoding="ascii", errors="replace").strip() for n in (_OWN_MERGE, "MERGE_HEAD"))
+    except OSError:
+        return
+    if own == open_:
+        run(root, "merge", "--abort", check=False)
+        if not (g / "MERGE_HEAD").exists():
+            (g / _OWN_MERGE).unlink(missing_ok=True)
+
+
+def _merge(root: Path, mine: Optional[str], theirs: str, theirs_man: Optional[dict[str, Any]], ours_yaml: Optional[bytes], project_id: str,
+           prefer: Optional[str], res: dict[str, Any]) -> dict[str, Any]:
     if theirs_man is not None and (mine is None or is_ancestor(root, mine, theirs)):
         r = run(root, "merge", "-q", "--ff-only", "--no-verify", theirs, check=False, timeout=TRANSPORT_TIMEOUT)
     else:
@@ -781,7 +816,7 @@ def merge(root: Path, theirs: str, *, project_id: str, prefer: Optional[str] = N
             raise RepositoryError("A file here is in the way of a teammate's and is not saved: " + ", ".join(names[:5]) + ". Move it away or "
                                   "save it under another name, then sync again.", "file_in_the_way", files=names[:50])
         if _locked(r):
-            raise RepositoryError(_BUSY, "busy")
+            raise _busy_error(r.stderr)
         raise RepositoryError(f"The team's changes could not be merged: {_said(r.stderr)}", "git_failed")
     try:
         open_: list[str] = []
@@ -791,13 +826,17 @@ def merge(root: Path, theirs: str, *, project_id: str, prefer: Optional[str] = N
                 meta, _t, rel = rec.partition("\t")
                 mode, oid, stage = meta.split(" ")
                 rows.setdefault(rel, {})[int(stage)] = (mode, oid)
-        both = [rel.rpartition("~")[0] for rel, st in rows.items() if len(st) == 1 and rel.rpartition("~")[2] in ("HEAD", theirs)
+        both = [rel.rpartition("~")[0] for rel in rows if rel.rpartition("~")[2] in ("HEAD", theirs)
                 and not any(_blob(root, f"{c}:{rel}") is not None for c in (mine, theirs))]
         if both:                                              # git's name for the file of one side where the other has a folder
             raise RepositoryError("One of you has a folder and the other a file with the same name: " + ", ".join(sorted(both)[:5])
                                   + ". Your files are as they were. Rename yours, then sync again.", "file_in_the_way", files=sorted(both)[:50])
         for rel, st in rows.items():
             side = {n: _blob(root, oid) for n, (_m, oid) in st.items()}
+            for n, commit in ((2, mine), (3, theirs)):
+                if n in side:                                 # after a rename git's "side" can be a half-merged file with <<<<<<< in it
+                    own = _blob(root, f"{commit}:{rel}")
+                    side[n] = side[n] if own is None else own
             plain = all(m in ("100644", "100755") for m, _o in st.values()) and not passes_link(root, root / rel)
             done: Optional[bytes] = None
             remove = False
@@ -891,8 +930,8 @@ def _pick_branch(dest: Path, *, asked: bool) -> None:
     if pick:
         if out(dest, "symbolic-ref", "-q", "--short", "HEAD", check=False) != pick[0] or not head(dest):
             run(dest, "checkout", "-q", "-B", check_branch(pick[0]), f"refs/remotes/origin/{pick[0]}")
-    elif not head(dest):
-        raise RepositoryError("The repository has several branches and none is its default: " + ", ".join(heads[:5]) + ". Ask for the project "
+    elif having or not head(dest):
+        raise RepositoryError("The project could be on one of several branches: " + ", ".join((having or heads)[:5]) + ". Ask for the project "
                               "file; it names the right one.", "branch_invalid")
 
 
