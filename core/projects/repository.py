@@ -766,7 +766,21 @@ def refuse_other_project(root: Path, theirs: str, project_id: str) -> None:
                               "address.", "other_id", other_id=other)
 
 
-_MARKERS = re.compile(rb"(?m)^<{7,} ")
+def _refuse_behind_links(root: Path, names: bytes) -> None:
+    links = sorted(q for q in {q for p in names.decode("utf-8", "surrogateescape").split("\0") if p for q in parents_and_self(p)[:-1]} if is_link(root / q))
+    if links:
+        raise RepositoryError("The repository holds files in " + ", ".join(links[:5]) + ", but on this computer a link stands there, so the team's "
+                              "changes cannot be taken in. Put the folder back in its place, then sync again.", "linked_changes", files=links[:50])
+
+
+def _settle(data: bytes, theirs: str, prefer: Optional[str]) -> Optional[bytes]:
+    """After a rename git's "one side" of a conflict can itself be a half-merged file, with ``<<<<<<<< HEAD:old.md`` in it. Settle those
+    places - known by the commit named in them, a document about git may quote markers - and keep everything around them."""
+    end = rb"(?m)^(>{7,}) " + theirs.encode()
+    for n in {len(m.group(1)) for m in re.finditer(end, data)}:
+        block = rb"(?ms)^<{%d} HEAD[^\n]*\n(.*?)^={%d}\r?\n(.*?)^>{%d} " % (n, n, n) + theirs.encode() + rb"[^\n]*(?:\n|\Z)"
+        data = re.sub(block, lambda m: m.group(1 if prefer == "mine" else 2), data)
+    return None if re.search(end, data) else data
 
 
 def merge(root: Path, theirs: str, *, project_id: str, prefer: Optional[str] = None) -> dict[str, Any]:
@@ -779,6 +793,9 @@ def merge(root: Path, theirs: str, *, project_id: str, prefer: Optional[str] = N
         return res
     ours_yaml = _blob(root, f"HEAD:{manifest.FILE}") if mine else None
     theirs_man = _usable_manifest(_blob(root, f"{theirs}:{manifest.FILE}"), project_id)
+    if mine is not None:
+        # git would put a real folder with only the changed files in the link's place, and the next save would delete the others for everyone
+        _refuse_behind_links(root, run(root, "diff", "--name-only", "--no-renames", "-z", mine, theirs).stdout)
     blocked = in_the_way(root, theirs)
     if blocked:
         raise RepositoryError("The team has a file where you have one of your own that is not in the repository: " + ", ".join(blocked[:5])
@@ -806,10 +823,20 @@ def undo_interrupted_merge(root: Path) -> None:
     if (g / "MERGE_HEAD").exists():
         if note.read_text(encoding="ascii", errors="replace").strip() != (g / "MERGE_HEAD").read_text(encoding="ascii", errors="replace").strip():
             return
-        last = note.stat().st_mtime + 2.0                     # _merge touches the note after everything it writes
-        for rel in changed_paths(root):
+        # git writes MERGE_HEAD after the files, _merge touches the note after everything it writes. Only what the merge touched, and what
+        # somebody staged since, would be lost; other files git leaves alone
+        last = max(note.stat().st_mtime, (g / "MERGE_HEAD").stat().st_mtime) + 2.0
+        theirs = (g / "MERGE_HEAD").read_text(encoding="ascii", errors="replace").strip()
+        names = [run(root, "diff", *a, "--name-only", "--no-renames", "-z", check=False).stdout.decode("utf-8", "surrogateescape").split("\0")
+                 for a in (("HEAD", theirs), ("--cached", "HEAD"))]
+        there = set(run(root, "ls-tree", "-r", "--name-only", "-z", theirs, check=False).stdout.decode("utf-8", "surrogateescape").split("\0"))
+        for rel in {x for part in names for x in part if x}:
             p = root / rel
-            if os.path.lexists(p) and max(p.lstat().st_mtime, p.lstat().st_ctime) > last:
+            if not os.path.lexists(p):                        # gone although the team has it: somebody settled it by deleting it
+                if rel not in there or not p.parent.is_dir():
+                    continue
+                p = p.parent
+            if max(p.lstat().st_mtime, p.lstat().st_ctime) > last:
                 return
         run(root, "merge", "--abort", check=False)
     if not (g / "MERGE_HEAD").exists():
@@ -823,7 +850,7 @@ def _merge(root: Path, mine: Optional[str], theirs: str, theirs_man: Optional[di
     else:
         # a file stays in the folder it was put in, also when the other side renamed that folder: git's guess would be a "conflict" in a place
         # neither of the two ever saw
-        r = run(root, "-c", "merge.directoryRenames=false", "merge", "-q", "--no-ff", "--no-commit", "--no-verify", theirs, check=False, timeout=TRANSPORT_TIMEOUT)
+        r = run(root, "-c", "merge.directoryRenames=false", "-c", "merge.conflictStyle=merge", "merge", "-q", "--no-ff", "--no-commit", "--no-verify", theirs, check=False, timeout=TRANSPORT_TIMEOUT)
     if not (root / ".git" / "MERGE_HEAD").exists():
         if r.returncode == 0:
             return res
@@ -838,12 +865,8 @@ def _merge(root: Path, mine: Optional[str], theirs: str, theirs_man: Optional[di
         if _locked(r):
             raise _busy_error(r.stderr)
         if "stash failed" in err:                             # git cannot look behind a link that stands where it holds files
-            links = sorted({q for p in run(root, "ls-files", "-z").stdout.decode("utf-8", "surrogateescape").split("\0") if p
-                            for q in parents_and_self(p)[:-1] if is_link(root / q)})
-            if not links:
-                raise _busy_error()
-            raise RepositoryError("The repository holds files in " + ", ".join(links[:5]) + ", but on this computer a link stands there, so the team's "
-                                  "changes cannot be taken in. Put the folder back in its place, then sync again.", "linked_changes", files=links[:50])
+            _refuse_behind_links(root, run(root, "ls-files", "-z").stdout)
+            raise _busy_error()
         raise RepositoryError(f"The team's changes could not be merged: {_said(r.stderr)}", "git_failed")
     note = root / ".git" / _OWN_MERGE
     try:
@@ -863,9 +886,10 @@ def _merge(root: Path, mine: Optional[str], theirs: str, theirs_man: Optional[di
         for rel, st in rows.items():
             side = {n: _blob(root, oid) for n, (_m, oid) in st.items()}
             for n, commit in ((2, mine), (3, theirs)):
-                if _MARKERS.search(side.get(n) or b""):       # after a rename git's "side" can be a half-merged file with <<<<<<< in it
-                    own = _blob(root, f"{commit}:{rel}")
-                    side[n] = own if own is not None and not _MARKERS.search(own) else side[n]
+                if side.get(n) is not None:
+                    # renamed to two names: each name keeps the words of the one who chose it
+                    whole = _settle(side[n], theirs, prefer if 2 in side and 3 in side else "mine" if n == 2 else "team")
+                    side[n] = whole if whole is not None else _blob(root, f"{commit}:{rel}") or side[n]
             plain = all(m in ("100644", "100755") for m, _o in st.values()) and not passes_link(root, root / rel)
             done: Optional[bytes] = None
             remove = False

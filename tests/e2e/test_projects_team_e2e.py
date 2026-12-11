@@ -16,6 +16,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -1251,6 +1252,22 @@ class ProjectsTeamReviewE2E(ProjectsTeamE2E):
             self._sync(c, {"prefer": "mine"}, mate=True)
             self.assertIn("corrected", (mate / "new.md").read_text())
 
+    def test_only_the_disputed_place_of_a_renamed_file_is_settled(self):
+        with self._ctx() as c:
+            root = self._new(c)
+            quote = "<<<<<<< HEAD\n=======\n>>>>>>> quoted\n"
+            lines = [f"line {i}\n" for i in range(30)]
+            (root / "a.md").write_text("".join(lines) + quote)
+            self._share(c)
+            mate = self._join(c)
+            (root / "a.md").write_text("".join(lines[:5] + ["OWNER\n"] + lines[6:20] + ["corrected\n"] + lines[21:]) + quote)
+            (root / "new.md").write_text("something else\n")
+            (mate / "a.md").unlink()
+            (mate / "new.md").write_text("".join(lines[:5] + ["MATE\n"] + lines[6:]) + quote)
+            self._sync(c)
+            self._sync(c, {"prefer": "mine"}, mate=True)
+            self.assertEqual((mate / "new.md").read_text(), "".join(lines[:5] + ["MATE\n"] + lines[6:20] + ["corrected\n"] + lines[21:]) + quote)
+
     def test_links_and_package_folders_never_stop_a_save(self):
         with self._ctx() as c:
             root = self._new(c)
@@ -1300,6 +1317,12 @@ class ProjectsTeamReviewE2E(ProjectsTeamE2E):
             self.assertEqual([x["path"] for x in r["left_out"]], ["data", "n"])
             at = _git(mate, "ls-tree", "-r", "--name-only", "HEAD").splitlines()
             self.assertTrue("data/0.csv" in at and "m.txt" in at and not [x for x in at if x.startswith("n/") or x == "n"], at)
+            # nothing of ours to upload: git would put a half-filled folder in the link's place
+            (root / "data" / "0.csv").write_text("changed")
+            self._sync(c)
+            d = self._sync(c, mate=True, want=409)
+            self.assertEqual((d["reason_class"], d["files"], (mate / "data").is_symlink()), ("linked_changes", ["data"], True))
+            self.assertEqual(c.other.get(f"{_URL}/alpha/repository").json()["stays_here"], len(r["left_out"]))
             (root / "o.txt").write_text("o")
             self._sync(c)
             (mate / "m.txt").write_text("m2")
@@ -1308,7 +1331,9 @@ class ProjectsTeamReviewE2E(ProjectsTeamE2E):
             (mate / "data").unlink()
             (self.tmp / "bigdisk").rename(mate / "data")
             self._sync(c, mate=True)
-            self.assertTrue((mate / "o.txt").exists())
+            self._sync(c)
+            for d in (root, mate):
+                self.assertEqual([(d / "data" / f"{i}.csv").read_text() for i in range(3)], ["changed", "1", "2"])
 
     def test_many_left_out_paths_fit(self):
         with self._ctx() as c:
@@ -1341,7 +1366,13 @@ class ProjectsTeamReviewE2E(ProjectsTeamE2E):
             with mock.patch.object(R, "run", dies), self.assertRaises(KeyboardInterrupt):
                 R.merge(mate, theirs, project_id="alpha")
             self.assertTrue((mate / ".git" / "MERGE_HEAD").exists())
+            # the person worked on for a while, on something else
+            for n in ("corvin-merge", "MERGE_HEAD"):
+                os.utime(mate / ".git" / n, (time.time() - 1.9,) * 2)
+            time.sleep(0.3)
+            (mate / "unrelated.txt").write_text("u")
             self._sync(c, mate=True)
+            self.assertEqual((mate / "unrelated.txt").read_text(), "u")
             self.assertTrue((mate / "o.txt").exists() and (mate / "m.txt").exists() and not (mate / ".git" / "corvin-merge").exists())
             # cut off again, and this time the person settles it: their work stays
             (root / "o.txt").write_text("o2")
@@ -1352,7 +1383,8 @@ class ProjectsTeamReviewE2E(ProjectsTeamE2E):
             _git(mate, "fetch", "-q", "origin")
             with mock.patch.object(R, "run", dies), self.assertRaises(KeyboardInterrupt):
                 R.merge(mate, theirs, project_id="alpha")
-            os.utime(mate / ".git" / "corvin-merge", (1, 1))
+            for n in ("corvin-merge", "MERGE_HEAD"):
+                os.utime(mate / ".git" / n, (1, 1))
             (mate / "o.txt").write_text("settled by hand")
             self.assertEqual(self._sync(c, mate=True, want=409)["reason_class"], "git_busy")
             self.assertEqual((mate / "o.txt").read_text(), "settled by hand")

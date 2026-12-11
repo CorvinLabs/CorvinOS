@@ -103,6 +103,11 @@ def _stays_here(root: Path, rel: str) -> Optional[str]:
     return "its name says it holds a password or key" if bundle_rules.history_secret_path(rel) else None
 
 
+def _link_or_self(root: Path, rel: str) -> str:
+    """The link a path lies behind, named once - not every file the repository holds at its place."""
+    return next((q for q in R.parents_and_self(rel) if is_link(root / q)), rel) if passes_link(root, root / rel) else rel
+
+
 def state(tenant_id: str, project_id: str) -> dict[str, Any]:
     """What the Team card shows. Local only: no network call."""
     svc._refuse_builtin(project_id)
@@ -119,8 +124,9 @@ def state(tenant_id: str, project_id: str) -> dict[str, Any]:
         paths = [(root, p) for p in R.changed_paths(root)]
         if R.is_nested(root) and not changes.repo_problem(root / "docs"):
             paths += [(root / "docs", p) for p in R.changed_paths(root / "docs")]
-        base["stays_here"] = sum(1 for at, p in paths if _stays_here(at, p))
-        unsaved = len(paths) - base["stays_here"]
+        here = [(at, _link_or_self(at, p)) for at, p in paths if _stays_here(at, p)]
+        base["stays_here"] = len(set(here))
+        unsaved = len(paths) - len(here)
         url, br = R.remote_of(root), None
         with contextlib.suppress(R.RepositoryError):
             br = R.branch(root)
@@ -140,13 +146,12 @@ def _left_out(root: Path) -> list[dict[str, str]]:
     from core.bundle_common.secrets import scan_bytes, scan_stream  # noqa: PLC0415
     from core.projects import bundle  # noqa: PLC0415
     out: list[dict[str, str]] = []
-    links: set[str] = set()
+    seen: set[str] = set()
     for rel in R.changed_paths(root):
-        if passes_link(root, root / rel):                     # the link itself, once - not every file the repository holds at its place
-            rel = next(q for q in R.parents_and_self(rel) if is_link(root / q))
-            if rel in links:
-                continue
-            links.add(rel)
+        rel = _link_or_self(root, rel)
+        if rel in seen:
+            continue
+        seen.add(rel)
         why = _stays_here(root, rel)
         if why:
             out.append({"path": rel, "reason": why})
@@ -201,16 +206,17 @@ def _ignore_generated(root: Path) -> list[str]:
     changed, new = R.changed_paths(root), []
     for name in _GENERATED:
         part = name.rstrip("/")
-        at = {q for p in changed for q in R.parents_and_self(p) if q.rpartition("/")[2] == part}
+        # a folder of that name, not a file or a link
+        at = {q for p in changed for q in (R.parents_and_self(p)[:-1] if name.endswith("/") else R.parents_and_self(p)) if q.rpartition("/")[2] == part}
         if not at:
             continue
-        lines = [name]
+        lines = {name: name}
         if name.endswith("/") and name != "__pycache__/" and R.out(root, "ls-files", "--", f":(top,glob)**/{name}**"):
             # this project keeps one in the repository on purpose: leave out only the others
-            lines = ["/" + re.sub(r"([\\*?\[\]!# ])", r"\\\1", q) + "/" for q in sorted(at) if not R.out(root, "ls-files", "--", f":(top,literal){q}")]
+            lines = {"/" + re.sub(r"([\\*?\[\]!# ])", r"\\\1", q) + "/": q + "/" for q in sorted(at) if not R.out(root, "ls-files", "--", f":(top,literal){q}")}
         added = [x for x in lines if _edit_lines(root, ".gitignore", lambda t, n=x: t if n in t.splitlines() else t + ("" if not t or t.endswith("\n") else "\n") + n + "\n")]
         if name in (".venv/", "venv/", "node_modules/"):
-            new += added
+            new += [lines[x] for x in added]
     return new
 
 
