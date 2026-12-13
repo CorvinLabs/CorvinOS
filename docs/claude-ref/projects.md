@@ -152,7 +152,7 @@ Every component check runs over ALL components of both forms, from the anchor to
 | 2 | (`path_rule`) | `_check_windows_names`: device names to be created, trailing dot/space, `< > : " \| ? *` |
 | 3 | (`path_rule`) | `_check_length`: the MAX_PATH budget when long paths are off |
 | 4 | `top_level` | the anchor; fewer than three parts (`D:\projects` - use `D:\work\projects`); any user's home (a direct child of `/home`, `/Users`, `/var/home`, `C:\Users`, or `/root`); the own home or an ancestor of it; a mount point `user_dirs.drives()` reports (a folder below it is fine) |
-| 5 | `corvin_home` | inside, above or equal to the resolved `corvin_home()`, the real `~/.corvin` or `$CORVIN_HOME` as given; also by identity (`os.path.samefile` on the target and each existing ancestor), so a bind mount of the home is caught |
+| 5 | `corvin_home` | inside, above or equal to the resolved `corvin_home()`, the real `~/.corvin` or `$CORVIN_HOME` as given; also by identity (`os.path.samefile` on the target and each existing ancestor), so a bind mount of the home is caught. **One exception (2026-12-13, ADR-2321 amendment):** ADOPTING the git checkout that holds its own home (`<checkout>/.corvin`, the operator's layout) is allowed when the home lies strictly inside the target, the target holds a real `.git`, `git check-ignore` reports the home ignored and `git ls-files` lists nothing below it (`_home_ignored_inside`, git runs neutralised; any doubt refuses). Inside or equal to a home, and every other purpose, stay refused. A refusal of a folder that contains a home names the way out (`ABOVE_HOME_SENTENCE`) under the same class |
 | 6 | `system_prefix` | `user_dirs.is_under_system_prefix` on both forms (own-home subtree exempt when the home lies below a prefix; strictly below `/run/media/<own user>/<label>` exempt) |
 | 7 | `protected` | a component in `PROTECTED_COMPONENTS` (`.git`, `.corvin`, `session_ledger`, `.corvin-ledger`, `cel_anchors`, `pending_notifications`, `tenants`, case-folded) at any depth; a path inside another user's home |
 | 8 | `hidden` | a dot component below the own home (outside it: below the anchor); an application-data tree (`user_dirs.app_data_dirs()`: `~/.config`, `~/.local/share`, `~/.local/state`, `~/.cache`, `~/Library`, `%APPDATA%`, `%LOCALAPPDATA%`); the components of the own managed root are exempt |
@@ -442,6 +442,11 @@ Fragments are DATA: no template code runs. The only active steps are the closed 
   declares MCP servers (`acs`). A template's `videos:` block and `directory.peers: []` seed the manifest.
 * Machine-local files (`.mcp.json`, `.corvin/local/kb-commands.md`) carry the absolute interpreter and
   engine paths and are regenerated per machine; committed files carry none (a test greps for them).
+  `kb-commands.md` lists every `kb` command as ONE complete plain command (`python3 <engine> --repo <docs> ...`, `python` on Windows):
+  the path gate runs the pinned `kb.py` only in that shape - a `kb() { ...; }` helper and a quoted engine path are both refused
+  (measured 2026-12-13, `tests/e2e/test_projects_kb_commands_gate_e2e.py` runs every line through the real gate). A path made of
+  safe characters stays plain (forward slashes on Windows); a hostile folder name is still quoted so it stays text, and the sheet
+  says that a quoted path may be refused and the project should then live in a path without spaces.
 * Placeholders are a closed set (`{{project.id}}`, `{{paths.python}}` ...); an unknown or unvalued one
   is an error, never an empty string. Writes go through `fsutil.atomic_write` (fresh temp file +
   `os.replace`) and refuse any symlinked component.

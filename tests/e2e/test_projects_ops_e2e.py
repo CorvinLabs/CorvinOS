@@ -25,6 +25,11 @@ _URL = base._URL
 _LIE = Path.home() / "projects" / "LLM_lie_detector"
 
 
+def _work_hashes(d):
+    """Every file of the working tree by hash, WITHOUT git's own internals at any depth (an adopt commits project.yaml, which writes objects, index and refs; reading a nested repository's status refreshes its index)."""
+    return {k: v for k, v in _all_hashes(d).items() if ".git" not in k.split("/")}
+
+
 def _all_hashes(root: Path) -> dict[str, str]:
     """Every file, ``.git`` included - an adopt must not even touch the git directory."""
     out: dict[str, str] = {}
@@ -404,15 +409,20 @@ class AdoptRenameMove(_Base):
             base.fx._sh("git", "-C", dst, "init", "-q")
             base.fx._sh("git", "-C", dst, "add", "-A")
             base.fx._sh("git", "-C", dst, "-c", "user.email=a@b", "-c", "user.name=a", "commit", "-qm", "init")
-            before = _all_hashes(dst)
+            before = _work_hashes(dst)
+            history = base.fx._sh("git", "-C", dst, "rev-list", "HEAD").split()
             r = c.own.post(f"{_URL}/adopt", json={"location": str(dst)}, headers=self._h(c))
             self.assertEqual(r.status_code, 201, r.text)
-            after = _all_hashes(dst)
+            after = _work_hashes(dst)
             self.assertEqual(set(after) - set(before), {"project.yaml"})
             self.assertEqual({k for k in before if before[k] != after[k]}, set(), "an existing byte changed")
             self.assertEqual(r.json()["state"], "ok")
             self.assertEqual(r.json()["id"], "plain-repo")
-            self.assertEqual(base.fx._sh("git", "-C", dst, "status", "--porcelain").strip(), "?? project.yaml")
+            # ADR-2345: the one file Corvin writes is committed (it used to stay untracked); nothing else is in that commit and the
+            # person's own history is untouched underneath it
+            self.assertEqual(base.fx._sh("git", "-C", dst, "status", "--porcelain").strip(), "")
+            self.assertEqual(base.fx._sh("git", "-C", dst, "show", "--name-only", "--format=", "HEAD").strip(), "project.yaml")
+            self.assertEqual(base.fx._sh("git", "-C", dst, "rev-list", "HEAD").split()[1:], history)
             again = c.own.post(f"{_URL}/adopt", json={"location": str(dst)}, headers=self._h(c))
             self.assertEqual(again.status_code, 409, "adopting twice must not write a second manifest")
 
@@ -421,10 +431,10 @@ class AdoptRenameMove(_Base):
         with self._ctx() as c:
             dst = c.root / "lie-copy"
             shutil.copytree(_LIE, dst, symlinks=True, ignore=shutil.ignore_patterns("runs", ".pytest_cache", "__pycache__", ".venv"))
-            before = _all_hashes(dst)
+            before = _work_hashes(dst)
             r = c.own.post(f"{_URL}/adopt", json={"location": str(dst), "title": "Lie detector"}, headers=self._h(c))
             self.assertEqual(r.status_code, 201, r.text)
-            after = _all_hashes(dst)
+            after = _work_hashes(dst)
             self.assertEqual(set(after) - set(before), {"project.yaml"})
             self.assertEqual({k for k in before if before[k] != after[k]}, set())
             self.assertEqual(set(before) - set(after), set())

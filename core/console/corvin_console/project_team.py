@@ -100,6 +100,10 @@ def _stays_here(root: Path, rel: str) -> Optional[str]:
         return "it is a git repository of its own, a teammate would get an empty folder"
     if passes_link(root, root / rel):
         return "it is a link, or lies behind one; on another computer it leads nowhere"
+    # a source checkout can hold its own Corvin home (<checkout>/.corvin: audit chain, ledgers, tenant data). Git ignores it, and this
+    # keeps it out even if the person's .gitignore is changed later: Corvin never commits anything below a .corvin folder
+    if ".corvin" in rel.split("/"):
+        return "it lies in a Corvin data folder (.corvin), which is never committed"
     return "its name says it holds a password or key" if bundle_rules.history_secret_path(rel) else None
 
 

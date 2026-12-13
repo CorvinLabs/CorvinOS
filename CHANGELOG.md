@@ -2,6 +2,18 @@
 
 ## [Unreleased]
 
+### Fixed — set up the CorvinOS checkout itself as a project; `kb` commands the path gate accepts; Node on Windows on ARM (2026-12-13)
+- **A checkout with its own, git-ignored Corvin home can be adopted.** Opening the CorvinOS folder in an IDE and choosing "Set up project"
+  answered "This is Corvin's own data; projects cannot live here." for every layout where `CORVIN_HOME` is `<checkout>/.corvin`. Now that
+  one case is accepted (adopt only, a real git work tree, the home ignored by git and nothing tracked below it); the home itself, anything
+  inside it and every other purpose stay refused, and a refusal says how to make the folder eligible (ADR-2321 amendment).
+- **The `kb` command sheet of a new project works.** `.corvin/local/kb-commands.md` told the assistant to define a shell function and
+  quote the engine path; the path gate refuses both, so `kb` could not run in a new project. Every line is now one plain command, with
+  `python` on Windows and `python3` elsewhere.
+- **Windows on ARM installs Node's native win-arm64 build** (`install.ps1`); it picked the x64 zip before.
+- **Nothing below a `.corvin` folder is ever committed** by Save or the chat autosave, even if the project's `.gitignore` is changed later; the
+  accepted checkout layout also requires a real `.git` folder, a home that is not a link, and an ignore rule in the checkout's own `.gitignore`.
+
 ### Added — what the assistant writes in a project is committed (2026-12-13, ADR-2345)
 - **Chat turns are committed.** After each turn of a chat attached to a project with write access, the files the assistant wrote are
   committed (`project: chat "<title>"`). Your own edits, staged files, deletions and anything Save leaves out (passwords, keys) stay

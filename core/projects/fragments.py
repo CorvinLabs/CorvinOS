@@ -669,13 +669,40 @@ def _sh_quote(s: str) -> str:
     return "'" + s.replace("'", "'\\''") + "'"
 
 
+_SAFE_WORD = re.compile(r"^[A-Za-z0-9_./:+@%=,-]+$")
+
+
+def _sh_word(s: str) -> tuple[str, bool]:
+    """``s`` as ONE shell word and whether it needed quotes. The path gate recognises the pinned ``kb.py`` only when its path is written
+    plain, so a path made of safe characters stays plain (on Windows with forward slashes, which Git Bash and Python both read);
+    anything else is quoted, and a folder name such as ``x$(cmd)`` stays text."""
+    if os.name == "nt":
+        s = s.replace("\\", "/")
+    if _SAFE_WORD.match(s):
+        return s, False
+    return _sh_quote(s), True
+
+
 def _kb_commands(ctx: dict[str, str]) -> bytes:
-    eng, docs = ctx.get("paths.kb_engine", ""), ctx.get("paths.docs", "")
+    """The machine-local command sheet for the project's knowledge base. Every line is ONE complete, plain command - no shell function,
+    no quoted interpreter - because that is the only shape the path gate runs (measured 2026-12-13: a ``kb() { ...; }`` helper and a
+    quoted engine path are both refused). The interpreter is ``python`` on Windows (``python3`` there is often the Store stub) and
+    ``python3`` elsewhere."""
+    eng, quoted_eng = _sh_word(ctx.get("paths.kb_engine", ""))
+    docs, quoted_docs = _sh_word(ctx.get("paths.docs", ""))
+    py = "python" if os.name == "nt" else "python3"
+    head = f"{py} {eng} --repo {docs}"
+    note = ""
+    if quoted_eng or quoted_docs:
+        note = ("\n> A path below contains a space or another special character, so it is quoted. The path gate may refuse a quoted\n"
+                "> engine path; if `kb check` is refused, move the project to a folder whose path has no spaces.\n")
     return (f"# Knowledge-base commands (machine-local, generated - do not commit)\n\n"
-            f"The path gate runs `kb.py` only from the pinned engine; this project's KB is `docs/`, selected with `--repo`.\n\n"
-            f"```bash\nkb() {{ python3 {_sh_quote(eng)} --repo {_sh_quote(docs)} \"$@\"; }}\n"
-            f"kb find <words>\nkb new idea --title \"...\"\nkb new task --title \"...\" --epic E-001 --dod \"...\"\n"
-            f"kb task T-0001 in_progress|blocked|done|cancelled [--reason ...] [--dod ...]\nkb check\n```\n").encode("utf-8")
+            f"The path gate runs `kb.py` only from the pinned engine, as one plain command: interpreter, engine path, `--repo`, docs path.\n"
+            f"Run each command exactly in this shape; do not wrap it in a shell function and do not quote the interpreter or the engine path.\n"
+            f"This project's KB is `docs/`, selected with `--repo`. In the rules, `kb <command>` stands for `{head} <command>`.\n{note}\n"
+            f"```bash\n{head} find <words>\n{head} new idea --title \"...\"\n"
+            f"{head} new task --title \"...\" --epic E-001 --dod \"...\"\n"
+            f"{head} task T-0001 in_progress|blocked|done|cancelled [--reason ...] [--dod ...]\n{head} check\n```\n").encode("utf-8")
 
 
 # ---------------------------------------------------------------------------------------------

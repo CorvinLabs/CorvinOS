@@ -1287,7 +1287,10 @@ $nodeVersion = if (Test-Path -LiteralPath $nvmrcPath) {
 } else {
     $DefaultNodeVersion
 }
-$nodeArch = if ([Environment]::Is64BitOperatingSystem) { "x64" } else { "x86" }
+# Windows on ARM: PROCESSOR_ARCHITECTURE says ARM64 (or, from a 32-bit host process, PROCESSOR_ARCHITEW6432 does). Node ships a native
+# win-arm64 zip with its own line in SHASUMS256.txt; the x64 zip would run only under emulation (not at all on older Windows 10 on ARM).
+$procArch = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
+$nodeArch = if ($procArch -eq "ARM64") { "arm64" } elseif ([Environment]::Is64BitOperatingSystem) { "x64" } else { "x86" }
 $nodeExe  = Join-Path $NodeRoot "node.exe"
 
 $nodeInstalled = $false

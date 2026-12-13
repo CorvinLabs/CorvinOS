@@ -21,6 +21,7 @@ import functools
 import json
 import os
 import re
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -605,6 +606,10 @@ def nesting_conflict(resolved: Path, *, ignore: Optional[Path] = None) -> bool:
 
 PURPOSES = ("create", "adopt", "projects_root", "move", "relocate", "import")
 
+#: a folder that CONTAINS a Corvin home (a source checkout with a repo-local ``.corvin``) - same reason class, a sentence with the way out
+ABOVE_HOME_SENTENCE = ("This folder contains Corvin's own data folder (.corvin). It can be set up as a project when it is a git "
+                       "repository whose .gitignore lists .corvin; otherwise choose another folder.")
+
 #: ADR-2321 Decision 15 - the fixed sentence of each reason class
 SENTENCES = {
     "path_rule": "The path must be absolute, without '..'.",
@@ -670,12 +675,58 @@ def _corvin_homes() -> list[Path]:
     return out
 
 
-def _check_corvin_home(forms: list[Path]) -> None:
+def _home_ignored_inside(target: Path, home: Path) -> bool:
+    """True when ``home`` lies strictly below ``target``, ``target`` is the top of a git work tree, git itself reports ``home`` as
+    ignored and no file below it is tracked - the repo-local Corvin home of a source checkout (``<checkout>/.corvin``, ADR-2321
+    amendment 2026-12-13). Such a folder can be adopted: nothing of the home can ever be committed by Corvin or by the person.
+    Fail-closed: no git, a timeout, an unreadable or foreign config, a nested or linked ``.git`` - anything unclear is False.
+    git runs with the neutralised environment of ``core.projects.changes``; nothing from the folder is executed."""
+    try:
+        if not _strictly_under(home, target):
+            return False
+        git_entry = target / ".git"
+        # a real .git DIRECTORY: a .git file (a worktree, a submodule) points at a git directory elsewhere, whose ignore rules are not this folder's
+        if is_link(git_entry) or not git_entry.is_dir():
+            return False
+        # the home and every folder between the target and it are real folders: a link would lead out of the checkout to the real home
+        step = target
+        for part in home.parts[len(target.parts):]:
+            step = step / part
+            if is_link(step):
+                return False
+        from . import changes
+        if changes._owning_repo(target) is None:
+            return False
+        rel = "/".join(home.parts[len(target.parts):])
+        env = changes.neutral_git_env(target, changes._env())
+        base = ["git", "-C", str(target), *changes.neutral_git_args(target)]
+        # -v names the rule that ignores it: only a .gitignore inside the checkout counts - not .git/info/exclude or a global
+        # core.excludesFile, which are not part of the project and may differ between the check and a later save
+        ignored = subprocess.run([*base, "check-ignore", "-v", "--", rel], capture_output=True, timeout=10, env=env)
+        if ignored.returncode != 0:
+            return False
+        first = ignored.stdout.decode("utf-8", "replace").split("\n", 1)[0]
+        src, _, rest = first.partition("\t")
+        parts = src.split(":", 2)
+        if len(parts) < 3 or os.path.isabs(parts[0]) or os.path.basename(parts[0]) != ".gitignore" or parts[2].startswith("!"):
+            return False
+        tracked = subprocess.run([*base, "ls-files", "-z", "--", rel], capture_output=True, timeout=10, env=env)
+        return tracked.returncode == 0 and not tracked.stdout
+    except Exception:       # noqa: BLE001 - the answer for anything unclear is "refuse"
+        return False
+
+
+def _check_corvin_home(forms: list[Path], purpose: Optional[str] = None) -> None:
     homes = _corvin_homes()
     for f in forms:
         for h in homes:
-            if _under_eq(f, h) or _under_eq(h, f):
-                _refuse("corvin_home")
+            if _under_eq(f, h):
+                _refuse("corvin_home")                      # inside or equal to a Corvin home: always refused
+            if _under_eq(h, f):
+                # a folder ABOVE a Corvin home: refused, except when ADOPTING the git checkout that holds its own ignored home
+                if purpose == "adopt" and _home_ignored_inside(f, h):
+                    continue
+                _refuse("corvin_home", ABOVE_HOME_SENTENCE)
     # identity: a bind mount of a Corvin home at another path (st_dev/st_ino, REVIEW-0061 M7)
     existing_homes = [h for h in homes if os.path.isdir(h)]
     if not existing_homes:
@@ -877,7 +928,7 @@ def validate_location(tenant_id: str, raw: str, *, purpose: Optional[str] = None
     # 4. top_level (the target itself)
     _check_top_level(forms, homes)
     # 5. corvin_home - always in full
-    _check_corvin_home(forms)
+    _check_corvin_home(forms, purpose)
     # 6. system_prefix
     if base_g is None and any(user_dirs.is_under_system_prefix(f) for f in forms):
         _refuse("system_prefix")
