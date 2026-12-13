@@ -24,6 +24,11 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/CorvinLabs/Corvin-Marketplace/tree/main/plugins/buildin/integration/ide_chat" target="_blank" rel="noopener noreferrer"><img src="https://img.shields.io/badge/VS%20Code-Extension-1f6feb?style=for-the-badge&logo=data%3Aimage%2Fsvg%2Bxml%3Bbase64%2CPHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCI%2BPHBhdGggZD0iTTguNSA2LjIgMy4yIDExLjJsNS4zIDVNMTUuNSA2LjJsNS4zIDUtNS4zIDVNMTMuOSA0LjZsLTMuOCAxNC44IiBmaWxsPSJub25lIiBzdHJva2U9IiNmZmYiIHN0cm9rZS13aWR0aD0iMiIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBzdHJva2UtbGluZWpvaW49InJvdW5kIi8%2BPC9zdmc%2B" alt="CorvinOS for VS Code"/></a>
+  <a href="https://github.com/CorvinLabs/Corvin-Marketplace/tree/main/plugins/buildin/integration/ide_chat" target="_blank" rel="noopener noreferrer"><img src="https://img.shields.io/badge/PyCharm-Plugin-21d789?style=for-the-badge&logo=data%3Aimage%2Fsvg%2Bxml%3Bbase64%2CPHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCI%2BPHJlY3QgeD0iMyIgeT0iNCIgd2lkdGg9IjE4IiBoZWlnaHQ9IjE2IiByeD0iMi41IiBmaWxsPSJub25lIiBzdHJva2U9IiNmZmYiIHN0cm9rZS13aWR0aD0iMiIvPjxwYXRoIGQ9Ik03IDkuNWg2TTcgMTNoNE0xMy41IDE1LjVoMy41IiBzdHJva2U9IiNmZmYiIHN0cm9rZS13aWR0aD0iMiIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIi8%2BPC9zdmc%2B" alt="CorvinOS for PyCharm"/></a>
+</p>
+
+<p align="center">
   <code>git clone https://github.com/CorvinLabs/CorvinOS.git && cd CorvinOS && ./install.sh</code>
 </p>
 
@@ -97,6 +102,10 @@ or clone by hand:
 | **Install** | `git clone https://github.com/CorvinLabs/CorvinOS.git && cd CorvinOS && ./install.sh` | `git clone https://github.com/CorvinLabs/CorvinOS.git; cd CorvinOS; .\install.ps1` | `/corvin:install` |
 | **Update** | `sh update.sh` | `.\update.ps1` | `/corvin:update` |
 | **Uninstall** | `bash uninstall.sh` | `.\uninstall.ps1` | — |
+
+**In your IDE:** the CorvinOS chat, with a spoken summary of every answer, is also available as a
+[VS Code extension](https://github.com/CorvinLabs/Corvin-Marketplace/tree/main/plugins/buildin/integration/ide_chat) and a [PyCharm plugin](https://github.com/CorvinLabs/Corvin-Marketplace/tree/main/plugins/buildin/integration/ide_chat). Both talk to the console on your
+computer and offer to install CorvinOS when it is missing.
 
 The console opens at **http://127.0.0.1:8765/console/** once it really serves the app.
 Install and update are safe to re-run. Your data and configuration (`.corvin/` inside the clone —
