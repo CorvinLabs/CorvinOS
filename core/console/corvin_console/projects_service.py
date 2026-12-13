@@ -17,6 +17,7 @@ import contextlib
 import contextvars
 import errno
 import json
+import itertools
 import logging
 import os
 import re
@@ -363,6 +364,151 @@ def _project_locked(fn):
     return wrapper
 
 
+_AUTOSAVE_ACTIVE: dict[tuple[str, str], dict[str, Any]] = {}
+_AUTOSAVE_LOCK = threading.Lock()
+_AUTOSAVE_STALE_S = 6 * 3600           # a turn that never reported back (a killed process) must not hold a project's commits forever
+_AUTOSAVE_MAX_FILES = 2000             # more new files than this in one turn (an install, a build): Save decides, not an automatic commit
+_AUTOSAVE_GEN = itertools.count(1)
+_AUTOSAVE_TOKEN = itertools.count(1)
+
+
+def _usable_repo(r: Path) -> bool:
+    from core.projects import changes, repository  # noqa: PLC0415
+    return (r / ".git").is_dir() and not changes.repo_problem(r) and not repository.busy(r) and repository.head(r) is not None
+
+
+def autosave_begin(tenant_id: str, project_id: str, *, write_only: bool = False, root: Optional[Path] = None) -> Optional[dict[str, Any]]:
+    """The state :func:`autosave_finish` needs: for each repository of the project (its own, and a nested ``docs/`` one) the paths
+    that were already changed, and the start time. Pure: it registers nothing. None when nothing may be committed: no usable
+    repository (none, a merge or rebase in progress, no commit yet, a repository that is not the project's own), a built-in
+    project, or - with ``write_only`` - a project the assistant may only read (then it cannot have written anything)."""
+    from core.projects import repository  # noqa: PLC0415
+    try:
+        if write_only and (registry.protection(tenant_id, project_id) or {}).get("assistant_access") != "write":
+            return None
+        if root is None:
+            root = Path(str((registry.get(tenant_id, project_id) or {})["path"]))
+        candidates = [root] + ([root / "docs"] if repository.is_nested(root) else [])
+        repos = [{"root": r, "before": set(repository.changed_paths(r))} for r in candidates if _usable_repo(r)]
+        return {"repos": repos, "started": time.time() - 1.0} if repos else None
+    except Exception:  # noqa: BLE001 - no repository Corvin may use: nothing to commit
+        return None
+
+
+def autosave_join(tenant_id: str, project_id: str, snap: Optional[dict[str, Any]]) -> Optional[dict[str, Any]]:
+    """Register a turn that works in the project. Turns that overlap (two chats attached to one project) share the FIRST one's
+    snapshot and only the LAST one to finish commits - what it commits is then everything written since the first began, so
+    neither commits the other's half-written file. Synchronous and fast: call it on the event loop right after the snapshot, so a
+    cancelled turn never registers without a finish."""
+    if not snap:
+        return None
+    key = (tenant_id, project_id)
+    now = time.time()
+    with _AUTOSAVE_LOCK:
+        cur = _AUTOSAVE_ACTIVE.get(key)
+        if cur is not None:
+            # A turn that never reported back (a killed process, a hung engine) loses its place after the limit, however busy the
+            # project is meanwhile: the limit is per turn, not per project.
+            for t in [t for t, ts in cur["live"].items() if now - ts > _AUTOSAVE_STALE_S]:
+                del cur["live"][t]
+                logging.getLogger(__name__).info("project %s: an autosave turn never reported back; its place was released", project_id)
+            if not cur["live"]:
+                cur = None
+        if cur is None:
+            cur = _AUTOSAVE_ACTIVE[key] = {"live": {}, "snap": snap, "gen": next(_AUTOSAVE_GEN)}
+        tok = next(_AUTOSAVE_TOKEN)
+        cur["live"][tok] = now             # one token per turn: releasing the same turn twice is a no-op, never another turn's place
+        return {**cur["snap"], "key": key, "gen": cur["gen"], "tok": tok}
+
+
+def _autosave_release(snap: dict[str, Any]) -> tuple[bool, Optional[dict[str, Any]]]:
+    """A joined turn is done. Returns (it was the last one, the shared snapshot). A turn whose entry was replaced meanwhile (it ran
+    past the stale limit) is an orphan: it decrements nothing and commits nothing."""
+    key = snap.get("key")
+    if key is None:
+        return True, snap
+    with _AUTOSAVE_LOCK:
+        cur = _AUTOSAVE_ACTIVE.get(key)
+        if cur is None or cur["gen"] != snap.get("gen"):
+            logging.getLogger(__name__).info("project %s: an autosave turn outlived its entry; its files are left for Save", key[1])
+            return False, None
+        if snap.get("tok") not in cur["live"]:
+            return False, None             # this turn was released already
+        del cur["live"][snap["tok"]]
+        if cur["live"]:
+            return False, None
+        _AUTOSAVE_ACTIVE.pop(key, None)
+        return True, cur["snap"]
+
+
+def autosave_abandon(tenant_id: str, project_id: str, snap: Optional[dict[str, Any]]) -> None:
+    """A joined turn that could not even start its commit (e.g. the executor is gone): release its place, commit nothing."""
+    if snap:
+        _autosave_release(snap)
+
+
+@_project_locked
+def _autosave_commit(tenant_id: str, project_id: str, snap: dict[str, Any], message: str, trigger: str) -> list[str]:
+    from core.projects import repository  # noqa: PLC0415
+    from . import project_team  # noqa: PLC0415 - Save's own leave-out rules (passwords, files no host takes, machine-local files)
+    done: list[str] = []
+    for item in snap["repos"]:
+        root: Path = item["root"]
+        try:
+            if not _usable_repo(root):           # the person may have started a rebase or merge while the turn ran
+                continue
+            def written_now(rel: str) -> bool:
+                # written by this call: a file that is there and was written since. A deletion is never Corvin's to commit (the person
+                # may have removed it meanwhile), and a file that only became visible (a .gitignore line went away) is the user's data
+                p = root / rel
+                if rel.endswith("/") or not os.path.lexists(p):
+                    return False
+                st = p.lstat()
+                return max(st.st_mtime, st.st_ctime) >= snap["started"]
+            mine = sorted(p for p in set(repository.changed_paths(root)) - item["before"] if written_now(p))
+            if not mine or any(passes_link(root, root / p) for p in mine):
+                continue
+            if len(mine) > _AUTOSAVE_MAX_FILES:
+                logging.getLogger(__name__).info("project %s: %d new files in one turn, left for Save", project_id, len(mine))
+                continue
+            # Save's rules, asked only about the few files about to be committed (not about every changed file of the repository)
+            left = {x["path"].rstrip("/") for x in project_team._left_out(root, mine)}
+            mine = [p for p in mine if not left & set(repository.parents_and_self(p))]
+            if not mine:
+                continue
+            try:
+                _audit(tenant_id, "project.autosaved", project_id=project_id, files=len(mine), trigger=trigger, outcome="requested")
+            except Exception:  # noqa: BLE001 - audit-first: no chain, no commit; Save commits it later
+                logging.getLogger(__name__).warning("project %s: no autosave without an audit record", project_id)
+                continue
+            if repository.commit_paths(root, mine, f"project: {message}"):
+                done += mine
+                try:
+                    _audit(tenant_id, "project.autosaved", project_id=project_id, files=len(mine), trigger=trigger, outcome="committed")
+                except Exception:  # noqa: BLE001 - the commit stands; a closing record that cannot be written is logged, never undone
+                    logging.getLogger(__name__).warning("project %s: the autosave record could not be closed", project_id)
+        except Exception:  # noqa: BLE001
+            logging.getLogger(__name__).info("project %s: '%s' was not committed", project_id, message, exc_info=True)
+    return done
+
+
+def autosave_finish(tenant_id: str, project_id: str, snap: Optional[dict[str, Any]], message: str, trigger: str = "operation") -> list[str]:
+    """Corvin commits what IT wrote into a project (ADR-2343, ADR-2345): the files that are new to git since :func:`autosave_begin`
+    AND were written since then - the person's own edits and staged files are left alone, and so are files Save leaves out
+    (passwords, files no host takes) and deletions. Best effort: a commit that cannot be made never undoes the change; 'Save' on the
+    project's page commits it later. Returns the committed paths."""
+    if not snap:
+        return []
+    last, shared = _autosave_release(snap)
+    if not last or shared is None:
+        return []                        # another turn in this project still runs: the last one to finish commits for all
+    try:
+        return _autosave_commit(tenant_id, project_id, shared, message, trigger)
+    except Exception:  # noqa: BLE001 - e.g. the project lock was busy for too long
+        logging.getLogger(__name__).info("project %s: '%s' was not committed", project_id, message, exc_info=True)
+        return []
+
+
 def _autosaved(message: str):
     """Corvin commits what IT writes into a project (ADR-2343): the files a call made or changed, and only those that were clean
     before it - the user's own edits and staged files are left alone. Best effort: a commit that cannot be made never undoes the
@@ -372,34 +518,9 @@ def _autosaved(message: str):
     def deco(fn):
         @functools.wraps(fn)
         def wrapper(tenant_id: str, project_id: str, *args: Any, **kwargs: Any) -> Any:
-            from core.projects import changes, repository  # noqa: PLC0415
-            root: Optional[Path] = None
-            before: set[str] = set()
-            started = time.time() - 1.0
-            try:
-                root = Path(str((registry.get(tenant_id, project_id) or {})["path"]))
-                if not (root / ".git").is_dir() or changes.repo_problem(root) or repository.busy(root) or repository.head(root) is None:
-                    root = None
-                else:
-                    before = set(repository.changed_paths(root))
-            except Exception:  # noqa: BLE001 - no repository Corvin may use: nothing to commit
-                root = None
+            snap = autosave_begin(tenant_id, project_id)
             result = fn(tenant_id, project_id, *args, **kwargs)
-            if root is not None:
-                try:
-                    # written by this call: new to git AND written now. A file that only became visible (a .gitignore line went away
-                    # with a feature) is the user's data, not Corvin's
-                    def fresh(rel: str) -> bool:
-                        p = root / rel
-                        if rel.endswith("/") or not os.path.lexists(p):
-                            return not rel.endswith("/")
-                        st = p.lstat()
-                        return max(st.st_mtime, st.st_ctime) >= started
-                    mine = sorted(p for p in set(repository.changed_paths(root)) - before if fresh(p))
-                    if mine and not any(passes_link(root, root / p) for p in mine):
-                        repository.commit_paths(root, mine, f"project: {message}")
-                except Exception:  # noqa: BLE001
-                    logging.getLogger(__name__).info("project %s: '%s' was not committed", project_id, message, exc_info=True)
+            autosave_finish(tenant_id, project_id, snap, message)
             return result
         return wrapper
     return deco
@@ -997,6 +1118,7 @@ def adopt_project(tenant_id: str, location: str, *, project_id: Optional[str] = 
     data = {"schema": manifest.SCHEMA, "id": pid, "title": ttl,
             "template": "adopted@1", "docs_mode": mode, "features": feats}
     manifest.validate(data)
+    snap = autosave_begin(tenant_id, pid, root=loc)            # project.yaml is Corvin's file: it is committed, nothing else is
     with _audited(tenant_id, "project.adopted", dict(project_id=pid, template="adopted@1")):
         manifest.write(loc, data)                                                # the ONLY write
         try:
@@ -1011,6 +1133,7 @@ def adopt_project(tenant_id: str, location: str, *, project_id: Optional[str] = 
             raise
     registry.set_protection(tenant_id, pid, manifest.DEFAULT_CLASS, manifest.DEFAULT_ACCESS)
     _record_recent(tenant_id, loc)
+    autosave_finish(tenant_id, pid, snap, "adopt this folder", trigger="adopt")
     return get_project(tenant_id, pid)
 
 

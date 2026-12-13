@@ -141,13 +141,14 @@ def state(tenant_id: str, project_id: str) -> dict[str, Any]:
 
 # ── save: everything in one repository ────────────────────────────────────────────────────────────────────────────────────
 
-def _left_out(root: Path) -> list[dict[str, str]]:
-    """Changed files a save does not commit: something that looks like a password, or a file no host takes."""
+def _left_out(root: Path, paths: Optional[list[str]] = None) -> list[dict[str, str]]:
+    """Changed files a save does not commit: something that looks like a password, or a file no host takes. ``paths`` limits the
+    check to those files (the autosave only asks about the few it is about to commit); a file that cannot be read is skipped."""
     from core.bundle_common.secrets import scan_bytes, scan_stream  # noqa: PLC0415
     from core.projects import bundle  # noqa: PLC0415
     out: list[dict[str, str]] = []
     seen: set[str] = set()
-    for rel in R.changed_paths(root):
+    for rel in (R.changed_paths(root) if paths is None else paths):
         rel = _link_or_self(root, rel)
         if rel in seen:
             continue
@@ -157,21 +158,24 @@ def _left_out(root: Path) -> list[dict[str, str]]:
             out.append({"path": rel, "reason": why})
             continue
         p = root / rel
-        if not p.is_file():
-            continue
-        if p.stat().st_size > R.MAX_FILE_BYTES:
-            out.append({"path": rel, "reason": "larger than 95 MB"})
-            continue
-        with p.open("rb") as fh:
-            try:
-                # the same two rules the check before an upload has (bundle.scan_history): what a save takes, a sync can send
-                if p.stat().st_size <= bundle.LIMITS["max_history_blob_scan_bytes"]:
-                    scan_bytes(fh.read(), rel)
-                elif bundle.is_text(fh.read(8192)):
-                    fh.seek(0)
-                    scan_stream(fh, rel)
-            except bundle.BundleCheckError:
-                out.append({"path": rel, "reason": "it contains something that looks like a password or key"})
+        try:
+            if not p.is_file():
+                continue
+            if p.stat().st_size > R.MAX_FILE_BYTES:
+                out.append({"path": rel, "reason": "larger than 95 MB"})
+                continue
+            with p.open("rb") as fh:
+                try:
+                    # the same two rules the check before an upload has (bundle.scan_history): what a save takes, a sync can send
+                    if p.stat().st_size <= bundle.LIMITS["max_history_blob_scan_bytes"]:
+                        scan_bytes(fh.read(), rel)
+                    elif bundle.is_text(fh.read(8192)):
+                        fh.seek(0)
+                        scan_stream(fh, rel)
+                except bundle.BundleCheckError:
+                    out.append({"path": rel, "reason": "it contains something that looks like a password or key"})
+        except OSError:
+            continue                # vanished or unreadable between the listing and the read: not this file's turn
     return out
 
 

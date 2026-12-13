@@ -24,6 +24,8 @@ Environment:
                         background children and exits (the real CLI does this 600 s after EOF,
                         measured 2026-10-21): a ``stopped`` task_notification per open child,
                         then exit 0. Unset = never (the old fake).
+  FAKE_CLAUDE_WRITE_FILES  JSON list of {"path": <absolute>, "content": <text>} (or {"path": ..., "delete": true}): written (or
+                        removed) right after the prompt was read, like the real assistant's Write tool does (the project-autosave tests).
   FAKE_CLAUDE_CHILD_PIDFILE  start a REAL background child (`sleep 300`) in this process'
                         group and write its pid here, so "the child is gone" is a fact about a
                         process and not about a mock. SIGTERM ends the child and then the CLI —
@@ -69,6 +71,14 @@ def main() -> int:
 
     if "stream-json" in argv and "--input-format" in argv:
         sys.stdin.readline()  # the initial user message
+
+    for spec in json.loads(os.environ.get("FAKE_CLAUDE_WRITE_FILES") or "[]"):
+        if spec.get("delete"):
+            os.remove(spec["path"])
+            continue
+        os.makedirs(os.path.dirname(spec["path"]), exist_ok=True)
+        with open(spec["path"], "w", encoding="utf-8") as fh:
+            fh.write(spec["content"])
 
     eof_kill = os.environ.get("FAKE_CLAUDE_EOF_KILL_S")
     open_ids: dict[str, None] = {}

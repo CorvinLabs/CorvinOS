@@ -875,6 +875,7 @@ EVENT_SEVERITY: dict[str, str] = {
     "project.duplicated":           "INFO",
     # ADR-2343: one repository per project, shared with a team (never an address, a host, a path or a file name)
     "project.saved":                "INFO",
+    "project.autosaved":            "INFO",
     "project.synced":               "WARNING",
     "project.joined":               "WARNING",
     # ADR-0103 — A2A Network Membership Attestation.
@@ -4070,6 +4071,8 @@ _EVENT_ALLOWLIST: dict[str, frozenset[str]] = {
     "project.duplicated": frozenset({"project_id", "files", "parts", "outcome", "reason_class", "tenant_id"}),
     **{_et: frozenset({"project_id", "files", "outcome", "reason_class", "tenant_id"})
        for _et in ("project.saved", "project.synced", "project.joined")},
+    # a file COUNT and what triggered the commit (chat / adopt / operation) - never a path or a file name
+    "project.autosaved": frozenset({"project_id", "files", "trigger", "outcome", "tenant_id"}),
     "task_item.kb_create": frozenset({
         "kind", "outcome", "kb_id", "actor_kind", "sid_fingerprint", "tenant_id",
         "scope",   # ADR-2316: the project scope (a project id, never a path)

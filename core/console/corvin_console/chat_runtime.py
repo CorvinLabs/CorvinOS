@@ -6842,6 +6842,45 @@ def _notify_system_interruption(sess: WebChatSession, tm: Any, task_id: str, rea
         _log.debug("could not notify interruption of %s", task_id, exc_info=True)
 
 
+async def _turn_commit_begin(sess: "WebChatSession") -> "tuple[str, dict[str, Any]] | None":
+    """Snapshot of the attached project's repository before a turn, or None (no project attached, assistant read-only, no usable
+    repository). Never raises: committing is a convenience that must not touch the turn."""
+    try:
+        from core.projects import attachment as _pa  # noqa: PLC0415
+        from . import projects_service as _svc  # noqa: PLC0415
+        pid = _pa.attached(sess.tenant_id, sess.sid)
+        if not pid:
+            return None
+        snap = await asyncio.to_thread(_svc.autosave_begin, sess.tenant_id, pid, write_only=True)
+        # registered here, on the loop, with no await after the snapshot: a turn cancelled during the snapshot never registers
+        joined = _svc.autosave_join(sess.tenant_id, pid, snap)
+        return (pid, joined) if joined else None
+    except Exception:  # noqa: BLE001
+        _log.info("turn commit: snapshot skipped", exc_info=True)
+        return None
+
+
+async def _turn_commit_finish(sess: "WebChatSession", pending: "tuple[str, dict[str, Any]] | None") -> None:
+    """Commit the files the turn wrote into the project (and only those: the person's own edits stay untouched). Shielded, so a
+    cancelled turn still gets its files committed; the cancellation is re-raised after."""
+    if pending is None:
+        return
+    pid, snap = pending
+    title = " ".join(str(sess.title or "chat").split())[:60] or "chat"
+    try:
+        from . import projects_service as _svc  # noqa: PLC0415
+        await asyncio.shield(asyncio.to_thread(
+            _svc.autosave_finish, sess.tenant_id, pid, snap, f'chat "{title}"', "chat"))
+    except asyncio.CancelledError:
+        raise                       # the shielded thread still finishes and releases the project's counter itself
+    except Exception:  # noqa: BLE001 - e.g. the executor is gone: the thread never ran, so release the counter here
+        _log.info("turn commit: not committed", exc_info=True)
+        try:
+            _svc.autosave_abandon(sess.tenant_id, pid, snap)
+        except Exception:  # noqa: BLE001
+            pass
+
+
 async def stream_turn(
     sess: WebChatSession,
     prompt: str,
@@ -6876,6 +6915,9 @@ async def stream_turn(
     sess.attachment_parts = "unset"
     sess._in_turn = True
     _btw_turn_opened(sess.chat_key)
+    # ADR-2343 (amended, ADR-2345): what the assistant writes into the attached project during this turn is committed when the turn ends.
+    # The snapshot is taken INSIDE the try below: a turn cancelled while it runs must still reset the turn state in the finally.
+    _turn_commit = None
     # CONCEPT-0128 / ADR-2320: the project explorer sees this turn. Resolved ONCE here; every call below swallows its own errors,
     # so the explorer can never break a turn. The finish is published exactly once, in the `finally`, even when the generator is closed.
     try:
@@ -6886,6 +6928,7 @@ async def stream_turn(
     except Exception:  # noqa: BLE001
         sess.activity_turn = None
     try:
+        _turn_commit = await _turn_commit_begin(sess)
         async with contextlib.aclosing(
             _stream_turn_impl(sess, prompt, sid_fingerprint=sid_fingerprint, recovery=recovery,
                               route_phase=route_phase)
@@ -6902,17 +6945,23 @@ async def stream_turn(
                 yield event
     finally:
         try:
-            if sess.activity_turn is not None:
-                sess.activity_turn.finish()
+            # Before the turn is closed: the next turn of this chat waits for the chat's turn lock, which is held until this generator
+            # ends, so it never snapshots while this commit runs. A second cancel while it runs must not skip the close below, hence
+            # the nested try: the close always runs.
+            await _turn_commit_finish(sess, _turn_commit)
         finally:
-            sess.activity_turn = None
-            sess.attachment_parts = "unset"
-            sess._in_turn = False
-        _btw_drain_undelivered(sess)   # abnormal exit: record, nobody to tell
-        _btw_turn_closed(sess.chat_key)
-        slot = sess.in_flight_task  # read BEFORE the finalizer clears it
-        _finalize_in_flight_task(sess)
-        _on_turn_closed(sess, slot)
+            try:
+                if sess.activity_turn is not None:
+                    sess.activity_turn.finish()
+            finally:
+                sess.activity_turn = None
+                sess.attachment_parts = "unset"
+                sess._in_turn = False
+            _btw_drain_undelivered(sess)   # abnormal exit: record, nobody to tell
+            _btw_turn_closed(sess.chat_key)
+            slot = sess.in_flight_task  # read BEFORE the finalizer clears it
+            _finalize_in_flight_task(sess)
+            _on_turn_closed(sess, slot)
 
 
 async def _stream_turn_impl(

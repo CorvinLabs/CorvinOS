@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+### Added — what the assistant writes in a project is committed (2026-12-13, ADR-2345)
+- **Chat turns are committed.** After each turn of a chat attached to a project with write access, the files the assistant wrote are
+  committed (`project: chat "<title>"`). Your own edits, staged files, deletions and anything Save leaves out (passwords, keys) stay
+  untouched; a rebase or merge in progress stops it. Two chats in one project produce one commit.
+- **Adopting a folder commits `project.yaml`**, the one file Corvin writes into it (it was left untracked before).
+- New audit event `project.autosaved` (a file count and the trigger, never a name), written before the commit.
+- Used by the new IDE Chat plugin (VS Code, JetBrains) - see `Corvin-Marketplace/plugins/buildin/integration/ide_chat`.
+
 ### Added — one project, one repository, shared with a team (2026-12-11, ADR-2343)
 - **A project is complete in its repository.** Code, knowledge base and tasks of a new project are in one git repository; an older
   project with a separate `docs/` repository is joined by the first **Save**, with both histories and no changed file.

@@ -219,9 +219,19 @@ knowledge and no tasks. New projects are `docs_mode: plain`; an older one is joi
 staged stays staged, the old `docs/.git` is kept in `.corvin/local/docs-git-<time>/`. The doctor row `one_repository` names a project
 that is still split. Not in the repository: `.corvin/local/`, `.mcp.json` (this computer's paths), `docs/kb/graph/` (generated).
 
-**Corvin commits what it writes** (`projects_service._autosaved`: rename, features, repair, protection, new video; the engine commits
-every knowledge-base write) - exactly the files that were clean before the call. An assistant with write access is told to commit its
-own finished changes. Everything else is committed by Save.
+**Corvin commits what it writes** (`projects_service.autosave_begin` / `autosave_join` / `autosave_finish`, ADR-2345) - exactly the files that
+were clean before and were written since, never the person's own edits or staged files, never a deletion, never what Save leaves out
+(`project_team._left_out`: passwords and keys, files no host takes, machine-local files). Three callers: the project operations
+(`_autosaved`: rename, features, repair, protection, new video), `adopt` of a plain folder (it commits the one file it wrote,
+`project.yaml`), and every chat turn of a chat attached to a project with `assistant_access: write` (`chat_runtime.stream_turn`:
+snapshot before, commit in the `finally` while the chat's turn lock is still held, message `project: chat "<title>"`). Turns that overlap
+in one project share the first snapshot and the LAST one to finish commits for all. The commit step looks at the repository again
+(a rebase or merge started meanwhile: nothing is committed), holds the project lock, and is audit-first: `project.autosaved` with
+`outcome=requested` (a file count, the trigger, no names) is on the chain before the commit, `committed` after. The engine commits
+every knowledge-base write itself. A project folder that is not a git repository, a read-only project, no audit chain: nothing is
+committed and nothing is refused; Save commits the rest.
+Proof: `tests/e2e/test_project_autosave_turn_e2e.py` (real HTTP API, real git, real `stream_turn` against the fake CLI) and the live
+run with the real assistant in the IDE Chat plugin (`tests/e2e-live-project.test.mjs`).
 
 | Route | What it does |
 |---|---|
