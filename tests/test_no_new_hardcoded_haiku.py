@@ -24,8 +24,7 @@ PATTERN = re.compile(r"claude-haiku-4-5")
 BASELINE: dict[str, int] = {
     "compliance/ci_review.py": 1,
     "core/compute/corvin_compute/engines/anthropic_batch.py": 2,
-    "core/console/corvin_console/marketplace_integrations.py": 3,
-    "core/console/corvin_console/routes/cost_insights_routes.py": 1,
+    "core/console/corvin_console/marketplace_integrations.py": 2,
     "core/console/corvin_console/routes/engine.py": 2,
     "core/console/corvin_console/routes/model_cost_optimizer_api.py": 2,
     "core/console/corvin_console/routes/model_selection_analytics.py": 1,
