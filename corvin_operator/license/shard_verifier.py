@@ -200,7 +200,12 @@ def _resolve_corvin_home() -> Path:
         resolver = getattr(v, "_forge_paths_module", None) if v is not None else None
         if resolver is not None:
             return resolver().corvin_home()
-        from paths import corvin_home  # type: ignore[import]
+        # The fallback imports the forge resolver BY PACKAGE PATH, like capability_api does: a bare
+        # ``paths`` resolves to whichever of the three same-named files is first on sys.path.
+        try:  # checkout layout
+            from corvin_operator.forge.forge.paths import corvin_home
+        except ImportError:  # wheel layout: _vendor/corvin_operator on sys.path, not the package
+            from forge.paths import corvin_home  # type: ignore[no-redef]
 
         return corvin_home()
     except Exception:  # noqa: BLE001
