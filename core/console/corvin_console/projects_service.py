@@ -34,7 +34,7 @@ from typing import Any, Optional
 
 from core.paths.tenant import corvin_home
 from core.projects import fragments as F
-from core.projects import manifest, registry
+from core.projects import kb_layout, manifest, registry
 from core.projects.fsutil import UnsafePath, dirent_is_junction, is_link, passes_link
 from core.task_tracking import service as _tt
 
@@ -654,7 +654,7 @@ def _context(tenant_id: str, project_id: str, title: str, root: Path) -> dict[st
            "paths.python": os.environ.get("CORVIN_PYTHON") or sys.executable,
            "paths.repo": str(_operator_parent()),
            "paths.corvin_home": str(corvin_home()),
-           "paths.docs": str(root / "docs"), "paths.pathsep": os.pathsep}
+           "paths.docs": str(kb_layout.kb_root_at(root)), "paths.pathsep": os.pathsep}
     try:
         ctx["paths.kb_engine"] = str(bound_engine(tenant_id))
     except Conflict:
@@ -1321,7 +1321,8 @@ def _summary(tenant_id: str, e: dict[str, Any]) -> dict[str, Any]:
         return {**out, "state": "missing" if not root.exists() else "invalid", "reason": str(exc)}
     if not manifest.belongs_to(man, tenant_id) or man.get("id") != e["id"]:
         return {**out, "state": "invalid", "reason": "project.yaml does not match the registry entry"}
-    kb_dir = not passes_link(root, root / "docs" / "kb" / "_meta") and (root / "docs" / "kb" / "_meta").is_dir()
+    _meta = kb_layout.kb_root(root, man) / "kb" / "_meta"
+    kb_dir = not passes_link(root, _meta) and _meta.is_dir()
     feats = man.get("features", {})
     # the board and the graph's own rule, asked here so a switcher never offers what they refuse (REVIEW-0081 N28)
     kb_problem = (kb_projection.project_kb_problem(tenant_id, e["id"])

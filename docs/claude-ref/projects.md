@@ -95,6 +95,15 @@ pass its 32-char rule), `title`, `template` (`<id>@<n>`), `docs_mode` (`plain`: 
 `_other_tenants_claiming` keeps one folder with one tenant). A file that names ANOTHER tenant is still refused.
 No secret and no machine-local path. Unknown top-level keys are kept on rewrite.
 
+**Knowledge-base folder (ADR-2346).** Optional `kb: {folder: <name>}`; absent = `docs`. Only `core/projects/kb_layout.py` knows the
+folder (`folder_of(manifest)`, `kb_root(root, manifest)`, `kb_root_at(root)`); a reader asks it instead of writing `"docs"`. The name is
+one segment of letters, digits, `.`, `_`, `-` (1-64), never `.`, `..`, `.git`, `.corvin` or a Windows device name. **Today only `docs` is
+accepted**: `manifest.validate` refuses every other well-formed value ("... not supported yet"), so a create, adopt or import of such a
+project fails before anything is registered. The set (`kb_layout.SUPPORTED`) grows only in the commit that converts the last literal
+reader: `tests/projects/test_adr_2346_kb_folder.py` counts the `"docs"` literals of the project subsystem against the shrink-only
+`tests/projects/kb_folder_literals_baseline.json` (73 on 2026-12-13) and fails on a new one. Already on the resolver: the kb command
+sheet (`paths.docs`) and the project status `kb` flag. Plan: PLAN-0975.
+
 The registry holds `{"schema": 1, "projects": [{id, path, template, added_at, storage}]}` and is rebuilt from
 the directories by `registry.rebuild(tenant)` (adds, never removes, never touches a directory). The
 operator's `projects_root` lives in a SEPARATE file so that deleting the index never loses the place

@@ -1,0 +1,10 @@
+{
+ "core/console/corvin_console/kb_projection.py": 6,
+ "core/console/corvin_console/project_team.py": 10,
+ "core/console/corvin_console/projects_service.py": 19,
+ "core/projects/bundle.py": 8,
+ "core/projects/bundle_rules.py": 1,
+ "core/projects/changes.py": 8,
+ "core/projects/fragments.py": 7,
+ "core/projects/repository.py": 14
+}

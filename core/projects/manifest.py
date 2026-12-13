@@ -12,7 +12,7 @@ from typing import Any
 
 import yaml
 
-from . import safe_yaml
+from . import kb_layout, safe_yaml
 from .fsutil import atomic_write, is_link, read_text_any, write_at
 
 SCHEMA = 1
@@ -92,6 +92,10 @@ def validate(data: Any) -> dict[str, Any]:
         raise ManifestError("template must look like '<id>@<n>'")
     if data.get("docs_mode", "nested") not in DOCS_MODES:
         raise ManifestError(f"docs_mode must be one of {DOCS_MODES}")
+    try:
+        kb_layout.check_section(data.get("kb"))                              # ADR-2346: the knowledge-base folder
+    except kb_layout.KbFolderError as exc:
+        raise ManifestError(str(exc)) from None
     if data.get("role") is not None and data.get("role") not in ROLES:
         raise ManifestError(f"role must be one of {ROLES}")
     if data.get("classification", DEFAULT_CLASS) not in CLASSES:

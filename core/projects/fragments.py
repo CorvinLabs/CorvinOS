@@ -699,7 +699,7 @@ def _kb_commands(ctx: dict[str, str]) -> bytes:
     return (f"# Knowledge-base commands (machine-local, generated - do not commit)\n\n"
             f"The path gate runs `kb.py` only from the pinned engine, as one plain command: interpreter, engine path, `--repo`, docs path.\n"
             f"Run each command exactly in this shape; do not wrap it in a shell function and do not quote the interpreter or the engine path.\n"
-            f"This project's KB is `docs/`, selected with `--repo`. In the rules, `kb <command>` stands for `{head} <command>`.\n{note}\n"
+            f"This project's KB is `{Path(ctx.get('paths.docs') or 'docs').name}/`, selected with `--repo`. In the rules, `kb <command>` stands for `{head} <command>`.\n{note}\n"
             f"```bash\n{head} find <words>\n{head} new idea --title \"...\"\n"
             f"{head} new task --title \"...\" --epic E-001 --dod \"...\"\n"
             f"{head} task T-0001 in_progress|blocked|done|cancelled [--reason ...] [--dod ...]\n{head} check\n```\n").encode("utf-8")
