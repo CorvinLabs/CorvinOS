@@ -12,6 +12,7 @@
 # Options (environment):
 #   AS_USER=tester|root      who runs the installer (default tester, no sudo)
 #   PRE='shell'              extra root-side setup run before the install (variants)
+#   POST='shell'             root-side setup AFTER the checkout was copied in (CRLF, read-only mount, ...)
 #   RUN_ENV='A=b C=d'        environment for the installer run
 #   SHELL_CMD='sh'           how to start it (default ./install.sh; try 'sh install.sh', 'dash install.sh')
 #   SECOND=0                 skip the idempotence run
@@ -64,6 +65,7 @@ docker cp "$SRC/CorvinOS" "$NAME:$TARGET_HOME/CorvinOS" >>"$LOG" 2>&1
 X chown -R "$AS_USER" "$TARGET_HOME/CorvinOS" 2>/dev/null
 # git refuses a repo owned by someone else (docker cp keeps root); chown above fixes it.
 
+[ -n "${POST:-}" ] && { X env CELL_HOME="$TARGET_HOME" sh -c "$POST" >>"$LOG" 2>&1 || echo "WARN POST failed" | tee -a "$LOG"; }
 RUN() { # RUN 'command' - as AS_USER, login-less, clean env + RUN_ENV
     X su "$AS_USER" -s /bin/sh -c "cd $TARGET_HOME/CorvinOS && env HOME=$TARGET_HOME UV_CACHE_DIR=/cache/uv ${RUN_ENV:-} $1"; }
 rc=0

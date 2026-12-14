@@ -99,3 +99,44 @@ def test_install_sh_calls_the_preflight():
     src = (SCRIPT.parent.parent / "install.sh").read_text()
     call = src.index("install_preflight.sh")
     assert call < src.index("Bootstrapping the uv")
+
+
+# ── scripts/install_netenv.sh: one CA bundle / proxy spelling for curl, git, uv and Node ──
+NETENV = SCRIPT.parent / "install_netenv.sh"
+
+
+def _netenv(shell: str, env: dict[str, str], probe: str) -> str:
+    argv = ["busybox", "ash"] if shell == "busybox" else [shell]
+    base = {k: v for k, v in os.environ.items()
+            if not k.upper().startswith(("SSL_", "CURL_", "NODE_EXTRA", "GIT_SSL", "REQUESTS_", "HTTP", "NO_PROXY"))
+            and k not in ("https_proxy", "http_proxy", "no_proxy")}
+    r = subprocess.run(argv + ["-c", f'. "{NETENV}"; {probe}'], capture_output=True, text=True,
+                       env={**base, **env}, timeout=30)
+    assert r.returncode == 0, r.stderr
+    return r.stdout
+
+
+@pytest.mark.parametrize("shell", SHELLS)
+@pytest.mark.parametrize("var", ["SSL_CERT_FILE", "REQUESTS_CA_BUNDLE"])
+def test_one_ca_variable_reaches_every_tool(shell, var, tmp_path):
+    ca = tmp_path / "corp-ca.pem"
+    ca.write_text("x")
+    out = _netenv(shell, {var: str(ca)},
+                  'echo "$CURL_CA_BUNDLE|$NODE_EXTRA_CA_CERTS|$GIT_SSL_CAINFO|$SSL_CERT_FILE"')
+    assert out.strip() == "|".join([str(ca)] * 4)
+
+
+@pytest.mark.parametrize("shell", SHELLS)
+def test_explicit_choice_is_never_overridden(shell, tmp_path):
+    a, b = tmp_path / "a.pem", tmp_path / "b.pem"
+    a.write_text("x"); b.write_text("x")
+    out = _netenv(shell, {"SSL_CERT_FILE": str(a), "CURL_CA_BUNDLE": str(b)}, 'echo "$CURL_CA_BUNDLE"')
+    assert out.strip() == str(b)
+
+
+@pytest.mark.parametrize("shell", SHELLS)
+def test_proxy_spellings_are_mirrored_and_localhost_bypasses_it(shell):
+    out = _netenv(shell, {"HTTPS_PROXY": "http://p:3128"}, 'echo "$https_proxy $NO_PROXY"')
+    assert out.split()[0] == "http://p:3128"
+    assert "127.0.0.1" in out and "localhost" in out
+    assert _netenv(shell, {}, 'echo "[$NO_PROXY]"').strip() == "[]"
