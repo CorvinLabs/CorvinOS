@@ -39,6 +39,7 @@ _ck() {
         WARN) CK_WARN=$((CK_WARN + 1)) ;;
     esac
     [ "$CK_QUIET" = 1 ] && return 0
+    if [ "${CK_ONLY_PROBLEMS:-0}" = 1 ]; then case "$1" in PASS|SKIP) return 0 ;; esac; fi
     case "$1" in
         PASS) _ck_st="$(_ck_color 32 PASS)" ;; FAIL) _ck_st="$(_ck_color 31 FAIL)" ;;
         WARN) _ck_st="$(_ck_color 33 WARN)" ;; *) _ck_st="$1" ;;
