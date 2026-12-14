@@ -540,7 +540,7 @@ fi
 _system_python3() {
     _sp="$(command -v python3 2>/dev/null || true)"
     [ -n "$_sp" ] || return 0
-    if [ "$(uname -s 2>/dev/null)" = "Darwin" ] && [ "$_sp" = "/usr/bin/python3" ] && ! xcode-select -p >/dev/null 2>&1; then
+    if [ "$(uname -s 2>/dev/null)" = "Darwin" ] && [ "$_sp" = "${CORVIN_MACOS_STUB_PYTHON:-/usr/bin/python3}" ] && ! xcode-select -p >/dev/null 2>&1; then
         return 0
     fi
     printf '%s' "$_sp"

@@ -48,7 +48,7 @@ esac
 # GUI "install developer tools" dialog and fails: treat it as absent.
 _python3_usable() {
   command -v python3 >/dev/null 2>&1 || return 1
-  if [ "$PLATFORM" = "darwin" ] && [ "$(command -v python3)" = "/usr/bin/python3" ] \
+  if [ "$PLATFORM" = "darwin" ] && [ "$(command -v python3)" = "${CORVIN_MACOS_STUB_PYTHON:-/usr/bin/python3}" ] \
      && ! xcode-select -p >/dev/null 2>&1; then
     return 1
   fi

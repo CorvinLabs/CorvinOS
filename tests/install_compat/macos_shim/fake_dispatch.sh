@@ -10,6 +10,7 @@
 #   MAC_FAKE_NO_GUI     1 = no gui/<uid> launchd domain (ssh-only session)
 #   MAC_SHIM_STATE      directory holding the fake launchd state
 tool="${0##*/}"
+PY="${MAC_REAL_PYTHON:-}"
 STATE="${MAC_SHIM_STATE:-${TMPDIR:-/tmp}/mac-shim-state}"
 mkdir -p "$STATE/loaded" "$STATE/disabled" 2>/dev/null
 ARCH="${MAC_FAKE_ARCH:-arm64}"
@@ -71,14 +72,14 @@ brew)  echo "brew: fake - not installed for real" >&2; exit 1 ;;
 plutil)
     # plutil -extract KEYPATH raw -o - FILE   |   plutil -lint FILE
     if [ "${1-}" = -lint ]; then
-        python3 -c 'import plistlib,sys; plistlib.load(open(sys.argv[1],"rb"))' "$2" 2>/dev/null && { echo "$2: OK"; exit 0; }
+        "$PY" -c 'import plistlib,sys; plistlib.load(open(sys.argv[1],"rb"))' "$2" 2>/dev/null && { echo "$2: OK"; exit 0; }
         echo "$2: Property List error: malformed" >&2; exit 1
     fi
     if [ "${1-}" = -extract ]; then
         kp="$2"; file="${@: -1}"
         [ -f "$file" ] || { echo "$file: file does not exist" >&2; exit 1; }
         # keypath a.b -> nested dict lookup via python3 (host-side helper)
-        python3 - "$kp" "$file" <<'PY' || exit 1
+        "$PY" - "$kp" "$file" <<'PY' || exit 1
 import plistlib, sys
 kp, f = sys.argv[1], sys.argv[2]
 d = plistlib.load(open(f, "rb"))
@@ -94,11 +95,11 @@ PY
 launchctl)
     sub="${1-}"; [ $# -gt 0 ] && shift
     gui_ok() { [ "${MAC_FAKE_NO_GUI:-0}" != 1 ]; }
-    label_of() { python3 -c 'import plistlib,sys; print(plistlib.load(open(sys.argv[1],"rb"))["Label"])' "$1" 2>/dev/null; }
+    label_of() { "$PY" -c 'import plistlib,sys; print(plistlib.load(open(sys.argv[1],"rb"))["Label"])' "$1" 2>/dev/null; }
     validate() {  # real launchd refuses a malformed plist with "Input/output error"
         [ -f "$1" ] || { echo "Bootstrap failed: 2: No such file or directory" >&2; return 2; }
-        if command -v python3 >/dev/null 2>&1; then
-            python3 - "$1" <<'PY' || { echo "Bootstrap failed: 5: Input/output error" >&2; return 5; }
+        if [ -n "$PY" ]; then
+            "$PY" - "$1" <<'PY' || { echo "Bootstrap failed: 5: Input/output error" >&2; return 5; }
 import plistlib, sys, os
 d = plistlib.load(open(sys.argv[1], "rb"))
 assert d.get("Label"), "no Label"

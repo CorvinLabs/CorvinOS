@@ -22,17 +22,18 @@ while [ $# -gt 0 ]; do
         *) break ;;
     esac
 done
+MAC_REAL_PYTHON="$(command -v python3 || true)"; export MAC_REAL_PYTHON
 work="${MAC_WORK:-$(mktemp -d /tmp/ci-macos-run.XXXXXX)}"
 export MAC_HOME="${MAC_HOME:-$work/home}"; export MAC_TMP="${MAC_TMP:-$work/tmp}"
 mkdir -p "$MAC_HOME" "$MAC_TMP"
 farm="${MAC_FARM:-/tmp/ci-cache-macos/farm}"
 "$here/make_path.sh" "$farm" >/dev/null
 P="$farm"
-[ "$noclt" = 1 ] && P="$here/fakes-noclt:$P"
-[ -n "$extra" ] && P="$extra:$P"
 pass=()
+[ "$noclt" = 1 ] && { P="$here/fakes-noclt:$P"; pass+=("CORVIN_MACOS_STUB_PYTHON=$here/fakes-noclt/python3"); }
+[ -n "$extra" ] && P="$extra:$P"
 for v in $(compgen -e); do
-    case "$v" in CORVIN_*|XDG_*|UV_*|VOICE_*|PERL_BADLANG|MAC_FAKE_BREW|MAC_FAKE_PORT_BUSY|MAC_HOME) pass+=("$v=${!v}") ;; esac
+    case "$v" in CORVIN_*|XDG_*|UV_*|VOICE_*|PERL_BADLANG|MAC_FAKE_BREW|MAC_FAKE_PORT_BUSY|MAC_HOME|MAC_REAL_PYTHON) pass+=("$v=${!v}") ;; esac
 done
 exec /usr/bin/env -i ${pass[@]+"${pass[@]}"} \
     PATH="$P" HOME="$MAC_HOME" TMPDIR="$MAC_TMP/" USER=macuser LOGNAME=macuser SHELL=/bin/zsh LANG=en_US.UTF-8 \

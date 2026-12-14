@@ -176,3 +176,82 @@ def test_uninstall_removes_everything_on_a_mac_even_with_a_space_in_home(tmp_pat
     assert any(n.endswith("John Doe/.corvin/tenants/audit.jsonl") for n in names), names   # the audit chain is archived
     # nothing outside HOME was touched: a split path (/…/John, Doe/.corvin) must never be rm'd
     assert not any(c.startswith("rm -rf /") and "John Doe" not in c and "/tmp/" not in c for c in res.calls)
+
+
+# --------------------------------------------------------------------------- update.sh / repair / setup / shim self-tests
+def _fake_web(co):
+    web = co / "core" / "console" / "corvin_console" / "web-next"
+    (web / "node_modules" / ".bin").mkdir(parents=True)
+    (web / "package.json").write_text("{}", encoding="utf-8")
+    (web / "package-lock.json").write_text("{}", encoding="utf-8")
+    (web / "node_modules" / ".bin" / "tsc").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    (web / "node_modules" / ".bin" / "vite").write_text(
+        '#!/bin/sh\nmkdir -p dist.next/assets && echo \'<script src="/console/assets/index-abc.js"></script>\' > dist.next/index.html\n',
+        encoding="utf-8")
+    for f in (web / "node_modules" / ".bin").iterdir():
+        f.chmod(0o755)
+    return web
+
+
+def test_update_sh_runs_on_a_mac_and_restarts_through_launchd(tmp_path):
+    import plistlib
+    work, home, stubs, co = _install_env(tmp_path)
+    _fake_web(co)
+    tools = home / ".local" / "share" / "uv" / "tools" / "corvinos"
+    (tools / "bin").mkdir(parents=True)
+    (tools / "uv-receipt.toml").write_text(f'[tool]\nrequirements = [{{ name = "corvinos", editable = "{co}" }}]\n', encoding="utf-8")
+    la = home / "Library" / "LaunchAgents"
+    la.mkdir(parents=True)
+    (la / "com.corvin.webui.plist").write_bytes(plistlib.dumps(
+        {"Label": "com.corvin.webui", "ProgramArguments": ["/usr/bin/true"],
+         "EnvironmentVariables": {"PYTHONPATH": f"{co}/core/console:{co}/core/gateway"}}))
+    (stubs / "npm").write_text("#!/bin/bash\nexit 0\n", encoding="utf-8")
+    (stubs / "npm").chmod(0o755)
+    res = run_mac([str(work / "farm" / "sh"), str(co / "update.sh"), "--rebuild-only"], work, extra_path=stubs,
+                  env={"CORVIN_HOME": str(co / ".corvin")}, cwd=co, no_clt=True)
+    assert res.rc == 0, res.out
+    assert "up to date and running" in res.out
+    assert res.called("launchctl bootstrap") or res.called("launchctl kickstart")
+    assert res.called("plutil -extract EnvironmentVariables.PYTHONPATH"), res.calls   # served tree found via the plist
+    assert (co / "core/console/corvin_console/web-next/dist/index.html").is_file()
+    assert not res.called("POPUP")                                                      # the python3/git stubs were never run
+
+
+@pytest.mark.parametrize("arch", ["arm64", "x86_64"])
+def test_install_repair_runs_under_bash32_without_command_line_tools(tmp_path, arch):
+    work, home, stubs, co = _install_env(tmp_path, arch=arch)
+    res = run_mac([str(BASH32), str(co / "scripts" / "install_repair.sh"), "--repair"], work, cwd=co, arch=arch)
+    assert res.rc == 0, res.out
+    assert "darwin" in res.out
+    res = run_mac([str(BASH32), str(co / "scripts" / "install_repair.sh"), "--diagnose"], tmp_path / "noclt", cwd=co,
+                  arch=arch, no_clt=True)
+    assert not [c for c in res.calls if c.startswith("POPUP") and "python3" in c], res.calls   # the stub was never run
+    assert "Python unknown" in res.out
+
+
+def test_setup_sh_on_a_mac_registers_nothing_and_is_not_an_error(tmp_path):
+    work, home, stubs, co = _install_env(tmp_path)
+    res = run_mac([str(BASH32), str(co / "scripts" / "setup.sh")], work, cwd=co, env={"CORVIN_HOME": str(co / ".corvin")})
+    assert res.rc == 0 and "no systemd user session" in res.out, res.out
+    assert not (home / ".config" / "systemd").exists()
+
+
+@pytest.mark.parametrize("cmd,needle", [
+    ("sed -i s/a/b/ f", "backup-suffix"), ("sed s/a\\\\+/b/ f", "basic regex"), ("readlink -f /tmp", "illegal option"),
+    ("mktemp -d", "template"), ("date -d now", "illegal option"), ("stat -c %s /etc/hostname", "GNU only"),
+    ("xargs -r echo", "illegal option"), ("grep -P x /dev/null", "invalid option"), ("find -name x", "path"),
+    ("head -n -1 /etc/hostname", "GNU only"), ("base64 -w0 /etc/hostname", "illegal option"),
+    ("sha256sum /etc/hostname", "not found"), ("timeout 1 true", "not found"), ("flock -n 9", "not found"),
+    ("realpath /tmp", "not found"), ("wget -V", "not found"), ("systemctl --user status", "not found"),
+])
+def test_shim_rejects_gnu_only_usage(tmp_path, cmd, needle):
+    res = run_mac([str(BASH32), "-c", cmd + " 2>&1"], tmp_path)
+    assert res.rc != 0 and needle in res.out, (cmd, res.rc, res.out)
+
+
+def test_shim_passes_portable_forms(tmp_path):
+    res = run_mac([str(BASH32), "-c",
+                   "echo abc | sed -E 's/b+/X/' && echo abc | sed -i.bak s/a/b/ /dev/null 2>/dev/null; "
+                   "d=$(mktemp -d \"$TMPDIR/t.XXXXXX\") && find \"$d\" -maxdepth 0 && stat -f %z /etc/hostname && uname -sm && "
+                   "shasum -a 256 /etc/hostname | cut -c1-8"], tmp_path, arch="x86_64")
+    assert res.rc == 0 and "Darwin x86_64" in res.out, res.out

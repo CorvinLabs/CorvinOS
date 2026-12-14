@@ -78,7 +78,7 @@ def make_fake_curl(directory: Path, fixtures: Path) -> Path:
     curl = directory / "curl"
     curl.write_text(textwrap.dedent(f"""\
         #!/bin/bash
-        url=""; out=""
+        url=""; out=""; all="$*"
         while [ $# -gt 0 ]; do
             case "$1" in
                 -o) out="$2"; shift ;;
@@ -87,6 +87,14 @@ def make_fake_curl(directory: Path, fixtures: Path) -> Path:
             shift
         done
         [ -n "${{MAC_SHIM_LOG:-}}" ] && echo "curl $url" >>"$MAC_SHIM_LOG"
+        case " $all " in *" -w "*) w=1 ;; *) w=0 ;; esac
+        case "$url" in
+            http://localhost:8765/console/|http://127.0.0.1:8765/console/)
+                if [ $w = 0 ]; then
+                    [ -e "$MAC_SHIM_STATE/console_up" ] && echo '<script src="/console/assets/index-abc.js"></script>'
+                    exit 0
+                fi ;;
+        esac
         case "$url" in
             http://localhost:8765/*|http://127.0.0.1:8765/*)   # the console the install is waiting for
                 code=000; [ -e "$MAC_SHIM_STATE/console_up" ] && code=200
