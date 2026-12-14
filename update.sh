@@ -534,6 +534,31 @@ if [ "$SYSTEMD" = 1 ]; then
     [ -f "$SRC/scripts/setup.sh" ] && { bash "$SRC/scripts/setup.sh" --no-autostart >>"$LOG" 2>&1 || true; }
 fi
 
+# python3 for the fallback proof below. On a Mac without the Command Line Tools
+# /usr/bin/python3 is a stub that pops the "install developer tools" dialog and
+# fails - treat it as absent.
+_system_python3() {
+    _sp="$(command -v python3 2>/dev/null || true)"
+    [ -n "$_sp" ] || return 0
+    if [ "$(uname -s 2>/dev/null)" = "Darwin" ] && [ "$_sp" = "/usr/bin/python3" ] && ! xcode-select -p >/dev/null 2>&1; then
+        return 0
+    fi
+    printf '%s' "$_sp"
+}
+
+# _launchd_start LABEL PLIST - (re)start a LaunchAgent: kickstart -k when it is
+# loaded, bootstrap when it is not (kickstart answers 113), gui/<uid> then
+# user/<uid> (ssh-only session), deprecated load/unload last. Same as install.sh.
+_launchd_start() {
+    _ld_uid="$(id -u)"
+    launchctl kickstart -k "gui/$_ld_uid/$1" >>"$LOG" 2>&1 && return 0
+    launchctl enable "gui/$_ld_uid/$1" >/dev/null 2>&1 || true
+    launchctl bootstrap "gui/$_ld_uid" "$2" >>"$LOG" 2>&1 && return 0
+    launchctl bootstrap "user/$_ld_uid" "$2" >>"$LOG" 2>&1 && return 0
+    launchctl unload "$2" >/dev/null 2>&1
+    launchctl load "$2" >>"$LOG" 2>&1
+}
+
 restart_all() {
     if [ "$SYSTEMD" = 1 ]; then
         systemctl --user daemon-reload >/dev/null 2>&1 || true
@@ -545,8 +570,7 @@ restart_all() {
         done
     elif [ "$OS" = Darwin ] && ls "$HOME"/Library/LaunchAgents/com.corvin.*.plist >/dev/null 2>&1; then
         for _p in "$HOME"/Library/LaunchAgents/com.corvin.*.plist; do
-            launchctl kickstart -k "gui/$(id -u)/$(basename "$_p" .plist)" >>"$LOG" 2>&1 \
-                || { launchctl unload "$_p" >/dev/null 2>&1; launchctl load "$_p" >>"$LOG" 2>&1; }
+            _launchd_start "$(basename "$_p" .plist)" "$_p" || true
         done
     else
         pkill -f 'corvinos-serve|corvin_gateway.app' 2>/dev/null || true
@@ -584,7 +608,7 @@ step "[6/6] Verify"
 progress verification running
 VERIFY_OK=0
 if [ "$LIVE" = 1 ] && [ "$PKG_OK" = 1 ]; then
-    _vpy="$TOOL_PY"; [ -x "$_vpy" ] || _vpy="$(command -v python3 || true)"
+    _vpy="$TOOL_PY"; [ -x "$_vpy" ] || _vpy="$(_system_python3)"
     if [ -n "$_vpy" ] && [ -f "$SRC/scripts/verify_install.py" ]; then
         "$_vpy" "$SRC/scripts/verify_install.py" --url "$BASE_URL" --dist "$WEB/dist" --wait 60 && VERIFY_OK=1
     else

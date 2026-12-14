@@ -266,7 +266,11 @@ else warn "some processes survived: $(_procs | tr '\n' ' ')"; fi
 # leaves the operator with a RUNNING CorvinOS, not a stopped one.
 _restart_stopped() {
     for u in $STOPPED_UNITS; do systemctl --user start "$u" >/dev/null 2>&1 || true; done
-    for p in $STOPPED_PLISTS; do launchctl load "$p" >/dev/null 2>&1 || true; done
+    for p in $STOPPED_PLISTS; do
+        launchctl bootstrap "gui/$(id -u)" "$p" >/dev/null 2>&1 \
+            || launchctl bootstrap "user/$(id -u)" "$p" >/dev/null 2>&1 \
+            || launchctl load "$p" >/dev/null 2>&1 || true
+    done
     [ -n "$STOPPED_UNITS$STOPPED_PLISTS" ] && echo "  Services restarted — CorvinOS is running as before." >&2
     return 0
 }

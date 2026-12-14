@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import pytest
 
-from .conftest import (BASH32, REPO, SH32, make_fake_curl, make_node_fixtures, needs_shim,
+from .conftest import (BASH32, REPO, SH32, make_fake_curl, make_install_stubs, make_node_fixtures, needs_shim,
                        run_mac)
 
 pytestmark = needs_shim
@@ -73,3 +73,56 @@ def test_ensure_node_refuses_a_tampered_archive(tmp_path):
     res, home = _node(tmp_path, tamper=True)
     assert res.rc != 0 and "checksum" in res.out.lower()
     assert not (home / "node" / "bin" / "node").exists()
+
+
+# --------------------------------------------------------------------------- install.sh / update.sh flow
+def _checkout(tmp_path):
+    """A minimal 'checkout': install.sh only needs the two marker files + the helper scripts."""
+    co = tmp_path / "checkout dir"          # a space in the install path on purpose
+    (co / "scripts").mkdir(parents=True)
+    (co / ".corvin_repo").write_text("", encoding="utf-8")
+    (co / "pyproject.toml").write_text("[project]\nname='corvinos'\n", encoding="utf-8")
+    for name in ("ensure-node.sh", "install_repair.sh", "setup.sh", "verify_install.py"):
+        (co / "scripts" / name).write_bytes((REPO / "scripts" / name).read_bytes())
+    (co / ".nvmrc").write_text((REPO / ".nvmrc").read_text(), encoding="utf-8")
+    (co / "install.sh").write_bytes((REPO / "install.sh").read_bytes())
+    (co / "update.sh").write_bytes((REPO / "update.sh").read_bytes())
+    # install_repair.sh diagnoses a git checkout with the bridges tree
+    import subprocess
+    for rel in ("corvin_operator/bridges/shared/js",):
+        (co / rel).mkdir(parents=True, exist_ok=True)
+    for rel in ("adapter.py", "consent.py", "js/auth.js", "js/bridge_paths.js"):
+        (co / "corvin_operator/bridges/shared" / rel).write_text("x = 1\n", encoding="utf-8")
+    subprocess.run(["git", "init", "-q"], cwd=co, check=True)
+    return co
+
+
+def _install_env(tmp_path, *, macos="14.5", arch="arm64", **kw):
+    work = tmp_path / "mac"
+    home = work / "home"
+    stubs = make_install_stubs(tmp_path / "stubs", home)
+    fixtures = tmp_path / "fixtures"
+    make_node_fixtures(fixtures, "24.18.0")
+    make_fake_curl(stubs, fixtures)
+    co = _checkout(tmp_path)
+    return work, home, stubs, co
+
+
+def test_install_sh_runs_end_to_end_on_a_mac_with_launchd(tmp_path):
+    """sh install.sh under sh-3.2 (macOS /bin/sh) with the BSD shim: every phase, the
+    Rosetta/Node bootstrap, and the console restart through launchd."""
+    work, home, stubs, co = _install_env(tmp_path)
+    # a LaunchAgent that a previous corvin-install registered
+    la = home / "Library" / "LaunchAgents"
+    la.mkdir(parents=True)
+    import plistlib
+    (la / "com.corvin.webui.plist").write_bytes(plistlib.dumps(
+        {"Label": "com.corvin.webui", "ProgramArguments": ["/usr/bin/true"], "RunAtLoad": True}))
+    res = run_mac([str(work / "farm" / "sh"), str(co / "install.sh")], work, extra_path=stubs,
+                  env={"CORVIN_HOME": str(co / ".corvin")}, cwd=co)
+    assert res.rc == 0, res.out
+    assert "CorvinOS is ready" in res.out
+    # kicked through launchd, never a second foreground server fighting it
+    assert any(c.startswith("launchctl kickstart") or c.startswith("launchctl bootstrap") for c in res.calls), res.calls
+    assert not res.called("corvinos-serve") and not any(c.startswith("pkill") for c in res.calls)
+

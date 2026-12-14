@@ -44,7 +44,19 @@ case "$UNAME_S" in
   *)       PLATFORM="unknown" ;;
 esac
 
-PYTHON_V=$(python3 --version 2>/dev/null | awk '{print $2}' || echo "unknown")
+# On a Mac without the Command Line Tools /usr/bin/python3 is a stub that pops a
+# GUI "install developer tools" dialog and fails: treat it as absent.
+_python3_usable() {
+  command -v python3 >/dev/null 2>&1 || return 1
+  if [ "$PLATFORM" = "darwin" ] && [ "$(command -v python3)" = "/usr/bin/python3" ] \
+     && ! xcode-select -p >/dev/null 2>&1; then
+    return 1
+  fi
+  return 0
+}
+
+PYTHON_V="unknown"
+if _python3_usable; then PYTHON_V=$(python3 --version 2>/dev/null | awk '{print $2}'); fi
 
 ###############################################################################
 # Utilities
@@ -98,7 +110,7 @@ diagnose_file_structure() {
 
   # Count Python files in bridges/shared
   if [ -d "$BRIDGES_DIR" ]; then
-    bridges_count=$(find "$BRIDGES_DIR" -maxdepth 1 -name "*.py" 2>/dev/null | wc -l)
+    bridges_count=$(find "$BRIDGES_DIR" -maxdepth 1 -name "*.py" 2>/dev/null | wc -l | tr -d ' ')
     log_debug "  Found $bridges_count Python files in $BRIDGES_DIR"
   else
     log_error "  Missing directory: $BRIDGES_DIR"
@@ -106,8 +118,8 @@ diagnose_file_structure() {
   fi
 
   # Count inbox/outbox files
-  local inbox_count=$(find "$BRIDGES_DIR/inbox" -type f 2>/dev/null | wc -l || echo 0)
-  local outbox_count=$(find "$BRIDGES_DIR/outbox" -type f 2>/dev/null | wc -l || echo 0)
+  local inbox_count=$(find "$BRIDGES_DIR/inbox" -type f 2>/dev/null | wc -l | tr -d ' ')
+  local outbox_count=$(find "$BRIDGES_DIR/outbox" -type f 2>/dev/null | wc -l | tr -d ' ')
 
   log_debug "  Inbox files: $inbox_count"
   log_debug "  Outbox files: $outbox_count"
@@ -246,7 +258,7 @@ repair_symlinks() {
   if [ "$PLATFORM" = "win32" ]; then
     # Windows: check for dangling or problematic symlinks
     if [ -d "$BRIDGES_DIR" ]; then
-      local symlink_count=$(find "$BRIDGES_DIR" -type l 2>/dev/null | wc -l)
+      local symlink_count=$(find "$BRIDGES_DIR" -type l 2>/dev/null | wc -l | tr -d ' ')
       if [ "$symlink_count" -gt 0 ]; then
         log_warn "  Found $symlink_count symlinks (may cause issues on Windows)"
         # Could recreate as copies if needed
@@ -271,7 +283,7 @@ validate_installation() {
   diagnose_permissions || return 1
 
   # Try Python import (only if Python available)
-  if command -v python3 >/dev/null 2>&1; then
+  if _python3_usable; then
     diagnose_python_import || return 1
   fi
 

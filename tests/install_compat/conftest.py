@@ -87,6 +87,12 @@ def make_fake_curl(directory: Path, fixtures: Path) -> Path:
             shift
         done
         [ -n "${{MAC_SHIM_LOG:-}}" ] && echo "curl $url" >>"$MAC_SHIM_LOG"
+        case "$url" in
+            http://localhost:8765/*|http://127.0.0.1:8765/*)   # the console the install is waiting for
+                code=000; [ -e "$MAC_SHIM_STATE/console_up" ] && code=200
+                [ -n "$out" ] && [ "$out" != /dev/null ] && : >"$out"
+                printf '%s' "$code"; [ "$code" = 200 ] && exit 0 || exit 7 ;;
+        esac
         f="{fixtures}/${{url##*/}}"
         [ -f "$f" ] || exit 22
         cp "$f" "$out"
@@ -114,3 +120,44 @@ def make_node_fixtures(fixtures: Path, version: str, *, platforms=("darwin-arm64
         digest = hashlib.sha256(archive.read_bytes()).hexdigest()
         sums.append(f"{'0' * 64 if tamper else digest}  {archive.name}")
     (fixtures / "SHASUMS256.txt").write_text("\n".join(sums) + "\n", encoding="utf-8")
+
+
+def make_install_stubs(directory: Path, home: Path) -> Path:
+    """uv / corvin-install / corvinos-serve / a fake tool-venv python, so install.sh
+    and update.sh can run their WHOLE shell flow without the network and without
+    building the product. They record their calls like the fakes do."""
+    directory.mkdir(parents=True, exist_ok=True)
+    tools = home / ".local" / "share" / "uv" / "tools"
+    bindir = home / ".local" / "bin"
+    spa = home / "spa" / "web-next"
+    (spa / "dist").mkdir(parents=True, exist_ok=True)
+    (spa / "package.json").write_text("{}", encoding="utf-8")
+    (spa / "dist" / "index.html").write_text('<script src="/console/assets/index-abc.js"></script>', encoding="utf-8")
+
+    def put(name: str, body: str, where: Path = directory) -> None:
+        where.mkdir(parents=True, exist_ok=True)
+        f = where / name
+        f.write_text("#!/bin/bash\n" + body, encoding="utf-8")
+        f.chmod(0o755)
+
+    put("uv", textwrap.dedent(f"""\
+        echo "uv $*" >>"$MAC_SHIM_LOG"
+        case "$1" in
+            --version) echo "uv 0.12.9" ;;
+            tool)
+                case "$2" in
+                    dir) if [ "$3" = --bin ]; then echo "{bindir}"; else echo "{tools}"; fi ;;
+                    install)
+                        mkdir -p "{bindir}" "{tools}/corvinos/bin"
+                        printf '#!/bin/bash\\necho "corvinos-serve $*" >>"$MAC_SHIM_LOG"; : >"$MAC_SHIM_STATE/console_up"\\n' >"{bindir}/corvinos-serve"
+                        printf '#!/bin/bash\\necho "corvin-install $*" >>"$MAC_SHIM_LOG"\\n' >"{bindir}/corvin-install"
+                        printf '#!/bin/bash\\ncase "$1" in -c) echo "{spa}" ;; esac\\nexit 0\\n' >"{tools}/corvinos/bin/python"
+                        chmod +x "{bindir}/corvinos-serve" "{bindir}/corvin-install" "{tools}/corvinos/bin/python"
+                        printf 'editable = "x"\\n' >"{tools}/corvinos/uv-receipt.toml" ;;
+                    *) ;;
+                esac ;;
+            *) ;;
+        esac
+        exit 0
+        """))
+    return directory

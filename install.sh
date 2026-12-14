@@ -509,6 +509,18 @@ elif [ "$OPEN_LAN" != "1" ]; then
         "$(_dim 'ℹ')" "$(_bold '--lan')"
 fi
 
+# python3 for the fallback proof below. On a Mac without the Command Line Tools
+# /usr/bin/python3 is a stub that pops the "install developer tools" dialog and
+# fails - treat it as absent.
+_system_python3() {
+    _sp="$(command -v python3 2>/dev/null || true)"
+    [ -n "$_sp" ] || return 0
+    if [ "$(uname -s 2>/dev/null)" = "Darwin" ] && [ "$_sp" = "/usr/bin/python3" ] && ! xcode-select -p >/dev/null 2>&1; then
+        return 0
+    fi
+    printf '%s' "$_sp"
+}
+
 # ─────────────────────────────────────────────────────────────────────────────
 # Phase 4: Start console server & launch browser
 # ─────────────────────────────────────────────────────────────────────────────
@@ -533,6 +545,20 @@ _console_code() { _http_code "$CONSOLE_URL"; }
 _launchd_webui() {
     [ "$(uname -s 2>/dev/null)" = "Darwin" ] && [ -f "$HOME/Library/LaunchAgents/com.corvin.webui.plist" ]
 }
+# _launchd_start LABEL PLIST - (re)start a LaunchAgent. kickstart -k restarts a
+# loaded job; a job that is not loaded (never was, or a bootout) needs bootstrap
+# - `kickstart` answers 113 for it. bootstrap targets gui/<uid> (a logged-in
+# session) and falls back to user/<uid> (ssh-only); `load`/`unload` are the
+# deprecated spelling, kept as the last resort.
+_launchd_start() {
+    _ld_uid="$(id -u)"
+    launchctl kickstart -k "gui/$_ld_uid/$1" >/dev/null 2>&1 && return 0
+    launchctl enable "gui/$_ld_uid/$1" >/dev/null 2>&1 || true
+    launchctl bootstrap "gui/$_ld_uid" "$2" >/dev/null 2>&1 && return 0
+    launchctl bootstrap "user/$_ld_uid" "$2" >/dev/null 2>&1 && return 0
+    launchctl unload "$2" >/dev/null 2>&1
+    launchctl load "$2" >/dev/null 2>&1
+}
 
 _wait_console() {
     _wc_i=0
@@ -550,9 +576,7 @@ _start_console() {
     if [ "$USE_SYSTEMD" = "1" ]; then
         systemctl --user restart corvin-webui.service
     elif _launchd_webui; then
-        launchctl kickstart -k "gui/$(id -u)/com.corvin.webui" 2>/dev/null \
-            || { launchctl unload "$HOME/Library/LaunchAgents/com.corvin.webui.plist" 2>/dev/null; \
-                 launchctl load "$HOME/Library/LaunchAgents/com.corvin.webui.plist" 2>/dev/null; }
+        _launchd_start com.corvin.webui "$HOME/Library/LaunchAgents/com.corvin.webui.plist"
     else
         pkill -f corvinos-serve 2>/dev/null || true
         # --no-browser: this script opens the tab itself below; without it the
@@ -608,7 +632,7 @@ fi
 # login, over the wire, like a browser (scripts/verify_install.py — the same
 # proof update.sh runs). Until 2026-10-21 install.sh stopped at "/console/
 # answers 200"; the login half was never proven at install time.
-_vpy="$_tool_py"; [ -x "$_vpy" ] || _vpy="$(command -v python3 || true)"
+_vpy="$_tool_py"; [ -x "$_vpy" ] || _vpy="$(_system_python3)"
 if [ -n "$_vpy" ] && [ -f "$REPO_DIR/scripts/verify_install.py" ]; then
     _vdist=""; [ -n "$SPA_DIR" ] && [ -f "$SPA_DIR/dist/index.html" ] && _vdist="$SPA_DIR/dist"
     if ! "$_vpy" "$REPO_DIR/scripts/verify_install.py" --url "http://127.0.0.1:8765" ${_vdist:+--dist "$_vdist"} --wait 60; then
@@ -634,7 +658,7 @@ if [ "$USE_SYSTEMD" = "1" ]; then
     STOP_CMD="systemctl --user stop corvin-webui"
 elif _launchd_webui; then
     RUN_INFO="LaunchAgent com.corvin.webui"
-    STOP_CMD="launchctl unload ~/Library/LaunchAgents/com.corvin.webui.plist"
+    STOP_CMD="launchctl bootout gui/$(id -u)/com.corvin.webui"
 else
     RUN_INFO="background PID ${SERVER_PID:-$(pgrep -f corvinos-serve 2>/dev/null | head -1)}"
     STOP_CMD="pkill -f corvinos-serve"

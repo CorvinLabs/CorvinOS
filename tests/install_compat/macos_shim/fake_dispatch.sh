@@ -123,17 +123,22 @@ PY
             lbl="$(label_of "$plist")"; lbl="${lbl:-$(basename "$plist" .plist)}"
             [ -e "$STATE/disabled/$lbl" ] && { echo "Bootstrap failed: 5: Input/output error" >&2; exit 5; }
             [ -e "$STATE/loaded/$lbl" ] && { echo "Bootstrap failed: 5: Input/output error" >&2; exit 5; }
-            printf '%s\n' "$plist" >"$STATE/loaded/$lbl"; exit 0 ;;
+            printf '%s\n' "$plist" >"$STATE/loaded/$lbl"
+            case "$lbl" in *webui) : >"$STATE/console_up" ;; esac   # the console agent "starts"
+            exit 0 ;;
         bootout)
             tgt="${1-}"; path="${2-}"
             if [ -n "$path" ]; then lbl="$(label_of "$path")"; else lbl="${tgt##*/}"; fi
             domain_check "${tgt%%/*}/${uid}" >/dev/null 2>&1 || true
             [ -e "$STATE/loaded/$lbl" ] || { echo "Boot-out failed: 3: No such process" >&2; exit 3; }
-            rm -f "$STATE/loaded/$lbl"; exit 0 ;;
+            rm -f "$STATE/loaded/$lbl"
+            case "$lbl" in *webui) rm -f "$STATE/console_up" ;; esac
+            exit 0 ;;
         kickstart)
             [ "${1-}" = -k ] && shift; [ "${1-}" = -p ] && shift
             lbl="${1##*/}"
             [ -e "$STATE/loaded/$lbl" ] || { echo "Could not find service \"$lbl\" in domain for user gui: $uid" >&2; exit 113; }
+            case "$lbl" in *webui) : >"$STATE/console_up" ;; esac
             exit 0 ;;
         enable)  lbl="${1##*/}"; rm -f "$STATE/disabled/$lbl"; exit 0 ;;
         disable) lbl="${1##*/}"; : >"$STATE/disabled/$lbl"; exit 0 ;;
@@ -152,12 +157,16 @@ PY
             validate "$1" || exit 0   # legacy load prints the error but exits 0 for a bad path
             lbl="$(label_of "$1")"
             if [ -e "$STATE/loaded/$lbl" ]; then echo "$1: service already loaded" >&2; exit 0; fi
-            printf '%s\n' "$1" >"$STATE/loaded/$lbl"; exit 0 ;;
+            printf '%s\n' "$1" >"$STATE/loaded/$lbl"
+            case "$lbl" in *webui) : >"$STATE/console_up" ;; esac
+            exit 0 ;;
         unload)
             [ "${1-}" = -w ] && shift
             lbl="$(label_of "$1")"
             [ -e "$STATE/loaded/$lbl" ] || { echo "$1: Could not find specified service" >&2; exit 0; }
-            rm -f "$STATE/loaded/$lbl"; exit 0 ;;
+            rm -f "$STATE/loaded/$lbl"
+            case "$lbl" in *webui) rm -f "$STATE/console_up" ;; esac
+            exit 0 ;;
         start|stop)
             [ -e "$STATE/loaded/${1-}" ] || { echo "Could not find service \"${1-}\"" >&2; exit 3; }
             exit 0 ;;
