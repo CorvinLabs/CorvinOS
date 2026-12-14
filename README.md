@@ -145,7 +145,11 @@ and nothing ever prompts for a password.
 .\install.ps1 -RebuildWeb                    # force a console rebuild
 .\install.ps1 -NoStart                       # install only, start nothing
 .\install.ps1 -DryRun                        # report every step, change nothing
+.\install.ps1 -Check                         # read-only health check, same lines as install.sh --check (exit 0 / 1 / 2)
+.\install.ps1 -Repair                        # rebuild what is unhealthy (a backup first); your data is never touched
 ```
+
+What was tested where, per system (Linux distributions, macOS, Windows), and what only real hardware can prove: [Linux](docs/claude-ref/install-platforms-linux.md) · [macOS](docs/claude-ref/install-platforms-macos.md) · [Windows](docs/claude-ref/install-platforms-windows.md).
 
 **Windows:** if PowerShell answers "running scripts is disabled on this system", allow local scripts once
 (`Set-ExecutionPolicy -Scope CurrentUser RemoteSigned`, or only for this window:

@@ -1,6 +1,6 @@
 # Install robustness: `--check`, convergence, `--repair`
 
-Scope: Linux (systemd user units) and macOS shell path of `install.sh`. Windows has its own installer.
+Scope: the contract below holds on every system. `install.sh` serves Linux (systemd user units) and macOS (launchd); Windows has its own installer `install.ps1` with `-Check` / `-Repair` and the same vocabulary. Decision record: ADR-2344 (Corvin-Knowledge, `corvin_decisions/decisions/ADR-2344-installer-self-healing-contract-read-only-check-convergent.md`, uid `01M9V8WXYQFA1VKKM6C8XBQMCZ`; should the number change when branches merge, `kb show` resolves the uid and the former id).
 
 ## Contract
 
@@ -11,7 +11,7 @@ Scope: Linux (systemd user units) and macOS shell path of `install.sh`. Windows 
 | `./install.sh --repair` | As above, plus: rebuilds from scratch what is unhealthy (frontend build caches dropped, `corvin-install --yes` re-run whenever a check failed), `sudo -n chown` for foreign-owned runtime files when sudo needs no password. Backups first. |
 
 Exit codes of `--check`: `0` healthy (WARN allowed), `1` at least one FAIL, `2` cannot decide (HOME unset, not a checkout).
-`corvin diagnose` runs `install.sh --check`; there is no second doctor.
+`corvin diagnose` runs `install.sh --check` (Windows: `install.ps1 -Check`); there is no second doctor.
 
 ## Checks (`scripts/install_check.sh`, sourced by install.sh)
 
@@ -36,3 +36,22 @@ Audit chain (`tenants/*/global/forge/audit.jsonl*`), session ledgers, tenants an
 ## Known limits
 
 `--check` verifies the audit chain only structurally (last record); the full hash walk is the boot tripwire's. A failed `corvin-install` provisioning step (e.g. Chromium download) is a warning, not a repair trigger, once the marker exists.
+
+## One vocabulary on every system
+
+A check line is `[PASS|FAIL|WARN|SKIP] <group.id>: <finding> [-> repair: <action>]` and the summary line is `check: P passed, F failed, W warnings -> exit N` on Linux, macOS and Windows alike. The ids share their groups; a few exist on one system only because the thing they look at does:
+
+| Group | Linux / macOS (`scripts/install_check.sh`) | Windows (`install.ps1 -Check`) |
+|---|---|---|
+| `env.*` | `env.user`, `env.writable`, `env.state_dir`, `env.lock`, `env.disk` | `env.lock`, `env.execution_policy`, `env.long_paths` |
+| `home.*` | `home.owner`, `home.perms`, `home.tenant_yaml`, `home.writable` | `home.dir` |
+| `uv.*` | `uv.binary` | `uv.binary` |
+| `tool.*` | `tool.env`, `tool.python`, `tool.editable`, `tool.entrypoints` | `tool.env`, `tool.editable`, `tool.entrypoints` |
+| `node.*` | `node.runtime` | `node.runtime` |
+| `spa.*` | `spa.dist` | `spa.dist` |
+| `svc.*` | systemd units / launchd | `svc.autostart` (scheduled task and its launcher) |
+| `http.*`, `port.*` | `http.healthz`, `http.console`, `http.bundle`, `port.*` | `http.healthz` |
+| `shell.*` | `shell.rc_dupes` | `shell.path` |
+| `audit.*`, `provision.*`, `verify.*` | chain (structural), provisioning marker, the HTTP proof | (not on Windows) |
+
+Per-system pages: [Linux distributions](install-platforms-linux.md), [macOS](install-platforms-macos.md), [Windows](install-platforms-windows.md): what was tested how, and what could only be checked by reading.
