@@ -18,6 +18,9 @@
 #   KEEP=1                   keep the container afterwards
 #   PLATFORM=linux/arm64     docker --platform (needs qemu-user binfmt on the host)
 #   NO_PREREQ=1              do not install git/curl (prove the error messages)
+#   STOP_AFTER='regex'       a variant about an EARLY phase: stop (docker kill) as soon as the install
+#                            output matches, report exit 0; no install proof, no second run
+#   DOCKER_ARGS='...'        extra `docker run` arguments (--tmpfs, --read-only, --dns ...)
 #
 # Logs: /tmp/ci-distro-logs/NAME.log. Exit 0 = both runs succeeded and the proof passed.
 set -u
@@ -65,6 +68,13 @@ RUN() { # RUN 'command' - as AS_USER, login-less, clean env + RUN_ENV
     X su "$AS_USER" -s /bin/sh -c "cd $TARGET_HOME/CorvinOS && env HOME=$TARGET_HOME UV_CACHE_DIR=/cache/uv ${RUN_ENV:-} $1"; }
 rc=0
 echo "=== run 1: $SHELL_CMD" | tee -a "$LOG"
+if [ -n "${STOP_AFTER:-}" ]; then
+    RUN "$SHELL_CMD" >>"$LOG" 2>&1 & rp=$!
+    until grep -Eq "$STOP_AFTER" "$LOG" || ! kill -0 "$rp" 2>/dev/null; do sleep 2; done
+    if grep -Eq "$STOP_AFTER" "$LOG"; then echo "STOP_AFTER matched: $STOP_AFTER" | tee -a "$LOG"; rc=0
+    else echo "install ended without matching: $STOP_AFTER" | tee -a "$LOG"; rc=1; fi
+    docker kill "$NAME" >/dev/null 2>&1; wait "$rp" 2>/dev/null; tail -25 "$LOG"; exit $rc
+fi
 RUN "$SHELL_CMD" >>"$LOG" 2>&1; r1=$?; echo "run1 exit=$r1" | tee -a "$LOG"
 if [ "$r1" = 0 ]; then
     RUN 'sh -c "p=\$(command -v python3 || ls \$HOME/.local/share/uv/tools/corvinos/bin/python); \$p scripts/verify_install.py --url http://127.0.0.1:8765 --wait 60"' >>"$LOG" 2>&1

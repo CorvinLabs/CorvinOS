@@ -186,10 +186,22 @@ if [ -n "$EDITABLE" ]; then
     _is_checkout "$EDITABLE" || _not_a_checkout "Not a CorvinOS checkout (missing .corvin_repo or pyproject.toml): $EDITABLE"
 else
     _script_dir=""
+    # A symlink to install.sh (ln -s .../CorvinOS/install.sh ~/bin/corvin-install-sh) is followed
+    # to the checkout it points into; readlink without -f is on Linux, busybox and macOS alike.
+    _script_path="$0"; _sl_n=0
+    while [ -h "$_script_path" ] && [ "$_sl_n" -lt 20 ]; do
+        _sl_t="$(readlink "$_script_path" 2>/dev/null)" || break
+        case "$_sl_t" in
+            /*) _script_path="$_sl_t" ;;
+            *)  case "$_script_path" in */*) _script_path="${_script_path%/*}/$_sl_t" ;; *) _script_path="$_sl_t" ;; esac ;;
+        esac
+        _sl_n=$((_sl_n + 1))
+    done
     # Parameter expansion, not dirname: this runs before PATH is set up.
-    case "$0" in
-        */install.sh) _script_dir="$(cd "${0%/*}" 2>/dev/null && pwd || true)" ;;
+    case "$_script_path" in
+        */install.sh) _script_dir="$(cd "${_script_path%/*}" 2>/dev/null && pwd || true)" ;;
         install.sh)   _script_dir="$(pwd)" ;;
+        */*)          _script_dir="$(cd "${_script_path%/*}" 2>/dev/null && pwd || true)" ;;
     esac
     if [ -n "$_script_dir" ] && _is_checkout "$_script_dir"; then
         EDITABLE="$_script_dir"
