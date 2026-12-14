@@ -13,6 +13,7 @@
 #   AS_USER=tester|root      who runs the installer (default tester, no sudo)
 #   PRE='shell'              extra root-side setup run before the install (variants)
 #   POST='shell'             root-side setup AFTER the checkout was copied in (CRLF, read-only mount, ...)
+#   CHECKOUT_NAME='dir'      directory name of the checkout under HOME (default CorvinOS)
 #   RUN_ENV='A=b C=d'        environment for the installer run
 #   SHELL_CMD='sh'           how to start it (default ./install.sh; try 'sh install.sh', 'dash install.sh')
 #   SECOND=0                 skip the idempotence run
@@ -61,13 +62,14 @@ X sh -c 'id tester >/dev/null 2>&1 || useradd -m tester 2>/dev/null || adduser -
 X sh -c 'mkdir -p /cache/uv && chmod -R a+rwX /cache 2>/dev/null; true'
 
 TARGET_HOME=$(X sh -c "getent passwd $AS_USER | cut -d: -f6")
-docker cp "$SRC/CorvinOS" "$NAME:$TARGET_HOME/CorvinOS" >>"$LOG" 2>&1
-X chown -R "$AS_USER" "$TARGET_HOME/CorvinOS" 2>/dev/null
+DIRN="${CHECKOUT_NAME:-CorvinOS}"     # CHECKOUT_NAME='Corvin OS ünï' proves spaces / non-ASCII paths
+docker cp "$SRC/CorvinOS" "$NAME:$TARGET_HOME/$DIRN" >>"$LOG" 2>&1
+X chown -R "$AS_USER" "$TARGET_HOME/$DIRN" 2>/dev/null
 # git refuses a repo owned by someone else (docker cp keeps root); chown above fixes it.
 
 [ -n "${POST:-}" ] && { X env CELL_HOME="$TARGET_HOME" sh -c "$POST" >>"$LOG" 2>&1 || echo "WARN POST failed" | tee -a "$LOG"; }
 RUN() { # RUN 'command' - as AS_USER, login-less, clean env + RUN_ENV
-    X su "$AS_USER" -s /bin/sh -c "cd $TARGET_HOME/CorvinOS && env HOME=$TARGET_HOME UV_CACHE_DIR=/cache/uv ${RUN_ENV:-} $1"; }
+    X su "$AS_USER" -s /bin/sh -c "cd '$TARGET_HOME/$DIRN' && env HOME=$TARGET_HOME UV_CACHE_DIR=/cache/uv ${RUN_ENV:-} $1"; }
 rc=0
 echo "=== run 1: $SHELL_CMD" | tee -a "$LOG"
 if [ -n "${STOP_AFTER:-}" ]; then
