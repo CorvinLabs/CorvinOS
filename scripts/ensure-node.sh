@@ -141,23 +141,35 @@ _ok "Node.js archive verified against SHASUMS256.txt"
 
 _log "Extracting to ${NODE_ROOT} ..."
 
-# Extract to temp location
-_extract_tmp="${_tmp_dir}/${NODE_FILENAME}"
+# Staged beside the final location (same filesystem => the swap below is two
+# atomic renames) and PROVEN to run before it replaces anything: a corrupt
+# download, a full disk or a kill mid-way leaves the existing runtime exactly as
+# it was. Leftovers of a run that was killed are removed first.
 command -v tar >/dev/null 2>&1 || _fail "tar not found (required for extraction)"
+rm -rf "${CORVIN_HOME}"/.node-stage.* "${NODE_ROOT}".old.* 2>/dev/null || true
+_stage="${CORVIN_HOME}/.node-stage.$$"
+mkdir -p "${_stage}" || _fail "Cannot create ${_stage}"
 # -xf autodetects gzip and xz; the archive format was chosen above to match the
 # decompressor this system has.
-tar -xf "${_archive}" -C "${_tmp_dir}" || _fail "tar extraction failed"
+tar -xf "${_archive}" -C "${_stage}" || { rm -rf "${_stage}"; _fail "tar extraction failed (disk full?)"; }
+_extract_tmp="${_stage}/${NODE_FILENAME}"
+[ -d "${_extract_tmp}" ] || { rm -rf "${_stage}"; _fail "Extraction directory not found"; }
+_new_version="$("${_extract_tmp}/bin/node" --version 2>/dev/null || true)"
+[ "${_new_version#v}" = "${NODE_VERSION}" ] || { rm -rf "${_stage}"; _fail "the extracted Node.js does not run (got '${_new_version}', want v${NODE_VERSION}) - existing runtime left untouched"; }
 
-[ -d "${_extract_tmp}" ] || _fail "Extraction directory not found"
-
-# Remove old node directory if it exists
-if [ -d "${NODE_ROOT}" ]; then
-    rm -rf "${NODE_ROOT}" || _fail "Cannot remove old ${NODE_ROOT}"
-fi
-
-# Move extracted directory to final location
+# Swap: old aside, new in, old removed. Restore the old one if the move fails.
 mkdir -p "$(dirname "${NODE_ROOT}")"
-mv "${_extract_tmp}" "${NODE_ROOT}" || _fail "Cannot move to ${NODE_ROOT}"
+_old=""
+if [ -e "${NODE_ROOT}" ]; then
+    _old="${NODE_ROOT}.old.$$"
+    mv "${NODE_ROOT}" "${_old}" || { rm -rf "${_stage}"; _fail "Cannot move the old runtime aside (${NODE_ROOT})"; }
+fi
+if ! mv "${_extract_tmp}" "${NODE_ROOT}"; then
+    [ -n "${_old}" ] && mv "${_old}" "${NODE_ROOT}"
+    rm -rf "${_stage}"
+    _fail "Cannot move to ${NODE_ROOT} - previous runtime restored"
+fi
+rm -rf "${_old:-/nonexistent-node-old}" "${_stage}"
 
 # Verify installation
 if [ ! -x "${NODE_BIN}/node" ]; then
