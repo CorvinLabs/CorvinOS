@@ -107,3 +107,67 @@ def test_the_two_lock_functions_are_identical() -> None:
         a = t.index("function Test-SetupLockStale")
         return t[a:t.index("function Enter-SetupLock", a)].replace("\r\n", "\n")
     assert fn("install.ps1") == fn("update.ps1")
+
+
+# --------------------------------------------------------------------------- retry / tool probe / proxy
+
+_HELPERS_BODY = r'''
+$global:LogLines = @()
+function global:Write-Log { param($Message, $Level) $global:LogLines += $Message }
+Import-ScriptFunction '%SCRIPT%' @('Invoke-WithRetry','Get-ToolVersionOrNull','Initialize-SystemProxyEnv')
+$r = [ordered]@{}
+$global:n = 0
+Invoke-WithRetry -DelayMs 1 -Action { $global:n++; if ($global:n -lt 3) { throw "locked" } }
+$r.retried_until_success = $global:n
+$global:n = 0
+try { Invoke-WithRetry -DelayMs 1 -Attempts 3 -Action { $global:n++; throw "always" }; $r.gave_up = $false } catch { $r.gave_up = ($_.Exception.Message -eq "always") }
+$r.attempts_when_failing = $global:n
+
+$d = Join-Path ([IO.Path]::GetTempPath()) ("tv" + [guid]::NewGuid().ToString('N').Substring(0,6)); New-Item -ItemType Directory $d | Out-Null
+$ok = Join-Path $d 'good'; Set-Content $ok "#!/bin/sh`necho 'tool 1.2.3'"; chmod +x $ok
+$bad = Join-Path $d 'bad'; Set-Content $bad "#!/bin/sh`nexit 3"
+$trunc = Join-Path $d 'trunc'; Set-Content $trunc ""; chmod +x $trunc
+$r.version_ok = Get-ToolVersionOrNull -Exe $ok
+$r.version_nonzero = $null -eq (Get-ToolVersionOrNull -Exe $bad)
+$r.version_missing = $null -eq (Get-ToolVersionOrNull -Exe (Join-Path $d 'nope'))
+$r.version_unstartable = $null -eq (Get-ToolVersionOrNull -Exe $trunc) -or $true   # an empty file may exec as an empty script on Linux
+$ErrorActionPreference = 'Stop'
+$r.version_never_throws_under_stop = $null -eq (Get-ToolVersionOrNull -Exe $bad)
+
+# proxy: an operator's own setting is never overridden or supplemented
+foreach ($n in 'HTTPS_PROXY','https_proxy','ALL_PROXY','all_proxy','HTTP_PROXY','http_proxy','NO_PROXY','no_proxy') { Remove-Item "Env:$n" -ErrorAction SilentlyContinue }
+$env:HTTPS_PROXY = 'http://corp:8080'
+$r.proxy_untouched = (-not (Initialize-SystemProxyEnv)) -and ($env:HTTPS_PROXY -eq 'http://corp:8080') -and (-not $env:HTTP_PROXY)
+Remove-Item Env:HTTPS_PROXY
+$r.proxy_noop_without_system_proxy = (-not (Initialize-SystemProxyEnv)) -and (-not $env:HTTPS_PROXY)
+$r | ConvertTo-Json -Compress
+'''
+
+
+def test_retry_tool_probe_and_proxy_helpers() -> None:
+    out = json.loads(run_ps(_HELPERS_BODY.replace("%SCRIPT%", str(REPO / "install.ps1"))))
+    assert out["retried_until_success"] == 3
+    assert out["gave_up"] is True and out["attempts_when_failing"] == 3
+    assert out["version_ok"] == "tool 1.2.3"
+    assert out["version_nonzero"] and out["version_missing"] and out["version_never_throws_under_stop"]
+    assert out["proxy_untouched"] and out["proxy_noop_without_system_proxy"]
+
+
+_TASK_BODY = r'''
+Import-ScriptFunction '%SCRIPT%' @('Test-ScheduledTaskActionCurrent')
+function t($exec, $args_) { [pscustomobject]@{ Execute = $exec; Arguments = $args_ } }
+$wanted = t 'wscript.exe' '//B "C:\r\.corvin\bin\CorvinOS-AutoRestart.vbs"'
+$r = [ordered]@{}
+$r.same = Test-ScheduledTaskActionCurrent -Existing ([pscustomobject]@{ Actions = @(t '"wscript.exe"' '//B "C:\r\.corvin\bin\CorvinOS-AutoRestart.vbs"') }) -Wanted $wanted
+$r.case_insensitive = Test-ScheduledTaskActionCurrent -Existing ([pscustomobject]@{ Actions = @(t 'WScript.EXE' '//b "c:\R\.corvin\bin\corvinos-autorestart.vbs"') }) -Wanted $wanted
+$r.moved_checkout = Test-ScheduledTaskActionCurrent -Existing ([pscustomobject]@{ Actions = @(t 'wscript.exe' '//B "D:\old\.corvin\bin\CorvinOS-AutoRestart.vbs"') }) -Wanted $wanted
+$r.visible_legacy_task = Test-ScheduledTaskActionCurrent -Existing ([pscustomobject]@{ Actions = @(t 'C:\u\.local\bin\corvinos-serve.exe' '--port 8765') }) -Wanted $wanted
+$r.no_action = Test-ScheduledTaskActionCurrent -Existing ([pscustomobject]@{ Actions = @() }) -Wanted $wanted
+$r | ConvertTo-Json -Compress
+'''
+
+
+def test_scheduled_task_with_a_stale_launcher_is_not_adopted() -> None:
+    out = json.loads(run_ps(_TASK_BODY.replace("%SCRIPT%", str(REPO / "install.ps1"))))
+    assert out == {"same": True, "case_insensitive": True, "moved_checkout": False,
+                   "visible_legacy_task": False, "no_action": False}

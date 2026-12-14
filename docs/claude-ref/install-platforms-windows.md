@@ -27,6 +27,12 @@ static of `WebRequest`, present on 5.1).
 |---|---|---|
 | `install.ps1`/`update.ps1` `Test-SetupLockStale` | a run killed between creating the lock directory and writing its pid blocked every later run for 2 h; a lock whose pid was reused by an unrelated process did the same | no pid and older than 30 s is stale; an owner that started after the lock was taken is not the owner |
 | `install.ps1` Phase 7, `update.ps1` Node fallback | an x64/x86-emulated shell on Windows on ARM reports `AMD64`, so the x64 Node zip was fetched (install) or chosen from `PROCESSOR_ARCHITECTURE` alone (update, no `PROCESSOR_ARCHITEW6432` ARM64 check) | one `Get-NativeWindowsArch` (env, then .NET `OSArchitecture`, then WMI `Win32_Processor.Architecture` 12) in both scripts |
+| `install.ps1` Phase 6/7 | an `uv.exe` / `node.exe` that exists but does not start (interrupted download, antivirus quarantine) counted as installed and failed later with an unrelated message | `Get-ToolVersionOrNull`: must exit 0; a broken uv is moved aside (`.broken-<ts>`), a broken Node is replaced |
+| `install.ps1` Phase 7 | removing/moving the Node tree failed on the first antivirus/indexer lock | `Invoke-WithRetry` (5 attempts, growing back-off) |
+| `install.ps1` Phase 4 | uv/npm/git ignore the Windows (PAC/WinINET) proxy that curl.exe and .NET use: downloads worked, `uv tool install` could not reach PyPI | `Initialize-SystemProxyEnv` copies the system proxy for a PyPI URL into the process `HTTPS_PROXY` when the operator set none (no credentials copied) |
+| `install.ps1` Phase 2/3 | checkout in a OneDrive-synced folder (sync locks the audit chain and databases); deep `node_modules` with long paths off | warnings that name the cause |
+| `install.ps1` Phase 5 | Node zip / staging dir / uv installer of killed runs piled up in TEMP; downloaded-as-zip checkout leaves mark-of-the-web on `update.ps1`/`scripts\*.ps1` (RemoteSigned then refuses them) | cleanup of items older than a day; `Unblock-File` on the root and `scripts` `.ps1` files |
+| `install.ps1` Phase 12 | an existing autostart task was adopted without looking at its action: after the checkout moved it started a vanished launcher at every logon | the launcher is always rewritten and `Test-ScheduledTaskActionCurrent` decides; a stale task is re-registered |
 
 ## Not testable without real Windows (verified by reading only)
 

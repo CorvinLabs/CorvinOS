@@ -165,7 +165,7 @@ $DebugLogFile = Join-Path $LogDir "install-debug.log"
 $null = New-Item -ItemType Directory -Path $LogDir -Force -ErrorAction SilentlyContinue
 
 $script:CurrentStep        = 0
-$script:TotalSteps         = 27   # keep in sync with the Write-Step call count
+$script:TotalSteps         = 28   # keep in sync with the Write-Step call count
 $script:InstallationFailed = $false
 $script:Warnings           = New-Object System.Collections.ArrayList
 
@@ -355,6 +355,73 @@ function Get-PolicyBlockHint {
     return ("`n  Group Policy (AppLocker/WDAC) blocks programs in user folders on this machine. " +
             "Ask IT for an allow rule covering $env:USERPROFILE\.local\bin, $env:APPDATA\uv, " +
             "$env:LOCALAPPDATA\uv, $env:LOCALAPPDATA\corvinos and $env:USERPROFILE\.corvin\node -- or install inside WSL.")
+}
+
+# Antivirus / indexers / the Windows Search service open freshly written files, so a delete or
+# rename of a tree that was just extracted fails with "being used by another process" for a
+# moment and then works. Retry with a growing back-off instead of failing the phase.
+function Invoke-WithRetry {
+    param(
+        [Parameter(Mandatory = $true)][scriptblock]$Action,
+        [int]$Attempts = 5,
+        [int]$DelayMs = 400,
+        [string]$What = "operation"
+    )
+    for ($i = 1; $i -le $Attempts; $i++) {
+        try {
+            & $Action
+            return
+        } catch {
+            if ($i -ge $Attempts) { throw }
+            Write-Log -Message "$What failed ($($_.Exception.Message)); retry $i/$($Attempts - 1)" -Level "Debug"
+            Start-Sleep -Milliseconds ($DelayMs * $i)
+        }
+    }
+}
+
+# uv, npm and git read HTTPS_PROXY / HTTP_PROXY, never the Windows (WinINET/PAC) proxy that
+# curl.exe and .NET use. On a machine whose only proxy is the system one, the downloads here
+# succeed and `uv tool install` then cannot reach PyPI. Copy the system proxy for a PyPI URL
+# into the process environment -- only when the operator set none of their own. Credentials are
+# never copied: an authenticating proxy still needs HTTPS_PROXY=http://user:pass@host:port.
+function Initialize-SystemProxyEnv {
+    foreach ($n in @("HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy")) {
+        if ([Environment]::GetEnvironmentVariable($n)) { return $false }
+    }
+    try {
+        $probe = [Uri]"https://pypi.org/"
+        $sysProxy = [System.Net.WebRequest]::GetSystemWebProxy()
+        if ($sysProxy.IsBypassed($probe)) { return $false }
+        $p = $sysProxy.GetProxy($probe)
+        if (-not $p -or $p.AbsoluteUri -eq $probe.AbsoluteUri) { return $false }
+        $url = $p.AbsoluteUri.TrimEnd('/')
+        $env:HTTPS_PROXY = $url
+        if (-not $env:HTTP_PROXY -and -not $env:http_proxy) { $env:HTTP_PROXY = $url }
+        if (-not $env:NO_PROXY -and -not $env:no_proxy) { $env:NO_PROXY = "localhost,127.0.0.1,::1" }
+        Write-Log -Message "System proxy $url handed to uv/npm/git via HTTPS_PROXY (they ignore the Windows proxy setting)" -Level "Info"
+        return $true
+    } catch {
+        return $false
+    }
+}
+
+# A tool that is on disk is not a tool that runs: an interrupted download, an antivirus
+# quarantine or a half-extracted archive leaves an .exe that exists and cannot start.
+# Returns the first line of `<exe> <args>` when it exits 0, else $null. Never throws.
+function Get-ToolVersionOrNull {
+    param([string]$Exe, [string[]]$VersionArgs = @("--version"))
+    if (-not $Exe -or -not (Test-Path -LiteralPath $Exe)) { return $null }
+    $previous = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try {
+        $out = & $Exe @VersionArgs 2>&1
+        if ($LASTEXITCODE -ne 0) { return $null }
+        return (([string]($out | Select-Object -First 1)).Trim())
+    } catch {
+        return $null
+    } finally {
+        $ErrorActionPreference = $previous
+    }
 }
 
 # Multi-session hosts (Citrix Virtual Apps, RDS, AVD): every user's console binds
@@ -1048,6 +1115,17 @@ if (-not (Test-Path -LiteralPath $Editable -PathType Container)) {
 $RepoPath = [System.IO.Path]::GetFullPath((Resolve-Path -LiteralPath $Editable).ProviderPath)
 if ($RepoPath.Length -gt 3) { $RepoPath = $RepoPath.TrimEnd('\', '/') }
 Write-Log -Message "Repository path: $RepoPath" -Level "Success"
+# A checkout inside a OneDrive-synced folder (Documents/Desktop redirected by "folder backup")
+# also holds .corvin: the audit chain, session ledger, SQLite stores and the node/venv trees.
+# The sync client locks and rewrites those files while the console writes them, and its
+# placeholders ("files on demand") make reads block on a download. Warn, do not stop: the
+# operator may have excluded the folder.
+$oneDriveRoots = @($env:OneDrive, $env:OneDriveConsumer, $env:OneDriveCommercial) | Where-Object { $_ }
+$inOneDrive = $RepoPath -match '(?i)[\\/]OneDrive([ -][^\\/]*)?[\\/]' -or
+    @($oneDriveRoots | Where-Object { $RepoPath.StartsWith($_, [StringComparison]::OrdinalIgnoreCase) }).Count -gt 0
+if ($inOneDrive) {
+    Write-Log -Message "The checkout is inside a OneDrive-synced folder ($RepoPath). Sync locks files that CorvinOS writes (audit chain, databases). Prefer a folder outside OneDrive, e.g. C:\corvin, or exclude the folder from sync." -Level "Warn"
+}
 Write-Log -Message "Mode: EDITABLE (local clone)" -Level "Info"
 
 Write-Step "Verifying CorvinOS repository structure"
@@ -1092,6 +1170,9 @@ if ($longPathEnabled) {
     Write-Log -Message "Long path support enabled" -Level "Success"
 } else {
     Write-Log -Message "Long path support disabled (non-critical; deep node_modules paths may fail)" -Level "Warn"
+    if ($RepoPath.Length -gt 80) {
+        Write-Log -Message "The checkout path is $($RepoPath.Length) characters long and long paths are off: node_modules entries under it can pass the 260-character limit. Use a shorter folder (e.g. C:\corvin) or enable long paths." -Level "Warn"
+    }
     Write-Log -Message "To enable (needs admin): Set-ItemProperty -Path '$regPath' -Name LongPathsEnabled -Value 1 -Force" -Level "Info"
 }
 
@@ -1161,6 +1242,7 @@ Write-Step "Extending PATH for this session"
 $pathEntries = @($UvBin, $CargoBin, $NodeRoot) + @($env:PATH -split ';')
 $env:PATH = (@($pathEntries | Where-Object { $_ }) | Select-Object -Unique) -join ';'
 Write-Log -Message "PATH prepended with: $UvBin; $CargoBin; $NodeRoot" -Level "Success"
+$null = Initialize-SystemProxyEnv
 
 # -----------------------------------------------------------------------------
 # Phase 5: Stale-state detection
@@ -1241,6 +1323,35 @@ if ($hostProcess -and -not $DryRun) {
         "  Open a separate PowerShell window and run the installer there.") 1 "FAILED (started from inside CorvinOS)"
 }
 
+Write-Step "Cleaning leftovers of interrupted runs"
+# A run killed mid-way leaves its Node zip / staging directory / uv installer in TEMP (tens of MB each).
+# Only items older than a day and not of this run are touched.
+if (-not $DryRun) {
+    try {
+        $cutoff = (Get-Date).AddDays(-1)
+        $leftovers = @(Get-ChildItem -LiteralPath $env:TEMP -Force -ErrorAction SilentlyContinue | Where-Object {
+            $_.LastWriteTime -lt $cutoff -and (
+                $_.Name -like 'corvinos-node-*' -or $_.Name -like 'node-v*-win-*.zip' -or
+                $_.Name -like 'node-v*-SHASUMS256-*.txt' -or $_.Name -like 'uv-installer-*.ps1')
+        })
+        foreach ($item in $leftovers) { Remove-Item -LiteralPath $item.FullName -Recurse -Force -ErrorAction SilentlyContinue }
+        Write-Log -Message "Removed $($leftovers.Count) leftover temp item(s)" -Level "Info"
+    } catch {
+        Write-Log -Message "Temp cleanup skipped: $($_.Exception.Message)" -Level "Debug"
+    }
+    # A checkout downloaded as a zip in a browser carries the Zone.Identifier (mark of the web) on every
+    # file: with a RemoteSigned policy update.ps1 and scripts\*.ps1 then refuse to run later
+    # ("not digitally signed"). This script already runs, so unblock its siblings. Best effort.
+    try {
+        foreach ($dir in @($RepoPath, (Join-Path $RepoPath "scripts"))) {
+            if (Test-Path -LiteralPath $dir) {
+                Get-ChildItem -LiteralPath $dir -Filter *.ps1 -File -ErrorAction SilentlyContinue |
+                    Unblock-File -ErrorAction SilentlyContinue
+            }
+        }
+    } catch { }
+}
+
 Write-Step "Checking for conflicting HTTP packages"
 if (Get-Command pip -ErrorAction SilentlyContinue) {
     try {
@@ -1276,8 +1387,19 @@ Write-Header "Phase 6: Bootstrap uv (Python Manager)"
 
 Write-Step "Ensuring uv is installed"
 $uvCmd = Get-Command uv -ErrorAction SilentlyContinue
+$uvVersionText = if ($uvCmd -and $uvCmd.Source) { Get-ToolVersionOrNull -Exe $uvCmd.Source } else { $null }
+if ($uvCmd -and -not $uvVersionText) {
+    # On disk but it does not start (truncated by an interrupted run, quarantined by antivirus).
+    # Treating it as installed would fail much later, in phase 9, with a message that names uv.exe
+    # only as "not recognised". Move it aside (never delete: it may be the user's own) and fetch a clean one.
+    Write-Log -Message "uv at $($uvCmd.Source) does not run -- replacing it" -Level "Warn"
+    if (-not $DryRun -and $uvCmd.Source -and (Test-Path -LiteralPath $uvCmd.Source)) {
+        try { Move-Item -LiteralPath $uvCmd.Source -Destination ("{0}.broken-{1}" -f $uvCmd.Source, $InstallTimestamp) -Force -ErrorAction Stop }
+        catch { Write-Log -Message "Could not move the broken uv aside: $($_.Exception.Message)" -Level "Warn" }
+    }
+    $uvCmd = $null
+}
 if ($uvCmd) {
-    $uvVersionText = (& $uvCmd.Source --version 2>&1) -join ' '
     Write-Log -Message "uv already installed: $uvVersionText ($($uvCmd.Source))" -Level "Success"
 } elseif ($DryRun) {
     Write-Log -Message "[DRY RUN] Would download and run $UvInstallerUrl" -Level "Info"
@@ -1330,8 +1452,10 @@ $nodeExe  = Join-Path $NodeRoot "node.exe"
 
 $nodeInstalled = $false
 if (Test-Path -LiteralPath $nodeExe) {
-    $installedNodeVersion = ((& $nodeExe --version 2>&1) -join '').Trim() -replace '^v', ''
-    if ($installedNodeVersion -eq $nodeVersion) {
+    $installedNodeVersion = ([string](Get-ToolVersionOrNull -Exe $nodeExe)) -replace '^v', ''
+    if (-not $installedNodeVersion) {
+        Write-Log -Message "Node.js at $nodeExe does not run -- replacing it" -Level "Warn"
+    } elseif ($installedNodeVersion -eq $nodeVersion) {
         Write-Log -Message "Node.js v$nodeVersion already installed at $NodeRoot" -Level "Success"
         $nodeInstalled = $true
     } else {
@@ -1388,9 +1512,9 @@ if (-not $nodeInstalled) {
             }
 
             if (Test-Path -LiteralPath $NodeRoot) {
-                Remove-Item -LiteralPath $NodeRoot -Recurse -Force -ErrorAction Stop
+                Invoke-WithRetry -What "removing the old Node.js" -Action { Remove-Item -LiteralPath $NodeRoot -Recurse -Force -ErrorAction Stop }
             }
-            Move-Item -LiteralPath $extracted[0].FullName -Destination $NodeRoot -Force -ErrorAction Stop
+            Invoke-WithRetry -What "moving Node.js into place" -Action { Move-Item -LiteralPath $extracted[0].FullName -Destination $NodeRoot -Force -ErrorAction Stop }
 
             if (-not (Test-Path -LiteralPath $nodeExe)) {
                 throw "node.exe not found at $nodeExe after extraction"
@@ -1721,6 +1845,19 @@ if (-not $foreignOwner) {
 # never allocates a console of its own) and WshShell.Run(cmd, 0, False) hides
 # the CHILD window at creation -- a different OS code path than
 # -WindowStyle Hidden's hide-after-creation, and the standard fix for this.
+# True when a registered task already runs exactly what this install would register. An
+# existing task is only "ours and fine" if its action still points at the wrapper that
+# starts THIS checkout's console on THIS port; after the checkout was moved or the port
+# changed it names a vanished path and starts nothing at every logon.
+function Test-ScheduledTaskActionCurrent {
+    param($Existing, $Wanted)
+    $have = @($Existing.Actions) | Select-Object -First 1
+    if (-not $have -or -not $Wanted) { return $false }
+    $norm = { param($t) ([string]$t).Trim().Trim('"').Trim().ToLowerInvariant() }
+    return ((& $norm $have.Execute) -eq (& $norm $Wanted.Execute)) -and
+           (([string]$have.Arguments).Trim().ToLowerInvariant() -eq ([string]$Wanted.Arguments).Trim().ToLowerInvariant())
+}
+
 function New-HiddenConsoleAction {
     param([string]$TaskName, [string]$ExePath, [int]$ServePort)
     $vbsDir = Join-Path $CorvinHome "bin"
@@ -1777,11 +1914,11 @@ if ($DryRun) {
         $existingIsHidden = [bool]($existingTask -and @($existingTask.Actions | Where-Object {
             (Split-Path -Leaf ([string]$_.Execute).Trim('"')) -match '(?i)^wscript(\.exe)?$'
         }).Count)
-        if ($existingTask -and $existingIsHidden) {
-            Write-Log -Message "Scheduled task $taskName already exists (state: $($existingTask.State))" -Level "Info"
+        $serveCmd = Get-Command corvinos-serve -ErrorAction SilentlyContinue
+        if ($existingTask -and $existingIsHidden -and -not $serveCmd) {
+            Write-Log -Message "Scheduled task $taskName already exists (state: $($existingTask.State)); corvinos-serve is not on PATH, so it cannot be refreshed" -Level "Info"
             $autostartReady = $true
         } else {
-            $serveCmd = Get-Command corvinos-serve -ErrorAction SilentlyContinue
             if (-not $serveCmd) {
                 throw "corvinos-serve not on PATH; cannot build a task action"
             }
@@ -1790,7 +1927,15 @@ if ($DryRun) {
             # install does not have, so it failed every time.
             # --no-browser: the task exists to keep the console SERVING across
             # logons. Without it, every single logon hijacks the default browser.
+            # Always rewritten: the wrapper bakes in the exe path, the port and CORVIN_HOME of THIS run.
             $action = New-HiddenConsoleAction -TaskName $taskName -ExePath $serveCmd.Source -ServePort $Port
+            if ($existingTask -and $existingIsHidden -and (Test-ScheduledTaskActionCurrent -Existing $existingTask -Wanted $action)) {
+                Write-Log -Message "Scheduled task $taskName already exists and is current (state: $($existingTask.State)); launcher refreshed" -Level "Info"
+                $autostartReady = $true
+            } else {
+            if ($existingTask) {
+                Write-Log -Message "Scheduled task $taskName points at a stale launcher -- re-registering it" -Level "Warn"
+            }
             $trigger = New-ScheduledTaskTrigger -AtLogOn -User "$env:USERDOMAIN\$env:USERNAME"
             # -RunWithoutNetwork is not a New-ScheduledTaskSettingsSet
             # parameter and made this call throw unconditionally.
@@ -1818,6 +1963,7 @@ if ($DryRun) {
             }
             Write-Log -Message "Scheduled task registered (hidden launcher): $taskPath$taskName" -Level "Success"
             $autostartReady = $true
+            }
         }
     } catch {
         # Non-fatal: group policy commonly blocks task registration.
