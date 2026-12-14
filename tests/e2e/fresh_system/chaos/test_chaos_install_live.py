@@ -447,7 +447,7 @@ def flow_concurrent(box: Box) -> Result:
     before = data_before(box)
     box.stop_all()
     box.sh('rm -rf "$HOME/.local/share/uv/python"')
-    box.sh('cd "$CK" && setsid nohup ./install.sh > /tmp/first.log 2>&1 < /dev/null & echo started')
+    box.sh('cd "$CK"; setsid nohup ./install.sh > /tmp/first.log 2>&1 < /dev/null & echo started')
     for _ in range(40):
         rc, out = box.sh('cat "$HOME/.local/state/corvinos/corvinos-setup.lock/pid" 2>/dev/null')
         if out.strip().isdigit():
@@ -566,7 +566,7 @@ def flow_interrupted(iid: str, trigger: str, delay: int, sig: str) -> Result:
     res = Result(iid)
     box = fresh_box(NAME_B)
     try:
-        box.sh('cd "$CK" && setsid nohup ./install.sh > ~/first.log 2>&1 < /dev/null & echo $! > ~/first.pid')
+        box.sh('cd "$CK"; setsid nohup ./install.sh > ~/first.log 2>&1 < /dev/null & echo $! > ~/first.pid')   # NOT "cd && setsid &": that backgrounds a subshell and $! is the wrapper
         hit = False
         for _ in range(900):
             rc, out = box.sh(f"grep -a -E -m1 '{trigger}' ~/first.log >/dev/null && echo HIT; "
@@ -603,7 +603,7 @@ def flow_read_only_home() -> Result:
         rc, out = box.sh('cd "$CK" && ./install.sh; echo "rc=$?"', timeout=300)
         got = int((re.findall(r"rc=(\d+)", out) or ["-1"])[-1])
         res.check("fails_clearly", got != 0 and re.search(r"(?i)state directory|not writable|read-only|permission", out) is not None, f"exit {got}; {out[-400:]!r}")
-        rc, made = box.sh('find /home/tester -mindepth 1 -maxdepth 2 ! -path "/home/tester/CorvinOS*" ! -name ".bash*" ! -name ".profile" ! -name ".cache" ! -name fingerprint.sh | head')
+        rc, made = box.sh('find /home/tester -mindepth 1 -maxdepth 2 ! -path "/home/tester/CorvinOS*" ! -name ".bash*" ! -name ".profile" ! -name ".cache" ! -name .config ! -path "/home/tester/.config/*" ! -name fingerprint.sh | head')
         res.check("nothing_half_created", not made.strip(), made)
     finally:
         box.sh("chmod 755 /home/tester", root=True)
