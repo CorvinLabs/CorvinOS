@@ -118,7 +118,9 @@ ck_env() {
     _lock="$CK_STATE/corvinos-setup.lock"
     if [ -d "$_lock" ]; then
         _lp="$(cat "$_lock/pid" 2>/dev/null || true)"
-        if [ -n "$_lp" ] && kill -0 "$_lp" 2>/dev/null; then
+        if [ "$_lp" = "$$" ]; then
+            _ck PASS env.lock "held by this run"
+        elif [ -n "$_lp" ] && kill -0 "$_lp" 2>/dev/null; then
             _ck WARN env.lock "another install/update is running (pid $_lp) - results below may be transient"
         else
             _ck WARN env.lock "stale lock (owner pid ${_lp:-unknown} is gone) - the next ./install.sh run takes it over"

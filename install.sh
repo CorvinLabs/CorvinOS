@@ -568,8 +568,9 @@ _backup_configs() {
     printf '  %s Backed up %s config item(s) to %s\n' "$(_dim 'ℹ')" "$_bk_n" "$_bk"
     _bk_i=0
     for _bk_d in $(ls -1d "$STATE_DIR"/backups/* 2>/dev/null | sort -r); do
-        _bk_i=$((_bk_i + 1)); [ "$_bk_i" -gt 5 ] && rm -rf "$_bk_d"
+        _bk_i=$((_bk_i + 1)); if [ "$_bk_i" -gt 5 ]; then rm -rf "$_bk_d"; fi
     done
+    return 0
 }
 
 # Permissions only - the CONTENT of nothing is touched. Ownership needs root:
@@ -577,7 +578,7 @@ _backup_configs() {
 _fix_perms() {
     _fp_me="$(id -un 2>/dev/null)"
     for _fp_t in "$CORVIN_HOME"/tenants/*/global/tenant.corvin.yaml; do
-        [ -f "$_fp_t" ] && [ "$(_ck_mode "$_fp_t")" != 600 ] && chmod 600 "$_fp_t" && _repaired "mode of $(basename "$_fp_t")"
+        if [ -f "$_fp_t" ] && [ "$(_ck_mode "$_fp_t")" != 600 ]; then chmod 600 "$_fp_t" && _repaired "mode of $(basename "$_fp_t")"; fi
     done
     if [ -d "$CORVIN_HOME" ] && [ -n "$(find "$CORVIN_HOME" ! -user "$_fp_me" -print 2>/dev/null | head -1)" ]; then
         if [ "$MODE" = "repair" ] && command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null; then
@@ -587,8 +588,9 @@ _fix_perms() {
         fi
     fi
     if [ -d "$CORVIN_HOME" ]; then
-        find "$CORVIN_HOME" -type d ! -perm -u+w -user "$_fp_me" -exec chmod u+w {} + 2>/dev/null && true
+        find "$CORVIN_HOME" -type d ! -perm -u+w -user "$_fp_me" -exec chmod u+w {} + 2>/dev/null || true
     fi
+    return 0
 }
 if [ "$NEED_PERMS" = 1 ]; then _fix_perms; fi
 
