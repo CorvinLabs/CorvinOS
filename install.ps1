@@ -54,6 +54,22 @@
     Rebuild the console SPA even when a build already exists. Without it, an
     existing web-next/dist/index.html is reused (a full build takes minutes).
 
+.PARAMETER Check
+    Read-only diagnosis of an existing install: one line per named check
+    (corvin_home, uv, tool_venv, tool_editable_path, serve_command, node,
+    spa_build, autostart_task, setup_lock, user_path, console_health,
+    execution_policy, long_paths). Changes nothing (no lock, no download, no
+    process stopped). Exit 0 = healthy (warnings allowed), 1 = at least one
+    FAIL, 2 = the diagnosis could not run.
+
+.PARAMETER Repair
+    Like a normal run, but first rebuilds what the checks report as FAIL: a
+    dangling or foreign tool environment, a broken Node.js, a missing or
+    half-finished console build, a stale autostart launcher. Files it replaces
+    are copied to <CORVIN_HOME>\backups\install-repair-<timestamp>\ first. Never
+    touches the audit chain, the session ledger, tenants or any config. Ends
+    with a second check run and exits 1 if a FAIL remains.
+
 .PARAMETER Port
     Port the console listens on (default 8765). The URL is always 127.0.0.1:
     the server binds v4 loopback only, and Windows resolves "localhost" to ::1
@@ -82,6 +98,7 @@
       3 = Installed, but the console is not serving. The package is fine; the
           summary names the reason and prints the server's own last lines.
       4 = Configuration error (not run from / pointed at a CorvinOS checkout)
+    With -Check: 0 healthy, 1 a check FAILED, 2 the diagnosis could not run.
 #>
 
 [CmdletBinding()]
@@ -97,6 +114,8 @@ param(
     [switch]$NoStart,
     [switch]$NoBrowser,
     [switch]$RebuildWeb,
+    [switch]$Check,
+    [switch]$Repair,
 
     [ValidateRange(1, 65535)]
     [int]$Port = 8765,
@@ -115,6 +134,8 @@ param(
 $ErrorActionPreference = "Stop"
 # Invoke-WebRequest is an order of magnitude slower with the progress stream on.
 $ProgressPreference = "SilentlyContinue"
+# -Check is a read-only run: every phase that would change something already honours $DryRun.
+if ($Check) { $DryRun = [switch]$true }
 # PS 5.1 defaults to SSL3/TLS1.0; nodejs.org and github.com require TLS 1.2+.
 try {
     [Net.ServicePointManager]::SecurityProtocol =
@@ -165,7 +186,7 @@ $DebugLogFile = Join-Path $LogDir "install-debug.log"
 $null = New-Item -ItemType Directory -Path $LogDir -Force -ErrorAction SilentlyContinue
 
 $script:CurrentStep        = 0
-$script:TotalSteps         = 27   # keep in sync with the Write-Step call count
+$script:TotalSteps         = 28   # keep in sync with the Write-Step call count
 $script:InstallationFailed = $false
 $script:Warnings           = New-Object System.Collections.ArrayList
 
@@ -283,6 +304,25 @@ function Stop-WithError {
 # hours, is stale (a killed run) and is taken over.
 $SetupLockDir = Join-Path $env:TEMP "corvinos-setup.lock"
 $script:LockHeld = $false
+# A lock is stale when its owner cannot be running any more. Three ways a killed
+# run leaves one that the old "pid gone, or older than 2 h" rule kept for 2 hours:
+# the run died between creating the directory and writing its pid (no pid at all),
+# the pid was reused by an unrelated process (Windows recycles pids within
+# seconds), or the clock. A process that STARTED AFTER the lock was taken cannot
+# be its owner. KEEP THIS FUNCTION BYTE-IDENTICAL in install.ps1 and update.ps1.
+function Test-SetupLockStale {
+    $item = Get-Item -LiteralPath $SetupLockDir -ErrorAction SilentlyContinue
+    if (-not $item) { return $false }
+    $age = (Get-Date) - $item.LastWriteTime
+    if ($age.TotalHours -ge 2) { return $true }
+    $ownerPid = 0
+    try { $ownerPid = [int](Get-Content -LiteralPath (Join-Path $SetupLockDir "pid") -ErrorAction Stop | Select-Object -First 1) } catch { }
+    if ($ownerPid -le 0) { return ($age.TotalSeconds -ge 30) }
+    $owner = Get-Process -Id $ownerPid -ErrorAction SilentlyContinue
+    if (-not $owner) { return $true }
+    try { if ($owner.StartTime -gt $item.LastWriteTime.AddSeconds(5)) { return $true } } catch { }
+    return $false
+}
 function Enter-SetupLock {
     for ($i = 0; $i -lt 2; $i++) {
         try {
@@ -291,12 +331,7 @@ function Enter-SetupLock {
             $script:LockHeld = $true
             return $true
         } catch {
-            $ownerPid = 0
-            try { $ownerPid = [int](Get-Content -LiteralPath (Join-Path $SetupLockDir "pid") -ErrorAction Stop | Select-Object -First 1) } catch { }
-            $item = Get-Item -LiteralPath $SetupLockDir -ErrorAction SilentlyContinue
-            $old = $item -and ($item.CreationTime -lt (Get-Date).AddHours(-2))
-            $dead = ($ownerPid -gt 0) -and -not (Get-Process -Id $ownerPid -ErrorAction SilentlyContinue)
-            if (-not ($old -or $dead)) { return $false }
+            if (-not (Test-SetupLockStale)) { return $false }
             Remove-Item -LiteralPath $SetupLockDir -Recurse -Force -ErrorAction SilentlyContinue
         }
     }
@@ -309,6 +344,28 @@ function Exit-SetupLock {
     }
 }
 
+# The CPU the machine really has, as Node's archive name spells it (arm64|x64|x86).
+# A shell started under x64/x86 emulation on Windows on ARM reports
+# PROCESSOR_ARCHITECTURE=AMD64 (or x86) -- trusting it would fetch an x64 Node
+# that runs only under emulation. So: the native env value wins when it says
+# ARM64 (PROCESSOR_ARCHITEW6432 is set for a 32-bit process on a 64-bit OS), then
+# .NET's OSArchitecture, then WMI (Win32_Processor.Architecture 12 = ARM64).
+# Any ONE of them saying ARM64 is enough: no x64 machine reports ARM64.
+# KEEP THIS FUNCTION BYTE-IDENTICAL in install.ps1 and update.ps1.
+function Get-NativeWindowsArch {
+    $envArch = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
+    if ($envArch -eq "ARM64") { return "arm64" }
+    try {
+        if ([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString() -eq "Arm64") { return "arm64" }
+    } catch { }
+    try {
+        $cpu = @(Get-CimInstance -ClassName Win32_Processor -ErrorAction Stop | Where-Object { $_.Architecture -eq 12 })
+        if ($cpu.Count -gt 0) { return "arm64" }
+    } catch { }
+    if ([Environment]::Is64BitOperatingSystem) { return "x64" }
+    return "x86"
+}
+
 # AppLocker / WDAC / Software Restriction Policies on managed desktops block
 # executables in user-writable folders (TEMP, APPDATA, LOCALAPPDATA, .local\bin)
 # -- exactly where uv, the uv-managed Python and the local Node.js live. The
@@ -319,6 +376,73 @@ function Get-PolicyBlockHint {
     return ("`n  Group Policy (AppLocker/WDAC) blocks programs in user folders on this machine. " +
             "Ask IT for an allow rule covering $env:USERPROFILE\.local\bin, $env:APPDATA\uv, " +
             "$env:LOCALAPPDATA\uv, $env:LOCALAPPDATA\corvinos and $env:USERPROFILE\.corvin\node -- or install inside WSL.")
+}
+
+# Antivirus / indexers / the Windows Search service open freshly written files, so a delete or
+# rename of a tree that was just extracted fails with "being used by another process" for a
+# moment and then works. Retry with a growing back-off instead of failing the phase.
+function Invoke-WithRetry {
+    param(
+        [Parameter(Mandatory = $true)][scriptblock]$Action,
+        [int]$Attempts = 5,
+        [int]$DelayMs = 400,
+        [string]$What = "operation"
+    )
+    for ($i = 1; $i -le $Attempts; $i++) {
+        try {
+            & $Action
+            return
+        } catch {
+            if ($i -ge $Attempts) { throw }
+            Write-Log -Message "$What failed ($($_.Exception.Message)); retry $i/$($Attempts - 1)" -Level "Debug"
+            Start-Sleep -Milliseconds ($DelayMs * $i)
+        }
+    }
+}
+
+# uv, npm and git read HTTPS_PROXY / HTTP_PROXY, never the Windows (WinINET/PAC) proxy that
+# curl.exe and .NET use. On a machine whose only proxy is the system one, the downloads here
+# succeed and `uv tool install` then cannot reach PyPI. Copy the system proxy for a PyPI URL
+# into the process environment -- only when the operator set none of their own. Credentials are
+# never copied: an authenticating proxy still needs HTTPS_PROXY=http://user:pass@host:port.
+function Initialize-SystemProxyEnv {
+    foreach ($n in @("HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy")) {
+        if ([Environment]::GetEnvironmentVariable($n)) { return $false }
+    }
+    try {
+        $probe = [Uri]"https://pypi.org/"
+        $sysProxy = [System.Net.WebRequest]::GetSystemWebProxy()
+        if ($sysProxy.IsBypassed($probe)) { return $false }
+        $p = $sysProxy.GetProxy($probe)
+        if (-not $p -or $p.AbsoluteUri -eq $probe.AbsoluteUri) { return $false }
+        $url = $p.AbsoluteUri.TrimEnd('/')
+        $env:HTTPS_PROXY = $url
+        if (-not $env:HTTP_PROXY -and -not $env:http_proxy) { $env:HTTP_PROXY = $url }
+        if (-not $env:NO_PROXY -and -not $env:no_proxy) { $env:NO_PROXY = "localhost,127.0.0.1,::1" }
+        Write-Log -Message "System proxy $url handed to uv/npm/git via HTTPS_PROXY (they ignore the Windows proxy setting)" -Level "Info"
+        return $true
+    } catch {
+        return $false
+    }
+}
+
+# A tool that is on disk is not a tool that runs: an interrupted download, an antivirus
+# quarantine or a half-extracted archive leaves an .exe that exists and cannot start.
+# Returns the first line of `<exe> <args>` when it exits 0, else $null. Never throws.
+function Get-ToolVersionOrNull {
+    param([string]$Exe, [string[]]$VersionArgs = @("--version"))
+    if (-not $Exe -or -not (Test-Path -LiteralPath $Exe)) { return $null }
+    $previous = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try {
+        $out = & $Exe @VersionArgs 2>&1
+        if ($LASTEXITCODE -ne 0) { return $null }
+        return (([string]($out | Select-Object -First 1)).Trim())
+    } catch {
+        return $null
+    } finally {
+        $ErrorActionPreference = $previous
+    }
 }
 
 # Multi-session hosts (Citrix Virtual Apps, RDS, AVD): every user's console binds
@@ -932,13 +1056,330 @@ trap {
     exit 1
 }
 
+# True when a registered task already runs exactly what this install would register. An
+# existing task is only "ours and fine" if its action still points at the wrapper that
+# starts THIS checkout's console on THIS port; after the checkout was moved or the port
+# changed it names a vanished path and starts nothing at every logon.
+function Test-ScheduledTaskActionCurrent {
+    param($Existing, $Wanted)
+    $have = @($Existing.Actions) | Select-Object -First 1
+    if (-not $have -or -not $Wanted) { return $false }
+    $norm = { param($t) ([string]$t).Trim().Trim('"').Trim().ToLowerInvariant() }
+    return ((& $norm $have.Execute) -eq (& $norm $Wanted.Execute)) -and
+           (([string]$have.Arguments).Trim().ToLowerInvariant() -eq ([string]$Wanted.Arguments).Trim().ToLowerInvariant())
+}
+
+# -----------------------------------------------------------------------------
+# -Check (read-only diagnosis) and -Repair (rebuild what is unhealthy)
+# -----------------------------------------------------------------------------
+#
+# One table of named checks drives both. A check is ok / warn / FAIL; only FAIL
+# makes `-Check` exit 1 and only FAIL is acted on by `-Repair`. The names are the
+# shared vocabulary of the install robustness contract (install.sh --check /
+# --repair on POSIX, install.ps1 -Check / -Repair here), documented in
+# docs/claude-ref/install-platforms-windows.md.
+#
+# -Repair never touches user data: not the audit chain, the session ledger, the
+# tenants, the knowledge base or any config. It rebuilds the tool environment,
+# the local Node.js, the console frontend build and the autostart launcher, and it
+# copies every file it is about to replace into
+# <CORVIN_HOME>\backups\install-repair-<timestamp>\ first.
+
+# uv writes the editable path into uv-receipt.toml with FORWARD slashes (C:/Users/x/repo)
+# while $RepoPath has backslashes; measured on Windows 11 2026-12-14, the first version of
+# the tool_editable_path check reported every healthy install as FAIL because of it.
+function ConvertTo-ComparablePath {
+    param([string]$Path)
+    return ($Path.Replace('\', '/').TrimEnd('/').ToLowerInvariant())
+}
+
+function New-CheckResult {
+    param([string]$Name, [string]$Status, [string]$Detail, [string]$Fix = "")
+    return [pscustomobject]@{ Name = $Name; Status = $Status; Detail = $Detail; Fix = $Fix }
+}
+
+function Get-InstallChecks {
+    $results = New-Object System.Collections.ArrayList
+    $add = { param($n, $s, $d, $f) $null = $results.Add((New-CheckResult -Name $n -Status $s -Detail $d -Fix $f)) }
+    $reinstall = "run install.ps1 -Repair"
+
+    # corvin_home
+    if (Test-Path -LiteralPath $CorvinHome -PathType Container) {
+        & $add "corvin_home" "ok" $CorvinHome ""
+    } else {
+        & $add "corvin_home" "fail" "missing: $CorvinHome" $reinstall
+    }
+
+    # uv
+    $uvExe = Join-Path $UvBin "uv.exe"
+    if (-not (Test-Path -LiteralPath $uvExe)) {
+        $found = Get-Command uv -ErrorAction SilentlyContinue
+        if ($found -and $found.Source) { $uvExe = $found.Source }
+    }
+    $uvVersion = Get-ToolVersionOrNull -Exe $uvExe
+    if ($uvVersion) {
+        & $add "uv" "ok" "$uvVersion ($uvExe)" ""
+    } elseif (Test-Path -LiteralPath $uvExe) {
+        & $add "uv" "fail" "uv at $uvExe does not run (truncated or quarantined)" $reinstall
+    } else {
+        & $add "uv" "fail" "uv is not installed" $reinstall
+    }
+
+    # tool_venv: the interpreter of the tool environment must start. A venv whose
+    # uv-managed Python was removed (disk cleanup, profile reset) still has a python.exe
+    # stub that exits non-zero.
+    $toolPy = Join-Path $UvToolDir "Scripts\python.exe"
+    if (-not (Test-Path -LiteralPath $UvToolDir)) {
+        & $add "tool_venv" "fail" "the corvinos tool environment is missing ($UvToolDir)" $reinstall
+    } elseif (-not (Get-ToolVersionOrNull -Exe $toolPy)) {
+        & $add "tool_venv" "fail" "the tool environment's Python does not start ($toolPy) -- a dangling venv" $reinstall
+    } else {
+        & $add "tool_venv" "ok" $UvToolDir ""
+    }
+
+    # tool_editable_path: the editable install must point at THIS checkout. After the
+    # checkout was moved or re-cloned the package imports from a path that no longer exists.
+    $receipt = Join-Path $UvToolDir "uv-receipt.toml"
+    if (Test-Path -LiteralPath $receipt) {
+        $text = ""
+        try { $text = Get-Content -LiteralPath $receipt -Raw -ErrorAction Stop } catch { }
+        $m = [regex]::Match([string]$text, 'editable\s*=\s*"((?:[^"\\]|\\.)*)"')
+        if ($m.Success) {
+            $installedFrom = $m.Groups[1].Value.Replace('\\', '\')
+            $a = ConvertTo-ComparablePath $installedFrom
+            $b = ConvertTo-ComparablePath $RepoPath
+            if ($a -eq $b) {
+                & $add "tool_editable_path" "ok" $installedFrom ""
+            } else {
+                & $add "tool_editable_path" "fail" "installed from $installedFrom, but this checkout is $RepoPath" $reinstall
+            }
+        } else {
+            & $add "tool_editable_path" "warn" "no editable entry in $receipt" ""
+        }
+    } elseif (Test-Path -LiteralPath $UvToolDir) {
+        & $add "tool_editable_path" "warn" "no uv-receipt.toml in $UvToolDir" ""
+    }
+
+    # serve_command
+    $serveExe = Join-Path $UvBin "corvinos-serve.exe"
+    if (Test-Path -LiteralPath $serveExe) {
+        & $add "serve_command" "ok" $serveExe ""
+    } else {
+        $serveFound = Get-Command corvinos-serve -ErrorAction SilentlyContinue
+        if ($serveFound) { & $add "serve_command" "ok" "$($serveFound.Source)" "" }
+        else { & $add "serve_command" "fail" "corvinos-serve is not installed" $reinstall }
+    }
+
+    # node
+    $nodeExe = Join-Path $NodeRoot "node.exe"
+    $nvmrc = Join-Path $RepoPath ".nvmrc"
+    $wantNode = if (Test-Path -LiteralPath $nvmrc) { ((Get-Content -LiteralPath $nvmrc -Raw).Trim() -replace '^v', '') } else { $DefaultNodeVersion }
+    $haveNode = Get-ToolVersionOrNull -Exe $nodeExe
+    if (-not (Test-Path -LiteralPath $nodeExe)) {
+        & $add "node" "fail" "the local Node.js is missing ($nodeExe)" $reinstall
+    } elseif (-not $haveNode) {
+        & $add "node" "fail" "node.exe at $nodeExe does not run" $reinstall
+    } elseif (($haveNode -replace '^v', '') -ne $wantNode) {
+        & $add "node" "warn" "$haveNode installed, .nvmrc wants v$wantNode (install.ps1 replaces it)" ""
+    } else {
+        & $add "node" "ok" "$haveNode ($nodeExe)" ""
+    }
+
+    # spa_build: the console serves 503 forever (decided once at boot) without a COMPLETE build.
+    $webDir = Join-Path $RepoPath "core\console\corvin_console\web-next"
+    if (Test-Path -LiteralPath (Join-Path $webDir "package.json")) {
+        $distIndex = Join-Path $webDir "dist\index.html"
+        if (-not (Test-Path -LiteralPath $distIndex)) {
+            & $add "spa_build" "fail" "no console frontend build ($distIndex)" "run install.ps1 -Repair (rebuilds it)"
+        } else {
+            $html = ""
+            try { $html = Get-Content -LiteralPath $distIndex -Raw -ErrorAction Stop } catch { }
+            $missing = @()
+            foreach ($mm in [regex]::Matches([string]$html, 'assets/[^"''\s>]+\.js')) {
+                if (-not (Test-Path -LiteralPath (Join-Path $webDir ("dist\" + ($mm.Value -replace '/', '\'))))) { $missing += $mm.Value }
+            }
+            if ($missing.Count -gt 0) {
+                & $add "spa_build" "fail" "dist\index.html references $($missing.Count) missing asset(s), e.g. $($missing[0]) -- a half-finished build" "run install.ps1 -Repair (rebuilds it)"
+            } else {
+                & $add "spa_build" "ok" $distIndex ""
+            }
+        }
+    }
+
+    # autostart_task: exists, runs THIS install's launcher, the launcher's target exists
+    if (-not (Get-Command Get-ScheduledTask -ErrorAction SilentlyContinue)) {
+        & $add "autostart_task" "warn" "the Task Scheduler cmdlets are not available here" ""
+    } else {
+        $task = $null
+        $taskName = "CorvinOS-AutoRestart"
+        foreach ($candidate in @("CorvinOS-AutoRestart", "CorvinOS-AutoRestart-$env:USERNAME")) {
+            $t = Get-ScheduledTask -TaskName $candidate -TaskPath "\CorvinOS\" -ErrorAction SilentlyContinue
+            if ($t) {
+                $ownerName = [string]$t.Principal.UserId
+                if (-not $ownerName -or $ownerName -eq $env:USERNAME -or $ownerName -eq "$env:USERDOMAIN\$env:USERNAME") {
+                    $task = $t; $taskName = $candidate; break
+                }
+            }
+        }
+        $vbs = Join-Path $CorvinHome ("bin\" + $taskName + ".vbs")
+        if (-not $task) {
+            & $add "autostart_task" "warn" "no autostart task: the console will not restart at logon" "run install.ps1"
+        } else {
+            $wanted = [pscustomobject]@{ Execute = "wscript.exe"; Arguments = ('//B "' + $vbs + '"') }
+            $vbsText = ""
+            if (Test-Path -LiteralPath $vbs) { try { $vbsText = [string](Get-Content -LiteralPath $vbs -Raw -ErrorAction Stop) } catch { } }
+            $exeInVbs = [regex]::Match($vbsText, '(?i)([A-Za-z]:\\[^"]*?corvinos-serve\.exe)')
+            $homeInVbs = [regex]::Match($vbsText, 'CORVIN_HOME""\)\s*=\s*""([^"]*)""')
+            if (-not (Test-ScheduledTaskActionCurrent -Existing $task -Wanted $wanted)) {
+                & $add "autostart_task" "fail" "task $taskName runs a launcher other than $vbs (checkout moved?)" $reinstall
+            } elseif (-not $vbsText) {
+                & $add "autostart_task" "fail" "the launcher $vbs is missing" $reinstall
+            } elseif ($exeInVbs.Success -and -not (Test-Path -LiteralPath $exeInVbs.Groups[1].Value)) {
+                & $add "autostart_task" "fail" "the launcher starts $($exeInVbs.Groups[1].Value), which no longer exists" $reinstall
+            } elseif ($homeInVbs.Success -and ($homeInVbs.Groups[1].Value.TrimEnd('\') -ne $CorvinHome.TrimEnd('\'))) {
+                & $add "autostart_task" "fail" "the launcher sets CORVIN_HOME=$($homeInVbs.Groups[1].Value), this install uses $CorvinHome" $reinstall
+            } else {
+                & $add "autostart_task" "ok" "$taskName ($($task.State))" ""
+            }
+        }
+    }
+
+    # setup_lock
+    if (Test-Path -LiteralPath $SetupLockDir) {
+        $lockOwner = 0
+        try { $lockOwner = [int](Get-Content -LiteralPath (Join-Path $SetupLockDir "pid") -ErrorAction Stop | Select-Object -First 1) } catch { }
+        if ($lockOwner -eq $PID) {
+            & $add "setup_lock" "ok" "held by this run" ""
+        } elseif (Test-SetupLockStale) {
+            & $add "setup_lock" "fail" "stale lock $SetupLockDir (owner pid $lockOwner is gone)" "run install.ps1 (takes a stale lock over)"
+        } else {
+            & $add "setup_lock" "warn" "another install/update is running (pid $lockOwner)" ""
+        }
+    } else {
+        & $add "setup_lock" "ok" "free" ""
+    }
+
+    # user_path: new terminals find corvinos-serve only if the uv bin directory is on the USER path
+    try {
+        $userPath = [string][Environment]::GetEnvironmentVariable("Path", "User")
+        $hits = @($userPath -split ';' | Where-Object { $_ } | ForEach-Object {
+            [Environment]::ExpandEnvironmentVariables($_).TrimEnd('\') } |
+            Where-Object { $_ -ieq $UvBin.TrimEnd('\') })
+        if ($hits.Count -eq 0) {
+            & $add "user_path" "warn" "$UvBin is not on the user PATH: new terminals will not find corvinos-serve" "uv tool update-shell"
+        } elseif ($hits.Count -gt 1) {
+            & $add "user_path" "warn" "$UvBin is on the user PATH $($hits.Count) times" ""
+        } else {
+            & $add "user_path" "ok" $UvBin ""
+        }
+    } catch {
+        & $add "user_path" "warn" "could not read the user PATH: $($_.Exception.Message)" ""
+    }
+
+    # console_health
+    try {
+        $health = Get-ConsoleHealth -TargetPort $Port -TimeoutSeconds 5
+        if ($health.Serving) { & $add "console_health" "ok" "http://127.0.0.1:$Port/console/ answers" "" }
+        elseif ($health.Listening) { & $add "console_health" "warn" "port $Port is open but the console does not serve: $($health.Detail)" "restart it" }
+        else { & $add "console_health" "warn" "the console is not running on port $Port" "corvinos-serve" }
+    } catch {
+        & $add "console_health" "warn" "could not probe port ${Port}: $($_.Exception.Message)" ""
+    }
+
+    # execution_policy: only a Group Policy scope cannot be overridden for one window
+    try {
+        $policyScopes = @(Get-ExecutionPolicy -List | Where-Object {
+            $_.Scope -in @("MachinePolicy", "UserPolicy") -and "$($_.ExecutionPolicy)" -in @("Restricted", "AllSigned") })
+        if ($policyScopes.Count -gt 0) {
+            & $add "execution_policy" "warn" "Group Policy ($($policyScopes[0].Scope)) sets $($policyScopes[0].ExecutionPolicy): local scripts need an allow rule or a signature" ""
+        } else {
+            & $add "execution_policy" "ok" "$(Get-ExecutionPolicy)" ""
+        }
+    } catch { }
+
+    # long_paths
+    try {
+        $lp = Get-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem" -Name LongPathsEnabled -ErrorAction Stop
+        if ($lp.LongPathsEnabled -eq 1) { & $add "long_paths" "ok" "enabled" "" }
+        else { & $add "long_paths" "warn" "disabled; the checkout path is $($RepoPath.Length) characters" "Set-ItemProperty HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem LongPathsEnabled 1 (admin)" }
+    } catch {
+        & $add "long_paths" "warn" "could not read LongPathsEnabled" ""
+    }
+
+    return @($results)
+}
+
+function Write-InstallChecks {
+    param($Results)
+    $fail = 0; $warn = 0; $ok = 0
+    foreach ($r in $Results) {
+        switch ($r.Status) {
+            "ok"   { $ok++;   Write-Host ("  [ok]   {0}: {1}" -f $r.Name, $r.Detail) -ForegroundColor Green }
+            "warn" { $warn++; Write-Host ("  [warn] {0}: {1}" -f $r.Name, $r.Detail) -ForegroundColor Yellow
+                     if ($r.Fix) { Write-Host ("         fix: {0}" -f $r.Fix) -ForegroundColor DarkYellow } }
+            default { $fail++; Write-Host ("  [FAIL] {0}: {1}" -f $r.Name, $r.Detail) -ForegroundColor Red
+                     if ($r.Fix) { Write-Host ("         fix: {0}" -f $r.Fix) -ForegroundColor Yellow } }
+        }
+    }
+    Write-Host ("  check: {0} ok, {1} warning(s), {2} failure(s)" -f $ok, $warn, $fail) -ForegroundColor Cyan
+    return [pscustomobject]@{ Ok = $ok; Warn = $warn; Fail = $fail }
+}
+
+# Acts only on FAIL findings, only on things this installer owns, and copies what it
+# replaces to a timestamped backup folder first.
+function Invoke-InstallRepair {
+    param($Findings)
+    $failed = @($Findings | Where-Object { $_.Status -eq "fail" } | ForEach-Object { $_.Name })
+    $actions = New-Object System.Collections.ArrayList
+    $backupDir = Join-Path $CorvinHome "backups\install-repair-$InstallTimestamp"
+    $backup = {
+        param($Path)
+        if (-not (Test-Path -LiteralPath $Path)) { return }
+        $null = New-Item -ItemType Directory -Path $backupDir -Force -ErrorAction Stop
+        Copy-Item -LiteralPath $Path -Destination (Join-Path $backupDir (Split-Path -Leaf $Path)) -Force -ErrorAction Stop
+        $null = $actions.Add("backed up $Path -> $backupDir")
+    }
+
+    if ($failed -contains "tool_venv" -or $failed -contains "tool_editable_path") {
+        # The tool environment is a cache: rebuilt from the checkout by `uv tool install --force`
+        # (phase 9). Remove it first so uv does not trust a half-valid venv. The receipt is kept.
+        try {
+            & $backup (Join-Path $UvToolDir "uv-receipt.toml")
+            Invoke-WithRetry -What "removing the broken tool environment" -Action { Remove-Item -LiteralPath $UvToolDir -Recurse -Force -ErrorAction Stop }
+            $null = $actions.Add("removed the broken tool environment $UvToolDir")
+        } catch {
+            Write-Log -Message "Could not remove $UvToolDir ($($_.Exception.Message)); the reinstall in phase 9 retries" -Level "Warn"
+        }
+    }
+    if ($failed -contains "spa_build") {
+        $script:RepairRebuildWeb = $true
+        $null = $actions.Add("the console frontend will be rebuilt")
+    }
+    if ($failed -contains "autostart_task") {
+        try {
+            foreach ($f in @(Get-ChildItem -LiteralPath (Join-Path $CorvinHome "bin") -Filter "CorvinOS-AutoRestart*.vbs" -ErrorAction SilentlyContinue)) {
+                & $backup $f.FullName
+            }
+        } catch { }
+        $null = $actions.Add("the autostart launcher and task will be re-registered")
+    }
+    foreach ($a in $actions) { Write-Log -Message "repair: $a" -Level "Info" }
+    if ($actions.Count -eq 0) { Write-Log -Message "repair: nothing to rebuild beyond the normal install run" -Level "Info" }
+    return @($actions)
+}
+
 # -----------------------------------------------------------------------------
 # Phase 1: Pre-checks
 # -----------------------------------------------------------------------------
 
 Write-Header "Phase 1: Pre-Checks and Prerequisites"
 
-if ($DryRun) {
+if ($Check -and $Repair) {
+    Stop-WithError "-Check and -Repair exclude each other: -Check only reports, -Repair acts." 2 "FAILED (bad arguments)"
+}
+if ($Check) {
+    Write-Log -Message "CHECK -- read-only diagnosis, nothing is changed" -Level "Info"
+} elseif ($DryRun) {
     Write-Log -Message "DRY RUN -- no changes will be made" -Level "Info"
 } elseif (-not (Enter-SetupLock)) {
     Stop-WithError "Another CorvinOS install/update is running (lock: $SetupLockDir). Wait for it, or delete that folder if it crashed." 2 "FAILED (another install is running)"
@@ -1012,6 +1453,17 @@ if (-not (Test-Path -LiteralPath $Editable -PathType Container)) {
 $RepoPath = [System.IO.Path]::GetFullPath((Resolve-Path -LiteralPath $Editable).ProviderPath)
 if ($RepoPath.Length -gt 3) { $RepoPath = $RepoPath.TrimEnd('\', '/') }
 Write-Log -Message "Repository path: $RepoPath" -Level "Success"
+# A checkout inside a OneDrive-synced folder (Documents/Desktop redirected by "folder backup")
+# also holds .corvin: the audit chain, session ledger, SQLite stores and the node/venv trees.
+# The sync client locks and rewrites those files while the console writes them, and its
+# placeholders ("files on demand") make reads block on a download. Warn, do not stop: the
+# operator may have excluded the folder.
+$oneDriveRoots = @($env:OneDrive, $env:OneDriveConsumer, $env:OneDriveCommercial) | Where-Object { $_ }
+$inOneDrive = $RepoPath -match '(?i)[\\/]OneDrive([ -][^\\/]*)?[\\/]' -or
+    @($oneDriveRoots | Where-Object { $RepoPath.StartsWith($_, [StringComparison]::OrdinalIgnoreCase) }).Count -gt 0
+if ($inOneDrive) {
+    Write-Log -Message "The checkout is inside a OneDrive-synced folder ($RepoPath). Sync locks files that CorvinOS writes (audit chain, databases). Prefer a folder outside OneDrive, e.g. C:\corvin, or exclude the folder from sync." -Level "Warn"
+}
 Write-Log -Message "Mode: EDITABLE (local clone)" -Level "Info"
 
 Write-Step "Verifying CorvinOS repository structure"
@@ -1056,6 +1508,9 @@ if ($longPathEnabled) {
     Write-Log -Message "Long path support enabled" -Level "Success"
 } else {
     Write-Log -Message "Long path support disabled (non-critical; deep node_modules paths may fail)" -Level "Warn"
+    if ($RepoPath.Length -gt 80) {
+        Write-Log -Message "The checkout path is $($RepoPath.Length) characters long and long paths are off: node_modules entries under it can pass the 260-character limit. Use a shorter folder (e.g. C:\corvin) or enable long paths." -Level "Warn"
+    }
     Write-Log -Message "To enable (needs admin): Set-ItemProperty -Path '$regPath' -Name LongPathsEnabled -Value 1 -Force" -Level "Info"
 }
 
@@ -1125,6 +1580,34 @@ Write-Step "Extending PATH for this session"
 $pathEntries = @($UvBin, $CargoBin, $NodeRoot) + @($env:PATH -split ';')
 $env:PATH = (@($pathEntries | Where-Object { $_ }) | Select-Object -Unique) -join ';'
 Write-Log -Message "PATH prepended with: $UvBin; $CargoBin; $NodeRoot" -Level "Success"
+$null = Initialize-SystemProxyEnv
+
+if ($Check) {
+    Write-Header "Check: installation health"
+    $checkResults = @()
+    try {
+        $checkResults = @(Get-InstallChecks)
+    } catch {
+        Write-Log -Message "The diagnosis could not run: $($_.Exception.Message)" -Level "Error"
+        Write-Summary -Status "CHECK COULD NOT RUN" -ExitCode 2
+        exit 2
+    }
+    $checkCounts = Write-InstallChecks -Results $checkResults
+    if ($checkCounts.Fail -gt 0) {
+        Write-Summary -Status "CHECK FAILED ($($checkCounts.Fail) failure(s)) -- run: .\install.ps1 -Repair" -ExitCode 1
+        exit 1
+    }
+    Write-Summary -Status "CHECK PASSED ($($checkCounts.Warn) warning(s))" -ExitCode 0
+    exit 0
+}
+
+$script:RepairRebuildWeb = $false
+$script:PreRepairFindings = @()
+if ($Repair) {
+    Write-Header "Repair: diagnosing before changing anything"
+    $script:PreRepairFindings = @(Get-InstallChecks)
+    $null = Write-InstallChecks -Results $script:PreRepairFindings
+}
 
 # -----------------------------------------------------------------------------
 # Phase 5: Stale-state detection
@@ -1205,6 +1688,40 @@ if ($hostProcess -and -not $DryRun) {
         "  Open a separate PowerShell window and run the installer there.") 1 "FAILED (started from inside CorvinOS)"
 }
 
+Write-Step "Cleaning leftovers of interrupted runs"
+# A run killed mid-way leaves its Node zip / staging directory / uv installer in TEMP (tens of MB each).
+# Only items older than a day and not of this run are touched.
+if (-not $DryRun) {
+    try {
+        $cutoff = (Get-Date).AddDays(-1)
+        $leftovers = @(Get-ChildItem -LiteralPath $env:TEMP -Force -ErrorAction SilentlyContinue | Where-Object {
+            $_.LastWriteTime -lt $cutoff -and (
+                $_.Name -like 'corvinos-node-*' -or $_.Name -like 'node-v*-win-*.zip' -or
+                $_.Name -like 'node-v*-SHASUMS256-*.txt' -or $_.Name -like 'uv-installer-*.ps1')
+        })
+        foreach ($item in $leftovers) { Remove-Item -LiteralPath $item.FullName -Recurse -Force -ErrorAction SilentlyContinue }
+        Write-Log -Message "Removed $($leftovers.Count) leftover temp item(s)" -Level "Info"
+    } catch {
+        Write-Log -Message "Temp cleanup skipped: $($_.Exception.Message)" -Level "Debug"
+    }
+    # A checkout downloaded as a zip in a browser carries the Zone.Identifier (mark of the web) on every
+    # file: with a RemoteSigned policy update.ps1 and scripts\*.ps1 then refuse to run later
+    # ("not digitally signed"). This script already runs, so unblock its siblings. Best effort.
+    try {
+        foreach ($dir in @($RepoPath, (Join-Path $RepoPath "scripts"))) {
+            if (Test-Path -LiteralPath $dir) {
+                Get-ChildItem -LiteralPath $dir -Filter *.ps1 -File -ErrorAction SilentlyContinue |
+                    Unblock-File -ErrorAction SilentlyContinue
+            }
+        }
+    } catch { }
+}
+
+if ($Repair -and -not $DryRun) {
+    Write-Log -Message "Repairing unhealthy parts (user data is never touched)" -Level "Info"
+    $null = Invoke-InstallRepair -Findings $script:PreRepairFindings
+}
+
 Write-Step "Checking for conflicting HTTP packages"
 if (Get-Command pip -ErrorAction SilentlyContinue) {
     try {
@@ -1240,8 +1757,19 @@ Write-Header "Phase 6: Bootstrap uv (Python Manager)"
 
 Write-Step "Ensuring uv is installed"
 $uvCmd = Get-Command uv -ErrorAction SilentlyContinue
+$uvVersionText = if ($uvCmd -and $uvCmd.Source) { Get-ToolVersionOrNull -Exe $uvCmd.Source } else { $null }
+if ($uvCmd -and -not $uvVersionText) {
+    # On disk but it does not start (truncated by an interrupted run, quarantined by antivirus).
+    # Treating it as installed would fail much later, in phase 9, with a message that names uv.exe
+    # only as "not recognised". Move it aside (never delete: it may be the user's own) and fetch a clean one.
+    Write-Log -Message "uv at $($uvCmd.Source) does not run -- replacing it" -Level "Warn"
+    if (-not $DryRun -and $uvCmd.Source -and (Test-Path -LiteralPath $uvCmd.Source)) {
+        try { Move-Item -LiteralPath $uvCmd.Source -Destination ("{0}.broken-{1}" -f $uvCmd.Source, $InstallTimestamp) -Force -ErrorAction Stop }
+        catch { Write-Log -Message "Could not move the broken uv aside: $($_.Exception.Message)" -Level "Warn" }
+    }
+    $uvCmd = $null
+}
 if ($uvCmd) {
-    $uvVersionText = (& $uvCmd.Source --version 2>&1) -join ' '
     Write-Log -Message "uv already installed: $uvVersionText ($($uvCmd.Source))" -Level "Success"
 } elseif ($DryRun) {
     Write-Log -Message "[DRY RUN] Would download and run $UvInstallerUrl" -Level "Info"
@@ -1287,16 +1815,17 @@ $nodeVersion = if (Test-Path -LiteralPath $nvmrcPath) {
 } else {
     $DefaultNodeVersion
 }
-# Windows on ARM: PROCESSOR_ARCHITECTURE says ARM64 (or, from a 32-bit host process, PROCESSOR_ARCHITEW6432 does). Node ships a native
-# win-arm64 zip with its own line in SHASUMS256.txt; the x64 zip would run only under emulation (not at all on older Windows 10 on ARM).
-$procArch = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
-$nodeArch = if ($procArch -eq "ARM64") { "arm64" } elseif ([Environment]::Is64BitOperatingSystem) { "x64" } else { "x86" }
+# Windows on ARM: Node ships a native win-arm64 zip with its own line in SHASUMS256.txt; the x64 zip would run only under
+# emulation (not at all on older Windows 10 on ARM). Get-NativeWindowsArch looks past an emulated shell's environment.
+$nodeArch = Get-NativeWindowsArch
 $nodeExe  = Join-Path $NodeRoot "node.exe"
 
 $nodeInstalled = $false
 if (Test-Path -LiteralPath $nodeExe) {
-    $installedNodeVersion = ((& $nodeExe --version 2>&1) -join '').Trim() -replace '^v', ''
-    if ($installedNodeVersion -eq $nodeVersion) {
+    $installedNodeVersion = ([string](Get-ToolVersionOrNull -Exe $nodeExe)) -replace '^v', ''
+    if (-not $installedNodeVersion) {
+        Write-Log -Message "Node.js at $nodeExe does not run -- replacing it" -Level "Warn"
+    } elseif ($installedNodeVersion -eq $nodeVersion) {
         Write-Log -Message "Node.js v$nodeVersion already installed at $NodeRoot" -Level "Success"
         $nodeInstalled = $true
     } else {
@@ -1353,9 +1882,9 @@ if (-not $nodeInstalled) {
             }
 
             if (Test-Path -LiteralPath $NodeRoot) {
-                Remove-Item -LiteralPath $NodeRoot -Recurse -Force -ErrorAction Stop
+                Invoke-WithRetry -What "removing the old Node.js" -Action { Remove-Item -LiteralPath $NodeRoot -Recurse -Force -ErrorAction Stop }
             }
-            Move-Item -LiteralPath $extracted[0].FullName -Destination $NodeRoot -Force -ErrorAction Stop
+            Invoke-WithRetry -What "moving Node.js into place" -Action { Move-Item -LiteralPath $extracted[0].FullName -Destination $NodeRoot -Force -ErrorAction Stop }
 
             if (-not (Test-Path -LiteralPath $nodeExe)) {
                 throw "node.exe not found at $nodeExe after extraction"
@@ -1511,7 +2040,7 @@ if ($DryRun) {
     Write-Log -Message "[DRY RUN] Would run npm install + npm run build in $WebNextDir" -Level "Info"
 } elseif (-not (Test-Path -LiteralPath (Join-Path $WebNextDir "package.json"))) {
     Write-Log -Message "No web-next/package.json under $RepoPath -- skipping the SPA build" -Level "Warn"
-} elseif ((Test-Path -LiteralPath $WebDistIndex) -and -not $RebuildWeb) {
+} elseif ((Test-Path -LiteralPath $WebDistIndex) -and -not $RebuildWeb -and -not $script:RepairRebuildWeb) {
     Write-Log -Message "SPA already built ($WebDistIndex) -- re-run with -RebuildWeb to force" -Level "Success"
 } else {
     # npm.cmd sits at the ROOT of the Windows Node archive, next to node.exe.
@@ -1742,11 +2271,11 @@ if ($DryRun) {
         $existingIsHidden = [bool]($existingTask -and @($existingTask.Actions | Where-Object {
             (Split-Path -Leaf ([string]$_.Execute).Trim('"')) -match '(?i)^wscript(\.exe)?$'
         }).Count)
-        if ($existingTask -and $existingIsHidden) {
-            Write-Log -Message "Scheduled task $taskName already exists (state: $($existingTask.State))" -Level "Info"
+        $serveCmd = Get-Command corvinos-serve -ErrorAction SilentlyContinue
+        if ($existingTask -and $existingIsHidden -and -not $serveCmd) {
+            Write-Log -Message "Scheduled task $taskName already exists (state: $($existingTask.State)); corvinos-serve is not on PATH, so it cannot be refreshed" -Level "Info"
             $autostartReady = $true
         } else {
-            $serveCmd = Get-Command corvinos-serve -ErrorAction SilentlyContinue
             if (-not $serveCmd) {
                 throw "corvinos-serve not on PATH; cannot build a task action"
             }
@@ -1755,7 +2284,15 @@ if ($DryRun) {
             # install does not have, so it failed every time.
             # --no-browser: the task exists to keep the console SERVING across
             # logons. Without it, every single logon hijacks the default browser.
+            # Always rewritten: the wrapper bakes in the exe path, the port and CORVIN_HOME of THIS run.
             $action = New-HiddenConsoleAction -TaskName $taskName -ExePath $serveCmd.Source -ServePort $Port
+            if ($existingTask -and $existingIsHidden -and (Test-ScheduledTaskActionCurrent -Existing $existingTask -Wanted $action)) {
+                Write-Log -Message "Scheduled task $taskName already exists and is current (state: $($existingTask.State)); launcher refreshed" -Level "Info"
+                $autostartReady = $true
+            } else {
+            if ($existingTask) {
+                Write-Log -Message "Scheduled task $taskName points at a stale launcher -- re-registering it" -Level "Warn"
+            }
             $trigger = New-ScheduledTaskTrigger -AtLogOn -User "$env:USERDOMAIN\$env:USERNAME"
             # -RunWithoutNetwork is not a New-ScheduledTaskSettingsSet
             # parameter and made this call throw unconditionally.
@@ -1783,6 +2320,7 @@ if ($DryRun) {
             }
             Write-Log -Message "Scheduled task registered (hidden launcher): $taskPath$taskName" -Level "Success"
             $autostartReady = $true
+            }
         }
     } catch {
         # Non-fatal: group policy commonly blocks task registration.
@@ -1994,6 +2532,7 @@ if ($NoBrowser -or $NoStart) {
 
 # -----------------------------------------------------------------------------
 # Phase 14: Final verification
+# (loop variable is NOT called $check: PowerShell variables are case-insensitive and -Check is a switch parameter)
 # -----------------------------------------------------------------------------
 
 Write-Header "Phase 14: Final Verification"
@@ -2008,13 +2547,13 @@ $verificationChecks = @(
 )
 
 $allChecksPassed = $true
-foreach ($check in $verificationChecks) {
+foreach ($verification in $verificationChecks) {
     $result = $false
-    try { $result = [bool](& $check.Check) } catch { $result = $false }
+    try { $result = [bool](& $verification.Check) } catch { $result = $false }
     if ($result) {
-        Write-Log -Message "OK   $($check.Name)" -Level "Success"
+        Write-Log -Message "OK   $($verification.Name)" -Level "Success"
     } else {
-        Write-Log -Message "MISS $($check.Name)" -Level $(if ($DryRun) { "Info" } else { "Warn" })
+        Write-Log -Message "MISS $($verification.Name)" -Level $(if ($DryRun) { "Info" } else { "Warn" })
         $allChecksPassed = $false
     }
 }
@@ -2026,6 +2565,15 @@ if ($DryRun) {
 
 if (-not $allChecksPassed) {
     Stop-WithError "Installation finished but verification failed -- see the checks above" 1 "FAILED (verification)"
+}
+
+if ($Repair) {
+    Write-Header "Repair: diagnosing again"
+    $afterRepair = @(Get-InstallChecks)
+    $afterCounts = Write-InstallChecks -Results $afterRepair
+    if ($afterCounts.Fail -gt 0) {
+        Stop-WithError "Repair finished but $($afterCounts.Fail) check(s) still FAIL -- see above" 1 "FAILED (repair incomplete)"
+    }
 }
 
 # -----------------------------------------------------------------------------

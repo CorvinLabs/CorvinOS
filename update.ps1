@@ -227,6 +227,25 @@ function Remove-Tree {
 
 $SetupLockDir = Join-Path $env:TEMP "corvinos-setup.lock"
 $script:LockHeld = $false
+# A lock is stale when its owner cannot be running any more. Three ways a killed
+# run leaves one that the old "pid gone, or older than 2 h" rule kept for 2 hours:
+# the run died between creating the directory and writing its pid (no pid at all),
+# the pid was reused by an unrelated process (Windows recycles pids within
+# seconds), or the clock. A process that STARTED AFTER the lock was taken cannot
+# be its owner. KEEP THIS FUNCTION BYTE-IDENTICAL in install.ps1 and update.ps1.
+function Test-SetupLockStale {
+    $item = Get-Item -LiteralPath $SetupLockDir -ErrorAction SilentlyContinue
+    if (-not $item) { return $false }
+    $age = (Get-Date) - $item.LastWriteTime
+    if ($age.TotalHours -ge 2) { return $true }
+    $ownerPid = 0
+    try { $ownerPid = [int](Get-Content -LiteralPath (Join-Path $SetupLockDir "pid") -ErrorAction Stop | Select-Object -First 1) } catch { }
+    if ($ownerPid -le 0) { return ($age.TotalSeconds -ge 30) }
+    $owner = Get-Process -Id $ownerPid -ErrorAction SilentlyContinue
+    if (-not $owner) { return $true }
+    try { if ($owner.StartTime -gt $item.LastWriteTime.AddSeconds(5)) { return $true } } catch { }
+    return $false
+}
 function Enter-SetupLock {
     for ($i = 0; $i -lt 2; $i++) {
         try {
@@ -235,12 +254,7 @@ function Enter-SetupLock {
             $script:LockHeld = $true
             return $true
         } catch {
-            $ownerPid = 0
-            try { $ownerPid = [int](Get-Content -LiteralPath (Join-Path $SetupLockDir "pid") -ErrorAction Stop | Select-Object -First 1) } catch { }
-            $item = Get-Item -LiteralPath $SetupLockDir -ErrorAction SilentlyContinue
-            $old = $item -and ($item.CreationTime -lt (Get-Date).AddHours(-2))
-            $dead = ($ownerPid -gt 0) -and -not (Get-Process -Id $ownerPid -ErrorAction SilentlyContinue)
-            if (-not ($old -or $dead)) { return $false }
+            if (-not (Test-SetupLockStale)) { return $false }
             Remove-Item -LiteralPath $SetupLockDir -Recurse -Force -ErrorAction SilentlyContinue
         }
     }
@@ -251,6 +265,28 @@ function Exit-SetupLock {
         Remove-Item -LiteralPath $SetupLockDir -Recurse -Force -ErrorAction SilentlyContinue
         $script:LockHeld = $false
     }
+}
+
+# The CPU the machine really has, as Node's archive name spells it (arm64|x64|x86).
+# A shell started under x64/x86 emulation on Windows on ARM reports
+# PROCESSOR_ARCHITECTURE=AMD64 (or x86) -- trusting it would fetch an x64 Node
+# that runs only under emulation. So: the native env value wins when it says
+# ARM64 (PROCESSOR_ARCHITEW6432 is set for a 32-bit process on a 64-bit OS), then
+# .NET's OSArchitecture, then WMI (Win32_Processor.Architecture 12 = ARM64).
+# Any ONE of them saying ARM64 is enough: no x64 machine reports ARM64.
+# KEEP THIS FUNCTION BYTE-IDENTICAL in install.ps1 and update.ps1.
+function Get-NativeWindowsArch {
+    $envArch = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
+    if ($envArch -eq "ARM64") { return "arm64" }
+    try {
+        if ([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString() -eq "Arm64") { return "arm64" }
+    } catch { }
+    try {
+        $cpu = @(Get-CimInstance -ClassName Win32_Processor -ErrorAction Stop | Where-Object { $_.Architecture -eq 12 })
+        if ($cpu.Count -gt 0) { return "arm64" }
+    } catch { }
+    if ([Environment]::Is64BitOperatingSystem) { return "x64" }
+    return "x86"
 }
 
 # -----------------------------------------------------------------------------
@@ -577,7 +613,8 @@ $Dist = Join-Path $Web "dist"
 Write-Step "[2/6] Source ($Kind): $Src"
 
 $HaveGit = [bool](Get-Command git -ErrorAction SilentlyContinue)
-function Invoke-Git { param([string[]]$GitArgs) return (Invoke-Native -Exe "git" -Arguments (@("-C", $Src) + $GitArgs)) }
+# core.longpaths: a checkout deep in the profile (or with a long user name) passes MAX_PATH on NTFS even where git itself copes; per command, never written to the user's git config.
+function Invoke-Git { param([string[]]$GitArgs) return (Invoke-Native -Exe "git" -Arguments (@("-c", "core.longpaths=true", "-C", $Src) + $GitArgs)) }
 function Get-Rev {
     if (-not $HaveGit -or -not (Test-Path -LiteralPath (Join-Path $Src ".git"))) { return "" }
     if ((Invoke-Git @("rev-parse", "HEAD")) -ne 0) { return "" }
@@ -623,7 +660,7 @@ function Update-Managed {
         $null = New-Item -ItemType Directory -Path $parent -Force -ErrorAction SilentlyContinue
         $ok = Invoke-Retry 3 {
             $null = Remove-Tree "$Src.tmp"
-            (Invoke-Native -Exe "git" -Arguments @("clone", "-q", "--depth", "1", "--branch", $Branch, "$RepoUrl.git", "$Src.tmp")) -eq 0
+            (Invoke-Native -Exe "git" -Arguments @("-c", "core.longpaths=true", "clone", "-q", "--depth", "1", "--branch", $Branch, "$RepoUrl.git", "$Src.tmp")) -eq 0
         }
         if ($ok) {
             Move-Item -LiteralPath "$Src.tmp" -Destination $Src -ErrorAction SilentlyContinue
@@ -786,7 +823,7 @@ $NodeVersion = if (Test-Path -LiteralPath $nvmrc) { ((Get-Content -LiteralPath $
 if (-not (Test-Path -LiteralPath $NodeExe) -and (Test-Path -LiteralPath (Join-Path $Web "package.json"))) {
     # Local runtime missing (profile reset on a non-persistent VDI): fetch it
     # exactly as install.ps1 does.
-    $arch = if ($env:PROCESSOR_ARCHITECTURE -eq "ARM64") { "arm64" } elseif ($env:PROCESSOR_ARCHITECTURE -eq "x86" -and -not $env:PROCESSOR_ARCHITEW6432) { "x86" } else { "x64" }
+    $arch = Get-NativeWindowsArch
     $nodeZip = Join-Path $LogDir "node.zip"
     $nodeStage = Join-Path $LogDir "node-stage"
     if (Invoke-Retry 3 { Invoke-Download -Uri "https://nodejs.org/dist/v$NodeVersion/node-v$NodeVersion-win-$arch.zip" -OutFile $nodeZip }) {
