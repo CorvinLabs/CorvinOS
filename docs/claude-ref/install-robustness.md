@@ -1,6 +1,6 @@
 # Install robustness: `--check`, convergence, `--repair`
 
-Scope: the contract below holds on every system. `install.sh` serves Linux (systemd user units) and macOS (launchd); Windows has its own installer `install.ps1` with `-Check` / `-Repair` and the same vocabulary. Decision record: ADR-2347 (Corvin-Knowledge, `corvin_decisions/decisions/ADR-2347-installer-self-healing-contract-read-only-check-convergent.md`, uid `01M9V8WXYQFA1VKKM6C8XBQMCZ`; should the number change when branches merge, `kb show` resolves the uid and the former id).
+Scope: the contract below holds on every system. `install.sh` serves Linux (systemd user units) and macOS (launchd); Windows has its own installer `install.ps1` with `-Check` / `-Repair` and the same vocabulary. Decision record: ADR-2347 (Corvin-Knowledge, `corvin_decisions/decisions/ADR-2347-installer-self-healing-contract-read-only-check-convergent.md`, uid `01M9VFN9N2YW7AEXFG2P9PGJ6S`; should the number change when branches merge, `kb show` resolves the uid and the former id).
 
 ## Contract
 
