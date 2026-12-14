@@ -71,7 +71,7 @@ class Box:
         full = ("export HOME=/home/tester; " if root else "") + f'CK="{self.ck}"; ' + PRELUDE + cmd
         try:
             p = subprocess.run([CHAOS, "exroot" if root else "ex", self.name, full],
-                               capture_output=True, text=True, timeout=timeout)
+                               capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout)
             return p.returncode, (p.stdout or "") + (p.stderr or "")
         except subprocess.TimeoutExpired as e:
             return 124, ((e.stdout or b"").decode("utf-8", "replace") if isinstance(e.stdout, bytes) else (e.stdout or "")) + "\n[harness] TIMEOUT"
