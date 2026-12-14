@@ -228,14 +228,14 @@ C="$CH/tenants/_default/global/forge/audit.jsonl"; [ -f "$C" ] && echo "CHAIN $(
 def data_before(box: Box) -> dict:
     box.sh(DATA_PLANT)
     rc, out = box.sh(DATA_STATE + 'C="$CH/tenants/_default/global/forge/audit.jsonl"; N=$(wc -c < "$C" 2>/dev/null || echo 0); echo "HEAD $N $(head -c $N "$C" 2>/dev/null | sha256sum | cut -d" " -f1)"')
-    files = [l for l in out.splitlines() if re.match(r"^[0-9a-f]{64}\s", l)]
+    files = [l.split()[0] for l in out.splitlines() if re.match(r"^[0-9a-f]{64}\s", l)]  # hashes only: a moved checkout changes the path
     head = (re.findall(r"HEAD (\d+) ([0-9a-f]{64})", out) or [("0", "")])[-1]
     return {"files": files, "chain_n": int(head[0]), "chain_head": head[1]}
 
 
 def data_intact(box: Box, before: dict, res: Result):
     rc, out = box.sh(DATA_STATE + f'C="$CH/tenants/_default/global/forge/audit.jsonl"; echo "HEAD {before["chain_n"]} $(head -c {before["chain_n"]} "$C" 2>/dev/null | sha256sum | cut -d" " -f1)"; echo "NOW $(wc -c < "$C" 2>/dev/null || echo 0)"')
-    files = [l for l in out.splitlines() if re.match(r"^[0-9a-f]{64}\s", l)]
+    files = [l.split()[0] for l in out.splitlines() if re.match(r"^[0-9a-f]{64}\s", l)]  # hashes only: a moved checkout changes the path
     head = (re.findall(r"HEAD (\d+) ([0-9a-f]{64})", out) or [("0", "")])[-1]
     now = int((re.findall(r"NOW (\d+)", out) or ["0"])[-1])
     ok = files == before["files"] and head[1] == before["chain_head"] and now >= before["chain_n"]
