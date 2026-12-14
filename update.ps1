@@ -227,6 +227,25 @@ function Remove-Tree {
 
 $SetupLockDir = Join-Path $env:TEMP "corvinos-setup.lock"
 $script:LockHeld = $false
+# A lock is stale when its owner cannot be running any more. Three ways a killed
+# run leaves one that the old "pid gone, or older than 2 h" rule kept for 2 hours:
+# the run died between creating the directory and writing its pid (no pid at all),
+# the pid was reused by an unrelated process (Windows recycles pids within
+# seconds), or the clock. A process that STARTED AFTER the lock was taken cannot
+# be its owner. KEEP THIS FUNCTION BYTE-IDENTICAL in install.ps1 and update.ps1.
+function Test-SetupLockStale {
+    $item = Get-Item -LiteralPath $SetupLockDir -ErrorAction SilentlyContinue
+    if (-not $item) { return $false }
+    $age = (Get-Date) - $item.LastWriteTime
+    if ($age.TotalHours -ge 2) { return $true }
+    $ownerPid = 0
+    try { $ownerPid = [int](Get-Content -LiteralPath (Join-Path $SetupLockDir "pid") -ErrorAction Stop | Select-Object -First 1) } catch { }
+    if ($ownerPid -le 0) { return ($age.TotalSeconds -ge 30) }
+    $owner = Get-Process -Id $ownerPid -ErrorAction SilentlyContinue
+    if (-not $owner) { return $true }
+    try { if ($owner.StartTime -gt $item.LastWriteTime.AddSeconds(5)) { return $true } } catch { }
+    return $false
+}
 function Enter-SetupLock {
     for ($i = 0; $i -lt 2; $i++) {
         try {
@@ -235,12 +254,7 @@ function Enter-SetupLock {
             $script:LockHeld = $true
             return $true
         } catch {
-            $ownerPid = 0
-            try { $ownerPid = [int](Get-Content -LiteralPath (Join-Path $SetupLockDir "pid") -ErrorAction Stop | Select-Object -First 1) } catch { }
-            $item = Get-Item -LiteralPath $SetupLockDir -ErrorAction SilentlyContinue
-            $old = $item -and ($item.CreationTime -lt (Get-Date).AddHours(-2))
-            $dead = ($ownerPid -gt 0) -and -not (Get-Process -Id $ownerPid -ErrorAction SilentlyContinue)
-            if (-not ($old -or $dead)) { return $false }
+            if (-not (Test-SetupLockStale)) { return $false }
             Remove-Item -LiteralPath $SetupLockDir -Recurse -Force -ErrorAction SilentlyContinue
         }
     }
