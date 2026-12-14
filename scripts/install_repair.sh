@@ -69,9 +69,10 @@ diagnose_git_state() {
   log_info "Diagnosing Git state…"
 
   # Check if we're in a git repo
+  # A ZIP download has no .git, a minimal system has no git: neither is a platform problem, and
+  # until now both made the installer stop here ("repair failed") before anything was installed.
   if ! git rev-parse --git-dir >/dev/null 2>&1; then
-    log_error "Not a git repository"
-    return 1
+    log_info "Not a git checkout (ZIP download, or git is not installed) - git state not checked"
   fi
 
   # Check if the rename is complete (new paths exist)

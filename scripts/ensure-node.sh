@@ -7,6 +7,11 @@
 
 set -eu
 
+# CA bundle / proxy spellings for curl, wget and Node (same file install.sh sources).
+_en_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck disable=SC1091
+[ -f "${_en_dir}/install_netenv.sh" ] && . "${_en_dir}/install_netenv.sh"
+
 # ─────────────────────────────────────────────────────────────────────────────
 # Configuration
 # ─────────────────────────────────────────────────────────────────────────────
@@ -41,8 +46,19 @@ esac
 case "${UNAME_M}" in
     x86_64)  ARCH="x64" ;;
     arm64|aarch64) ARCH="arm64" ;;
-    *)       echo "Error: unsupported architecture: $UNAME_M" >&2; exit 1 ;;
+    *)       echo "Error: unsupported architecture: $UNAME_M (nodejs.org publishes Linux/macOS builds for x86_64 and arm64 only; install Node.js 20+ from your distribution)" >&2; exit 1 ;;
 esac
+
+# nodejs.org's Linux builds are glibc only: on musl (Alpine) the binary does not even start
+# ("not found" for the dynamic loader). Say so instead of installing a runtime that cannot run.
+if [ "${PLATFORM}" = "linux" ]; then
+    for _musl in /lib/ld-musl-*.so.1; do
+        if [ -e "${_musl}" ] && [ ! -e /lib64/ld-linux-x86-64.so.2 ] && [ ! -e /lib/ld-linux-aarch64.so.1 ]; then
+            echo "Error: this system uses musl libc (Alpine): the official Node.js builds need glibc. Install Node.js 20+ from your distribution (apk add nodejs npm) and re-run; CorvinOS itself needs a glibc distribution (see docs/claude-ref/install-platforms-linux.md)." >&2
+            exit 1
+        fi
+    done
+fi
 
 NODE_FILENAME="node-v${NODE_VERSION}-${PLATFORM}-${ARCH}"
 # nodejs.org ships every build as .tar.xz AND .tar.gz. A minimal Debian/Ubuntu
@@ -111,27 +127,31 @@ fi
 _log "Downloading Node.js from ${DOWNLOAD_URL} ..."
 
 # Create temp directory
-_tmp_dir=$(mktemp -d) || _fail "mktemp failed"
+_tmp_dir=$(mktemp -d) || _fail "mktemp -d failed in ${TMPDIR:-/tmp} (unwritable or full: set TMPDIR to a directory you own with ~300 MB free)"
 trap "rm -rf '$_tmp_dir'" EXIT
 
 _archive="${_tmp_dir}/${NODE_FILENAME}.${ARCHIVE_EXT}"
 _sums="${_tmp_dir}/SHASUMS256.txt"
 
-_download() {  # _download URL DEST
+_download() {  # _download URL DEST - the reason of a failure stays in ${_tmp_dir}/dl.err
     if command -v curl >/dev/null 2>&1; then
-        curl -fsSL --max-time 300 -o "$2" "$1" 2>/dev/null
+        curl -fsSL --connect-timeout 20 --max-time 300 -o "$2" "$1" 2>"${_tmp_dir}/dl.err"
     elif command -v wget >/dev/null 2>&1; then
-        wget -qO "$2" "$1" 2>/dev/null
+        wget -qO "$2" -T 60 "$1" 2>"${_tmp_dir}/dl.err"
     else
         _fail "curl or wget required (not found)"
     fi
 }
-_download "${DOWNLOAD_URL}" "${_archive}" || _fail "Failed to download from ${DOWNLOAD_URL}"
+_dl_fail() {  # _dl_fail URL - name the URL, the tool's own reason and the usual remedies
+    _reason="$(tail -n 2 "${_tmp_dir}/dl.err" 2>/dev/null | tr '\n' ' ')"
+    _fail "Failed to download $1 ${_reason:+(${_reason% })}. Behind a proxy set HTTPS_PROXY; with a TLS-inspecting proxy set SSL_CERT_FILE to its CA bundle."
+}
+_download "${DOWNLOAD_URL}" "${_archive}" || _dl_fail "${DOWNLOAD_URL}"
 [ -f "${_archive}" ] || _fail "Download resulted in no file"
 
 # Verify against the release's SHASUMS256.txt (fail-closed: no checksum file,
 # no tool to hash with, or a mismatch all stop here with nothing extracted).
-_download "${SHASUMS_URL}" "${_sums}" || _fail "Failed to download ${SHASUMS_URL} (needed to verify the Node.js archive)"
+_download "${SHASUMS_URL}" "${_sums}" || _dl_fail "${SHASUMS_URL}"
 _want="$(grep -E "[[:space:]](\./)?${NODE_FILENAME}\.${ARCHIVE_EXT}\$" "${_sums}" 2>/dev/null | awk '{print $1}' | head -1)"
 [ -n "${_want}" ] || _fail "no entry for ${NODE_FILENAME}.${ARCHIVE_EXT} in ${SHASUMS_URL}"
 _got="$(_sha256_of "${_archive}")"
@@ -151,7 +171,7 @@ _stage="${CORVIN_HOME}/.node-stage.$$"
 mkdir -p "${_stage}" || _fail "Cannot create ${_stage}"
 # -xf autodetects gzip and xz; the archive format was chosen above to match the
 # decompressor this system has.
-tar -xf "${_archive}" -C "${_stage}" || { rm -rf "${_stage}"; _fail "tar extraction failed (disk full?)"; }
+tar -xf "${_archive}" -C "${_stage}" || { rm -rf "${_stage}"; _fail "tar extraction failed (disk full? the archive is in ${_tmp_dir} on the filesystem of TMPDIR=${TMPDIR:-/tmp}, it is unpacked into ${_stage}; keep ~300 MB free on both)"; }
 _extract_tmp="${_stage}/${NODE_FILENAME}"
 [ -d "${_extract_tmp}" ] || { rm -rf "${_stage}"; _fail "Extraction directory not found"; }
 _new_version="$("${_extract_tmp}/bin/node" --version 2>/dev/null || true)"

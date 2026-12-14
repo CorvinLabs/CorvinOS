@@ -20,6 +20,7 @@ class PkgMgr(str, Enum):
     APT = "apt"
     DNF = "dnf"
     PACMAN = "pacman"
+    ZYPPER = "zypper"
     BREW = "brew"
     WINGET = "winget"
     NONE = "none"
@@ -90,9 +91,11 @@ def detect() -> PlatformInfo:
         info.pkg_mgr = PkgMgr.DNF
     elif _cmd_exists("pacman"):
         info.pkg_mgr = PkgMgr.PACMAN
+    elif _cmd_exists("zypper"):
+        info.pkg_mgr = PkgMgr.ZYPPER
     else:
         info.warnings.append(
-            "No known package manager (apt/dnf/pacman) — "
+            "No known package manager (apt/dnf/pacman/zypper) — "
             "you may need to install tools manually."
         )
 
@@ -131,6 +134,7 @@ def pkg_install(info: PlatformInfo, *packages: str) -> bool:
         PkgMgr.APT:    [*sudo, "apt-get", "install", "-y", "-q"],
         PkgMgr.DNF:    [*sudo, "dnf", "install", "-y"],
         PkgMgr.PACMAN: [*sudo, "pacman", "-S", "--noconfirm", "--needed"],
+        PkgMgr.ZYPPER: [*sudo, "zypper", "--non-interactive", "install"],
         PkgMgr.BREW:   ["brew", "install"],
         PkgMgr.WINGET: ["winget", "install", "--silent"],
     }
@@ -151,6 +155,7 @@ def _manual_cmd(pkg_mgr: PkgMgr, packages: tuple[str, ...]) -> list[str]:
         PkgMgr.APT:    ["sudo", "apt-get", "install", "-y"],
         PkgMgr.DNF:    ["sudo", "dnf", "install", "-y"],
         PkgMgr.PACMAN: ["sudo", "pacman", "-S", "--needed"],
+        PkgMgr.ZYPPER: ["sudo", "zypper", "install"],
     }.get(pkg_mgr, [])
     return base + list(packages)
 
@@ -163,6 +168,11 @@ def _cmd_exists(name: str) -> bool:
             check=False,
         )
         return result.returncode == 0
+    except FileNotFoundError:
+        # Fedora/RHEL/Arch/openSUSE container and minimal images ship no `which` binary: every
+        # package manager then read as "not installed". Ask PATH directly.
+        import shutil
+        return shutil.which(name) is not None
     except Exception:
         return False
 
