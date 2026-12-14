@@ -171,3 +171,246 @@ def test_scheduled_task_with_a_stale_launcher_is_not_adopted() -> None:
     out = json.loads(run_ps(_TASK_BODY.replace("%SCRIPT%", str(REPO / "install.ps1"))))
     assert out == {"same": True, "case_insensitive": True, "moved_checkout": False,
                    "visible_legacy_task": False, "no_action": False}
+
+
+# --------------------------------------------------------------------------- whole-script runs: -Check / -Repair
+#
+# install.ps1 itself is executed under pwsh 7 on Linux against a fake Windows
+# profile. PowerShell 7 on Linux turns the backslashes of a Join-Path child into
+# '/', so the fixture builds exactly the paths the script composes (pj below) and
+# the script runs unmodified.
+
+_WRAPPER = r'''
+param([string]$Script, [string]$Sandbox, [string]$ArgsJson = '{}')
+$ErrorActionPreference = 'Stop'
+$env:HOME = $Sandbox; $env:USERPROFILE = $Sandbox
+$env:APPDATA = Join-Path $Sandbox 'AppData'; $env:LOCALAPPDATA = Join-Path $Sandbox 'Local'
+$env:TEMP = Join-Path $Sandbox 'Temp'; $env:TMP = $env:TEMP; $env:USERNAME = 'tester'; $env:USERDOMAIN = 'BOX'
+foreach ($n in 'CORVIN_HOME','HTTPS_PROXY','https_proxy','HTTP_PROXY','http_proxy') { Remove-Item "Env:$n" -ErrorAction SilentlyContinue }
+$global:TaskFile = Join-Path $env:FAKE_LOG 'task.json'
+function Get-CimInstance { param($ClassName, $Filter) [pscustomobject]@{ Caption = 'stub'; Version = '10.0.22631'; Architecture = 9 } }
+function Invoke-CimMethod { [pscustomobject]@{ ReturnValue = 0; User = 'tester'; Domain = 'BOX' } }
+function Get-Process { param($Id, $ErrorAction) @() }
+function Stop-Process { }
+function taskkill.exe { }
+function Get-NetTCPConnection { @() }
+function Invoke-WebRequest { throw 'offline (stub)' }
+function Unblock-File { process { } }
+function New-ScheduledTaskAction { param($Execute, $Argument) [pscustomobject]@{ Execute = $Execute; Arguments = $Argument } }
+function New-ScheduledTaskTrigger { param([switch]$AtLogOn, $User) [pscustomobject]@{ User = $User } }
+function New-ScheduledTaskSettingsSet { param([switch]$Hidden, [switch]$AllowStartIfOnBatteries, [switch]$DontStopIfGoingOnBatteries, [switch]$StartWhenAvailable, $MultipleInstances, $ExecutionTimeLimit) [pscustomobject]@{} }
+function Register-ScheduledTask { param($TaskName, $TaskPath, $Action, $Trigger, $Settings, [switch]$Force)
+    @{ name = $TaskName; execute = $Action.Execute; arguments = $Action.Arguments } | ConvertTo-Json | Set-Content -LiteralPath $global:TaskFile
+    Add-Content -LiteralPath (Join-Path $env:FAKE_LOG 'task.registrations') -Value $TaskName }
+function Get-ScheduledTask { param($TaskName, $TaskPath)
+    if (-not (Test-Path -LiteralPath $global:TaskFile)) { return $null }
+    $t = Get-Content -LiteralPath $global:TaskFile -Raw | ConvertFrom-Json
+    if ($t.name -ne $TaskName) { return $null }
+    [pscustomobject]@{ State = 'Ready'; Principal = [pscustomobject]@{ UserId = 'tester' }
+        Actions = @([pscustomobject]@{ Execute = $t.execute; Arguments = $t.arguments }) } }
+$splat = @{}
+(ConvertFrom-Json $ArgsJson).psobject.Properties | ForEach-Object { $splat[$_.Name] = if ($_.Value -is [bool]) { [switch]$_.Value } else { $_.Value } }
+& $Script @splat
+exit $LASTEXITCODE
+'''
+
+_FAKE_UV = r'''#!/bin/sh
+echo "$@" >> "$FAKE_LOG/uv.calls"
+if [ "$1" = "--version" ]; then echo "uv 0.12.9 (fake)"; exit 0; fi
+if [ "$1" = "tool" ] && [ "$2" = "install" ]; then
+  for a; do case "$a" in *\[browser\]) repo="${a%\[browser\]}";; esac; done
+  rm -rf "$FAKE_TOOLDIR"; mkdir -p "$FAKE_TOOLDIR/Scripts"
+  printf '#!/bin/sh\necho Python 3.12.0\n' > "$FAKE_TOOLDIR/Scripts/python.exe"; chmod 755 "$FAKE_TOOLDIR/Scripts/python.exe"
+  printf 'requirements = [{ name = "corvinos", editable = "%s" }]\n' "$repo" > "$FAKE_TOOLDIR/uv-receipt.toml"
+fi
+exit 0
+'''
+
+
+def pj(*parts: str) -> str:
+    """Join the way PowerShell 7's Join-Path does on Linux: '/' between, backslashes in the child turned into '/'."""
+    out = parts[0]
+    for p in parts[1:]:
+        out = out.rstrip("/") + "/" + p.replace("\\", "/")
+    return out
+
+
+def _exe(path: str, body: str) -> None:
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
+    Path(path).write_text("#!/bin/sh\n" + body + "\n", encoding="utf-8")
+    os.chmod(path, 0o755)
+
+
+class Box:
+    """A fake Windows profile + a copy of the checkout's scripts, healthy by default."""
+
+    def __init__(self, tmp: Path) -> None:
+        self.tmp = tmp
+        self.sb = str(tmp / "sb")
+        self.repo = str(tmp / "repo")
+        self.log = str(tmp / "log")
+        self.fakebin = str(tmp / "fakebin")
+        self.appdata = pj(self.sb, "AppData")
+        self.uvbin = pj(self.sb, ".local\\bin")
+        self.tooldir = pj(self.appdata, "uv\\tools\\corvinos")
+        self.home = pj(self.repo, ".corvin")
+        self.web = pj(self.repo, "core\\console\\corvin_console\\web-next")
+        for d in (self.sb, self.log, self.fakebin, pj(self.sb, "Temp"), self.appdata, pj(self.sb, "Local")):
+            Path(d).mkdir(parents=True, exist_ok=True)
+        Path(self.repo, "scripts").mkdir(parents=True)
+        for f in (".corvin_repo", "install.sh", "package.json"):
+            Path(self.repo, f).write_text("", encoding="utf-8")
+        Path(self.repo, "pyproject.toml").write_text("[project]\n", encoding="utf-8")
+        Path(self.repo, ".nvmrc").write_text("v24.18.0\n", encoding="utf-8")
+        for f in ("install.ps1", "update.ps1"):
+            shutil.copy(REPO / f, self.repo)
+        _exe(pj(self.fakebin, "uv"), _FAKE_UV.split("\n", 1)[1])
+        for exe in ("corvinos", "corvinos-serve"):
+            _exe(pj(self.fakebin, exe), "exit 0")
+        self.make_healthy()
+
+    # -- pieces ------------------------------------------------------------------------------
+    def make_healthy(self) -> None:
+        _exe(pj(self.uvbin, "uv.exe"), 'echo "uv 0.12.9 (fake)"')
+        _exe(pj(self.uvbin, "corvinos-serve.exe"), "exit 0")
+        Path(self.home).mkdir(parents=True, exist_ok=True)
+        _exe(pj(self.home, "node", "node.exe"), 'echo "v24.18.0"')
+        self.make_tool(self.repo)
+        Path(pj(self.web, "dist\\assets")).mkdir(parents=True, exist_ok=True)
+        Path(pj(self.web, "package.json")).write_text("{}", encoding="utf-8")
+        Path(pj(self.web, "dist\\index.html")).write_text('<div id="root"></div><script src="/console/assets/index-abc.js"></script>', encoding="utf-8")
+        Path(pj(self.web, "dist\\assets\\index-abc.js")).write_text("//", encoding="utf-8")
+
+    def make_tool(self, editable: str, python_ok: bool = True) -> None:
+        shutil.rmtree(self.tooldir, ignore_errors=True)
+        Path(self.tooldir).mkdir(parents=True)
+        _exe(pj(self.tooldir, "Scripts\\python.exe"), "echo Python 3.12.0" if python_ok else "exit 3")
+        Path(pj(self.tooldir, "uv-receipt.toml")).write_text(
+            'requirements = [{ name = "corvinos", editable = "%s" }]\n' % editable.replace("\\", "\\\\"), encoding="utf-8")
+
+    # -- running -----------------------------------------------------------------------------
+    def run(self, **switches) -> tuple[int, str]:
+        wrapper = self.tmp / "wrapper.ps1"
+        wrapper.write_text(_WRAPPER, encoding="utf-8")
+        env = {"PATH": f"/usr/bin:/bin:{self.fakebin}", "FAKE_LOG": self.log, "FAKE_TOOLDIR": self.tooldir,
+               "LANG": "C.UTF-8", "TERM": "dumb", "NO_COLOR": "1"}
+        args = {"Port": 18999, "NoBrowser": True, **switches}
+        r = subprocess.run([_pwsh(), "-NoProfile", "-NonInteractive", "-File", str(wrapper),
+                            "-Script", pj(self.repo, "install.ps1"), "-Sandbox", self.sb, "-ArgsJson", json.dumps(args)],
+                           capture_output=True, text=True, env=env, timeout=300)
+        return r.returncode, r.stdout + r.stderr
+
+    def snapshot(self) -> dict[str, tuple[int, int]]:
+        snap = {}
+        for root in (self.repo, self.sb):
+            for p in Path(root).rglob("*"):
+                rel = str(p)
+                if "/Temp/" in rel or rel.endswith("/Temp"):
+                    continue
+                st = p.lstat()
+                snap[rel] = (st.st_size, int(st.st_mtime_ns))
+        return snap
+
+
+@pytest.fixture()
+def box(tmp_path: Path) -> Box:
+    return Box(tmp_path)
+
+
+def _status(out: str, name: str) -> str:
+    import re
+    m = re.search(r"^\s*\[(ok|warn|FAIL)\]\s+" + re.escape(name) + ":", out, re.M)
+    assert m, f"no check line for {name!r} in:\n{out}"
+    return m.group(1)
+
+
+def test_check_on_a_healthy_install_exits_0_and_changes_nothing(box: Box) -> None:
+    before = box.snapshot()
+    code, out = box.run(Check=True)
+    assert code == 0, out
+    for name in ("corvin_home", "uv", "tool_venv", "tool_editable_path", "serve_command", "node", "spa_build"):
+        assert _status(out, name) == "ok", (name, out)
+    assert box.snapshot() == before, "-Check must be read-only"
+
+
+def test_check_names_a_dangling_venv(box: Box) -> None:
+    box.make_tool(box.repo, python_ok=False)
+    code, out = box.run(Check=True)
+    assert code == 1, out
+    assert _status(out, "tool_venv") == "FAIL" and "dangling" in out
+
+
+def test_check_names_a_moved_checkout(box: Box) -> None:
+    box.make_tool("/somewhere/else/CorvinOS")
+    code, out = box.run(Check=True)
+    assert code == 1, out
+    assert _status(out, "tool_editable_path") == "FAIL" and "/somewhere/else/CorvinOS" in out
+
+
+def test_check_names_a_missing_node_and_a_half_built_frontend(box: Box) -> None:
+    os.remove(pj(box.home, "node", "node.exe"))
+    os.remove(pj(box.web, "dist\\assets\\index-abc.js"))
+    code, out = box.run(Check=True)
+    assert code == 1, out
+    assert _status(out, "node") == "FAIL" and _status(out, "spa_build") == "FAIL" and "half-finished" in out
+
+
+def test_check_and_repair_together_are_refused(box: Box) -> None:
+    code, out = box.run(Check=True, Repair=True)
+    assert code == 2 and "exclude each other" in out
+
+
+def test_repair_rebuilds_dangling_venv_and_foreign_checkout_and_keeps_user_data(box: Box) -> None:
+    box.make_tool("/somewhere/else/CorvinOS", python_ok=False)
+    # user data that a repair must never touch
+    keep = {
+        pj(box.home, "tenants/_default/global/forge/audit.jsonl"): '{"hash":"a"}\n',
+        pj(box.home, "tenants/_default/session_ledger/c/1/ledger.jsonl"): '{"user_text":"hi"}\n',
+        pj(box.home, "tenants/_default/tenant.corvin.yaml"): "spec: {}\n",
+    }
+    for p, text in keep.items():
+        Path(p).parent.mkdir(parents=True, exist_ok=True)
+        Path(p).write_text(text, encoding="utf-8")
+    code, out = box.run(Repair=True, NoStart=True)
+    assert code == 0, out
+    # the tool environment was rebuilt from THIS checkout by uv, the old receipt was backed up first
+    receipt = Path(pj(box.tooldir, "uv-receipt.toml")).read_text(encoding="utf-8")
+    assert box.repo in receipt and "/somewhere/else" not in receipt
+    backups = list(Path(box.home, "backups").glob("install-repair-*/uv-receipt.toml"))
+    assert len(backups) == 1 and "/somewhere/else/CorvinOS" in backups[0].read_text(encoding="utf-8")
+    assert "tool install" in Path(box.log, "uv.calls").read_text(encoding="utf-8")
+    # data untouched
+    for p, text in keep.items():
+        assert Path(p).read_text(encoding="utf-8") == text
+    # and a second check now passes
+    code2, out2 = box.run(Check=True)
+    assert code2 == 0, out2
+
+
+def test_rerunning_install_on_a_healthy_install_is_convergent(box: Box) -> None:
+    code, out = box.run(NoStart=True)
+    assert code == 0, out
+    first = Path(box.log, "task.registrations").read_text(encoding="utf-8").split()
+    snap = box.snapshot()
+    code, out = box.run(NoStart=True)
+    assert code == 0, out
+    # the second run finds the autostart task current: no re-registration
+    assert Path(box.log, "task.registrations").read_text(encoding="utf-8").split() == first
+    assert "already exists and is current" in out
+    tree = {k for k in box.snapshot()} - set(snap)
+    assert not [k for k in tree if "backups" in k], tree
+
+
+def test_a_stale_autostart_task_is_reregistered_and_repair_backs_the_old_launcher_up(box: Box) -> None:
+    code, out = box.run(NoStart=True)
+    assert code == 0, out
+    # the checkout moved: the registered task still points at the old launcher
+    Path(box.log, "task.json").write_text(json.dumps(
+        {"name": "CorvinOS-AutoRestart", "execute": "wscript.exe", "arguments": '//B "D:\\old\\.corvin\\bin\\CorvinOS-AutoRestart.vbs"'}), encoding="utf-8")
+    code, out = box.run(Check=True)
+    assert code == 1 and _status(out, "autostart_task") == "FAIL", out
+    code, out = box.run(Repair=True, NoStart=True)
+    assert code == 0, out
+    assert "points at a stale launcher" in out
+    assert len(Path(box.log, "task.registrations").read_text(encoding="utf-8").split()) == 2
+    assert list(Path(box.home, "backups").glob("install-repair-*/CorvinOS-AutoRestart.vbs"))
