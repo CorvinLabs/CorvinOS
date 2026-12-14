@@ -126,13 +126,13 @@ _sha256_of() {
 # install.sh still exited 2 "did not come up", and the Claude Code download
 # was skipped as "install failed").
 _fetch() {  # _fetch URL DEST [max-seconds]
-    if command -v curl >/dev/null 2>&1; then curl -fsSL --max-time "${3:-300}" -o "$2" "$1"
+    if command -v curl >/dev/null 2>&1; then curl -fsSL --connect-timeout 20 --max-time "${3:-300}" -o "$2" "$1"
     elif command -v wget >/dev/null 2>&1; then wget -qO "$2" -T "${3:-300}" "$1"
     else return 1; fi
 }
 _http_code() {  # _http_code URL — the HTTP status, or "" when nothing answers
     if command -v curl >/dev/null 2>&1; then
-        curl -s -o /dev/null -m 3 -w '%{http_code}' "$1" 2>/dev/null || true
+        curl -s -o /dev/null --connect-timeout 3 -m 3 -w '%{http_code}' "$1" 2>/dev/null || true
     elif command -v wget >/dev/null 2>&1; then
         wget -q -T 3 -t 1 --server-response -O /dev/null "$1" 2>&1 | awk '/^  HTTP\//{c=$2} END{printf "%s", c}'
     fi
@@ -207,6 +207,12 @@ fi
 
 printf '\n%s — self-hosted, local-first AI operating system\n\n' "$(_bold 'CorvinOS installer')"
 
+# Can this machine install CorvinOS at all (libc, CPU, tar/gzip, HOME)? Decided before anything
+# is downloaded; the message names the fix. POSIX sh, so it also runs where bash is missing.
+if [ -f "$EDITABLE/scripts/install_preflight.sh" ]; then
+    sh "$EDITABLE/scripts/install_preflight.sh" || die "this system cannot install CorvinOS (see above)."
+fi
+
 # One installer/updater at a time: two concurrent `uv tool install --force`
 # runs corrupt the tool venv, two SPA builds race on dist/. mkdir is atomic on
 # every filesystem (flock is not on macOS). The lock records its owner's PID:
@@ -252,28 +258,32 @@ fi
 # with a company CA that only the OS trust store knows. uv and git honour the
 # system store with these; harmless where no proxy exists.
 export UV_NATIVE_TLS="${UV_NATIVE_TLS:-1}"
+# One CA bundle / proxy spelling reaches curl, git, uv and Node alike (scripts/install_netenv.sh).
+[ -f "$EDITABLE/scripts/install_netenv.sh" ] && . "$EDITABLE/scripts/install_netenv.sh"
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Phase 0: Ensure curl/wget for downloads
 # ─────────────────────────────────────────────────────────────────────────────
+_curl_hint="  Debian/Ubuntu: sudo apt-get install curl    Fedora/RHEL: sudo dnf install curl    Alpine: apk add curl
+  Arch: sudo pacman -S curl    openSUSE: sudo zypper install curl"
 if ! command -v curl >/dev/null 2>&1 && ! command -v wget >/dev/null 2>&1; then
     echo "  Installing curl (required for downloads) ..."
     if command -v apt-get >/dev/null 2>&1; then
         if [ "$(id -u 2>/dev/null || echo 1)" = "0" ]; then
-            apt-get update >/dev/null 2>&1 && apt-get install -y curl >/dev/null 2>&1
+            { apt-get update >/dev/null 2>&1 && apt-get install -y curl >/dev/null 2>&1; } || true
         else
-            command -v sudo >/dev/null 2>&1 && sudo apt-get update >/dev/null 2>&1 && sudo apt-get install -y curl >/dev/null 2>&1
+            { command -v sudo >/dev/null 2>&1 && sudo -n apt-get update >/dev/null 2>&1 && sudo -n apt-get install -y curl >/dev/null 2>&1; } || true
         fi
     elif command -v brew >/dev/null 2>&1; then
-        brew install curl >/dev/null 2>&1
-    elif command -v yum >/dev/null 2>&1; then
-        sudo yum install -y curl >/dev/null 2>&1
+        brew install curl >/dev/null 2>&1 || true
     else
-        die "curl or wget not found, and no package manager detected. Please install curl manually."
+        die "curl or wget not found. Install one and re-run:
+$_curl_hint"
     fi
 fi
 command -v curl >/dev/null 2>&1 || command -v wget >/dev/null 2>&1 \
-    || die "curl or wget still not available after install attempt"
+    || die "curl or wget is still not available. Install one and re-run:
+$_curl_hint"
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Phase 1: Bootstrap uv (brings its own Python)

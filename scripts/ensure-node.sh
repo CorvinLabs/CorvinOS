@@ -7,6 +7,11 @@
 
 set -eu
 
+# CA bundle / proxy spellings for curl, wget and Node (same file install.sh sources).
+_en_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck disable=SC1091
+[ -f "${_en_dir}/install_netenv.sh" ] && . "${_en_dir}/install_netenv.sh"
+
 # ─────────────────────────────────────────────────────────────────────────────
 # Configuration
 # ─────────────────────────────────────────────────────────────────────────────
@@ -119,7 +124,7 @@ _sums="${_tmp_dir}/SHASUMS256.txt"
 
 _download() {  # _download URL DEST
     if command -v curl >/dev/null 2>&1; then
-        curl -fsSL --max-time 300 -o "$2" "$1" 2>/dev/null
+        curl -fsSL --connect-timeout 20 --max-time 300 -o "$2" "$1" 2>/dev/null
     elif command -v wget >/dev/null 2>&1; then
         wget -qO "$2" "$1" 2>/dev/null
     else
