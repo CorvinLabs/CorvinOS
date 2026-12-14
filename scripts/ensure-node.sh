@@ -44,6 +44,32 @@ case "${UNAME_M}" in
     *)       echo "Error: unsupported architecture: $UNAME_M" >&2; exit 1 ;;
 esac
 
+if [ "${PLATFORM}" = "darwin" ]; then
+    # Rosetta: a shell (or terminal) started as x86_64 on an Apple-Silicon Mac
+    # makes `uname -m` say x86_64 although the machine is arm64. The native
+    # arm64 Node runs fine from such a shell and is far faster than the x64
+    # build under translation. hw.optional.arm64 is 1 on every Apple-Silicon Mac
+    # (translated or not) and does not exist on Intel.
+    if [ "${ARCH}" = "x64" ] && [ "$(sysctl -n hw.optional.arm64 2>/dev/null || echo 0)" = "1" ]; then
+        ARCH="arm64"
+    fi
+    # Node 24 binaries are built for macOS >= 13.5 (nodejs/node BUILDING.md);
+    # on macOS 12 they die in dyld. Node 22 LTS supports macOS >= 11 and builds
+    # the console just as well - take it there (Darwin 21 = macOS 12, 22 = 13).
+    _darwin_major="$(uname -r | cut -d. -f1)"
+    _macos_ver="$(sw_vers -productVersion 2>/dev/null || echo "")"
+    _legacy=0
+    case "${_macos_ver}" in
+        "") [ "${_darwin_major:-99}" -lt 22 ] && _legacy=1 ;;
+        10.*|11.*|12.*) _legacy=1 ;;
+        13.[0-4]|13.[0-4].*) _legacy=1 ;;
+    esac
+    if [ "${_legacy}" = "1" ]; then
+        NODE_VERSION="${CORVIN_NODE_LEGACY_MACOS_VERSION:-22.23.1}"
+        echo "  macOS ${_macos_ver:-(Darwin ${_darwin_major})} is older than 13.5 - using Node.js ${NODE_VERSION} (Node 24 needs macOS 13.5+)" >&2
+    fi
+fi
+
 NODE_FILENAME="node-v${NODE_VERSION}-${PLATFORM}-${ARCH}"
 # nodejs.org ships every build as .tar.xz AND .tar.gz. A minimal Debian/Ubuntu
 # (containers, cloud-minimal images) has no `xz`, and tar cannot extract .tar.xz
@@ -111,7 +137,8 @@ fi
 _log "Downloading Node.js from ${DOWNLOAD_URL} ..."
 
 # Create temp directory
-_tmp_dir=$(mktemp -d) || _fail "mktemp failed"
+# A template is mandatory: BSD/macOS mktemp rejects a bare `mktemp -d`.
+_tmp_dir=$(mktemp -d "${TMPDIR:-/tmp}/corvin-node.XXXXXX") || _fail "mktemp failed"
 trap "rm -rf '$_tmp_dir'" EXIT
 
 _archive="${_tmp_dir}/${NODE_FILENAME}.${ARCHIVE_EXT}"
@@ -149,6 +176,13 @@ command -v tar >/dev/null 2>&1 || _fail "tar not found (required for extraction)
 tar -xf "${_archive}" -C "${_tmp_dir}" || _fail "tar extraction failed"
 
 [ -d "${_extract_tmp}" ] || _fail "Extraction directory not found"
+
+# A tarball that went through a browser or a mail client carries Gatekeeper's
+# quarantine flag, and macOS then refuses to run the unsigned-by-us binaries.
+# curl never sets it; clearing it is a harmless no-op in that case.
+if [ "${PLATFORM}" = "darwin" ] && command -v xattr >/dev/null 2>&1; then
+    xattr -dr com.apple.quarantine "${_extract_tmp}" 2>/dev/null || true
+fi
 
 # Remove old node directory if it exists
 if [ -d "${NODE_ROOT}" ]; then
