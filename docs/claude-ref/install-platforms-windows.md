@@ -26,6 +26,7 @@ static of `WebRequest`, present on 5.1).
 | Where | Problem | Fix |
 |---|---|---|
 | `install.ps1`/`update.ps1` `Test-SetupLockStale` | a run killed between creating the lock directory and writing its pid blocked every later run for 2 h; a lock whose pid was reused by an unrelated process did the same | no pid and older than 30 s is stale; an owner that started after the lock was taken is not the owner |
+| `install.ps1` Phase 7, `update.ps1` Node fallback | an x64/x86-emulated shell on Windows on ARM reports `AMD64`, so the x64 Node zip was fetched (install) or chosen from `PROCESSOR_ARCHITECTURE` alone (update, no `PROCESSOR_ARCHITEW6432` ARM64 check) | one `Get-NativeWindowsArch` (env, then .NET `OSArchitecture`, then WMI `Win32_Processor.Architecture` 12) in both scripts |
 
 ## Not testable without real Windows (verified by reading only)
 

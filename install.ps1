@@ -323,6 +323,28 @@ function Exit-SetupLock {
     }
 }
 
+# The CPU the machine really has, as Node's archive name spells it (arm64|x64|x86).
+# A shell started under x64/x86 emulation on Windows on ARM reports
+# PROCESSOR_ARCHITECTURE=AMD64 (or x86) -- trusting it would fetch an x64 Node
+# that runs only under emulation. So: the native env value wins when it says
+# ARM64 (PROCESSOR_ARCHITEW6432 is set for a 32-bit process on a 64-bit OS), then
+# .NET's OSArchitecture, then WMI (Win32_Processor.Architecture 12 = ARM64).
+# Any ONE of them saying ARM64 is enough: no x64 machine reports ARM64.
+# KEEP THIS FUNCTION BYTE-IDENTICAL in install.ps1 and update.ps1.
+function Get-NativeWindowsArch {
+    $envArch = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
+    if ($envArch -eq "ARM64") { return "arm64" }
+    try {
+        if ([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString() -eq "Arm64") { return "arm64" }
+    } catch { }
+    try {
+        $cpu = @(Get-CimInstance -ClassName Win32_Processor -ErrorAction Stop | Where-Object { $_.Architecture -eq 12 })
+        if ($cpu.Count -gt 0) { return "arm64" }
+    } catch { }
+    if ([Environment]::Is64BitOperatingSystem) { return "x64" }
+    return "x86"
+}
+
 # AppLocker / WDAC / Software Restriction Policies on managed desktops block
 # executables in user-writable folders (TEMP, APPDATA, LOCALAPPDATA, .local\bin)
 # -- exactly where uv, the uv-managed Python and the local Node.js live. The
@@ -1301,10 +1323,9 @@ $nodeVersion = if (Test-Path -LiteralPath $nvmrcPath) {
 } else {
     $DefaultNodeVersion
 }
-# Windows on ARM: PROCESSOR_ARCHITECTURE says ARM64 (or, from a 32-bit host process, PROCESSOR_ARCHITEW6432 does). Node ships a native
-# win-arm64 zip with its own line in SHASUMS256.txt; the x64 zip would run only under emulation (not at all on older Windows 10 on ARM).
-$procArch = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
-$nodeArch = if ($procArch -eq "ARM64") { "arm64" } elseif ([Environment]::Is64BitOperatingSystem) { "x64" } else { "x86" }
+# Windows on ARM: Node ships a native win-arm64 zip with its own line in SHASUMS256.txt; the x64 zip would run only under
+# emulation (not at all on older Windows 10 on ARM). Get-NativeWindowsArch looks past an emulated shell's environment.
+$nodeArch = Get-NativeWindowsArch
 $nodeExe  = Join-Path $NodeRoot "node.exe"
 
 $nodeInstalled = $false

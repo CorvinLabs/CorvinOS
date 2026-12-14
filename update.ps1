@@ -267,6 +267,28 @@ function Exit-SetupLock {
     }
 }
 
+# The CPU the machine really has, as Node's archive name spells it (arm64|x64|x86).
+# A shell started under x64/x86 emulation on Windows on ARM reports
+# PROCESSOR_ARCHITECTURE=AMD64 (or x86) -- trusting it would fetch an x64 Node
+# that runs only under emulation. So: the native env value wins when it says
+# ARM64 (PROCESSOR_ARCHITEW6432 is set for a 32-bit process on a 64-bit OS), then
+# .NET's OSArchitecture, then WMI (Win32_Processor.Architecture 12 = ARM64).
+# Any ONE of them saying ARM64 is enough: no x64 machine reports ARM64.
+# KEEP THIS FUNCTION BYTE-IDENTICAL in install.ps1 and update.ps1.
+function Get-NativeWindowsArch {
+    $envArch = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
+    if ($envArch -eq "ARM64") { return "arm64" }
+    try {
+        if ([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString() -eq "Arm64") { return "arm64" }
+    } catch { }
+    try {
+        $cpu = @(Get-CimInstance -ClassName Win32_Processor -ErrorAction Stop | Where-Object { $_.Architecture -eq 12 })
+        if ($cpu.Count -gt 0) { return "arm64" }
+    } catch { }
+    if ([Environment]::Is64BitOperatingSystem) { return "x64" }
+    return "x86"
+}
+
 # -----------------------------------------------------------------------------
 # This user's CorvinOS processes and tasks (multi-session safe)
 # -----------------------------------------------------------------------------
@@ -800,7 +822,7 @@ $NodeVersion = if (Test-Path -LiteralPath $nvmrc) { ((Get-Content -LiteralPath $
 if (-not (Test-Path -LiteralPath $NodeExe) -and (Test-Path -LiteralPath (Join-Path $Web "package.json"))) {
     # Local runtime missing (profile reset on a non-persistent VDI): fetch it
     # exactly as install.ps1 does.
-    $arch = if ($env:PROCESSOR_ARCHITECTURE -eq "ARM64") { "arm64" } elseif ($env:PROCESSOR_ARCHITECTURE -eq "x86" -and -not $env:PROCESSOR_ARCHITEW6432) { "x86" } else { "x64" }
+    $arch = Get-NativeWindowsArch
     $nodeZip = Join-Path $LogDir "node.zip"
     $nodeStage = Join-Path $LogDir "node-stage"
     if (Invoke-Retry 3 { Invoke-Download -Uri "https://nodejs.org/dist/v$NodeVersion/node-v$NodeVersion-win-$arch.zip" -OutFile $nodeZip }) {
