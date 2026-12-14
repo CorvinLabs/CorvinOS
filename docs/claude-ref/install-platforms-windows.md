@@ -33,6 +33,7 @@ static of `WebRequest`, present on 5.1).
 | `install.ps1` Phase 2/3 | checkout in a OneDrive-synced folder (sync locks the audit chain and databases); deep `node_modules` with long paths off | warnings that name the cause |
 | `install.ps1` Phase 5 | Node zip / staging dir / uv installer of killed runs piled up in TEMP; downloaded-as-zip checkout leaves mark-of-the-web on `update.ps1`/`scripts\*.ps1` (RemoteSigned then refuses them) | cleanup of items older than a day; `Unblock-File` on the root and `scripts` `.ps1` files |
 | `install.ps1` Phase 12 | an existing autostart task was adopted without looking at its action: after the checkout moved it started a vanished launcher at every logon | the launcher is always rewritten and `Test-ScheduledTaskActionCurrent` decides; a stale task is re-registered |
+| `install.ps1` `tool_editable_path` | first version reported EVERY healthy install as FAIL: uv writes `C:/Users/x/repo` into `uv-receipt.toml`, `$RepoPath` has backslashes (found only on the real Windows VM; the Linux stub had no such receipt) | `ConvertTo-ComparablePath` (slash direction, case, trailing separator) |
 | `install.ps1` Phase 14 | after adding `-Check` the verification loop variable `$check` would have been bound to the `-Check` switch (PowerShell variables are case-insensitive): the loop died with "Cannot create object of type SwitchParameter" | renamed; caught by the whole-script test |
 | `scripts/install_repair.ps1` | relative paths depended on the caller's directory; `python` on PATH (often the Microsoft Store stub, and never the interpreter that has the package) was used for the import check, so a healthy install failed validation; `Repair-WindowsPathCache` unloaded every module and replaced `$env:Path` with the registry value, dropping the session's uv/Node entries | `Set-Location` to the repo root; the uv tool environment's `Scripts\python.exe` or skip; PATH refresh only adds entries |
 | `update.ps1` | git failed on checkouts whose paths pass MAX_PATH | `git -c core.longpaths=true` per command (the user's git config is never written) |
@@ -53,6 +54,20 @@ Checks (`ok` / `warn` / `FAIL`; only FAIL is repaired): `corvin_home`, `uv`, `to
 
 Whole-script runs of `install.ps1` under pwsh 7 on Linux (`tests/test_windows_install_pwsh_stubbed.py`): healthy `-Check` is read-only (tree snapshot identical) and exits 0; dangling venv, moved checkout, missing Node, half-built frontend, stale task each exit 1 with the named check; `-Repair` rebuilds from this checkout, backs up the old receipt, leaves fixture audit/ledger/tenant files byte-identical, and a following `-Check` passes; re-running on a healthy install does not re-register the task.
 
+## Real Windows 11 run (2026-12-14)
+
+VM `win11-test` (qemu:///session) DOES boot when started as a transient domain on a fresh qcow2 overlay of `~/vms/win11-test-overlay.qcow2` (firmware `OVMF_CODE_4M.fd`, no Secure Boot, own copy of the NVRAM file, no CD-ROMs; the disk images were not modified). It lands on an auto-logged-in desktop (`tester`). Windows PowerShell 5.1.26100.8655, Windows 11 Pro 10.0.26200, x64, German UI, no git, Python not installed. Driven with `virsh send-key` (QWERTZ map) plus a host listener on 127.0.0.1:8099 (guest 10.0.2.2); the display sleeps and swallows keys until a key is sent.
+
+Observed for real (PS 5.1): `install.ps1 -NoStart -NoBrowser` exit 0 incl. uv-managed Python, Node, `uv tool install`, `npm ci` + SPA build (about 24 min on the emulated 4 vCPU); an older autostart task was found stale and re-registered; a locked tool directory was freed and retried; a re-run exit 0 in under a minute with the task "already current"; `-Check` exit 1 on a deliberately broken tool Python naming `tool_venv` FAIL, `-Repair` backed up the receipt, removed the venv, rebuilt it from the checkout and the second check passed `tool_venv`; after the `tool_editable_path` fix `-Check` exits 0 on the healthy install (11 ok, 2 warn: console not running, long paths off). The raw log is kept by the author outside the repo.
+
+Not exercised on the VM: `-Repair` end state after the slash fix (the unit test covers the comparison), starting the console (`-NoStart` throughout), x64-emulation on ARM, any proxy, OneDrive, non-ASCII profile.
+
 ## Not testable without real Windows (verified by reading only)
 
-Filled in at the end of the work; see the bottom of this file.
+- Task Scheduler semantics beyond what the VM showed (principal, logon-trigger behaviour after a real logoff/logon, `Register-ScheduledTask` under a non-admin domain account).
+- Windows on ARM64 (native or x64-emulated): `Get-NativeWindowsArch` is exercised with env and WMI stubs only; whether WMI/`RuntimeInformation` reports ARM64 inside an emulated process is read from documentation, not measured.
+- Windows PowerShell 5.1 on Windows 10 (only 11 / 26100 was available).
+- Constrained Language Mode, AppLocker/WDAC, Defender/SmartScreen mark-of-the-web, antivirus file locks (the retry helper is tested with a thrown error, not a real lock), corporate proxy with PAC or TLS inspection (`Initialize-SystemProxyEnv` only tested for the no-op paths), OneDrive known-folder redirection, paths with non-ASCII user names, `LongPathsEnabled` on/off with real deep trees, `Unblock-File` on real zone-marked files.
+- `corvinOS/installer/system_service_manager.py` / `service_manager.py` Windows branches: read only (the task is built by a generated PowerShell `-Command`; its output is decoded with the console code page, which only matters for error text). No change made.
+- `scripts/update-and-deploy.ps1`: read for 5.1 syntax only (static scan + PSScriptAnalyzer pass), not run.
+- `update.ps1`: lock and arch functions tested under pwsh; the rest unchanged and not run.

@@ -431,3 +431,14 @@ $r.ToString() + '|' + ($env:Path -like '*session/uv*') + '|' + ($env:Path -like 
 '''
     out = run_ps(body.replace("%S%", str(REPO / "scripts/install_repair.ps1")))
     assert out.splitlines()[-1] == "True|True|True"
+
+
+def test_comparable_path_ignores_slash_direction_case_and_trailing_separator() -> None:
+    # measured on real Windows 11: uv's receipt says C:/Users/x/repo, $RepoPath says C:\Users\x\repo
+    body = r'''
+Import-ScriptFunction '%S%' @('ConvertTo-ComparablePath')
+$a = ConvertTo-ComparablePath 'C:/Users/Tester/ciwin/repo'
+$b = ConvertTo-ComparablePath 'C:\Users\tester\ciwin\repo\'
+($a -eq $b).ToString() + '|' + (ConvertTo-ComparablePath 'D:\other').Equals($a)
+'''
+    assert run_ps(body.replace("%S%", str(REPO / "install.ps1"))).splitlines()[-1] == "True|False"

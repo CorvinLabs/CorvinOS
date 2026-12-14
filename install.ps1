@@ -1085,6 +1085,14 @@ function Test-ScheduledTaskActionCurrent {
 # copies every file it is about to replace into
 # <CORVIN_HOME>\backups\install-repair-<timestamp>\ first.
 
+# uv writes the editable path into uv-receipt.toml with FORWARD slashes (C:/Users/x/repo)
+# while $RepoPath has backslashes; measured on Windows 11 2026-12-14, the first version of
+# the tool_editable_path check reported every healthy install as FAIL because of it.
+function ConvertTo-ComparablePath {
+    param([string]$Path)
+    return ($Path.Replace('\', '/').TrimEnd('/').ToLowerInvariant())
+}
+
 function New-CheckResult {
     param([string]$Name, [string]$Status, [string]$Detail, [string]$Fix = "")
     return [pscustomobject]@{ Name = $Name; Status = $Status; Detail = $Detail; Fix = $Fix }
@@ -1138,8 +1146,8 @@ function Get-InstallChecks {
         $m = [regex]::Match([string]$text, 'editable\s*=\s*"((?:[^"\\]|\\.)*)"')
         if ($m.Success) {
             $installedFrom = $m.Groups[1].Value.Replace('\\', '\')
-            $a = $installedFrom.TrimEnd('\', '/').ToLowerInvariant()
-            $b = $RepoPath.TrimEnd('\', '/').ToLowerInvariant()
+            $a = ConvertTo-ComparablePath $installedFrom
+            $b = ConvertTo-ComparablePath $RepoPath
             if ($a -eq $b) {
                 & $add "tool_editable_path" "ok" $installedFrom ""
             } else {
