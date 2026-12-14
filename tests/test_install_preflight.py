@@ -140,3 +140,15 @@ def test_proxy_spellings_are_mirrored_and_localhost_bypasses_it(shell):
     assert out.split()[0] == "http://p:3128"
     assert "127.0.0.1" in out and "localhost" in out
     assert _netenv(shell, {}, 'echo "[$NO_PROXY]"').strip() == "[]"
+
+
+def test_repair_check_does_not_treat_a_missing_git_checkout_as_a_platform_problem(tmp_path):
+    """ZIP download / no git installed: install_repair.sh --diagnose must not report "Not a git repository"."""
+    repo = tmp_path / "zip"
+    (repo / "scripts").mkdir(parents=True)
+    shutil.copy(SCRIPT.parent / "install_repair.sh", repo / "scripts" / "install_repair.sh")
+    (repo / "corvin_operator" / "bridges" / "shared").mkdir(parents=True)
+    r = subprocess.run(["bash", str(repo / "scripts" / "install_repair.sh"), "--diagnose"],
+                       capture_output=True, text=True, timeout=60, cwd=tmp_path)
+    assert "Not a git repository" not in r.stdout + r.stderr
+    assert "git state not checked" in r.stdout + r.stderr
