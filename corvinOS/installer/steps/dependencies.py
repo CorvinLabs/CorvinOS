@@ -294,12 +294,12 @@ def ensure_node(info: PlatformInfo, interactive: bool = True) -> bool:
 
             # Still no npm — install it via the system package manager
             print(f"  node v{ver} found but npm is missing — installing npm...")
-            if info.pkg_mgr == PkgMgr.APT:
-                subprocess.run(["sudo", "apt-get", "install", "-y", "npm"], check=False)
-            elif info.pkg_mgr == PkgMgr.DNF:
-                subprocess.run(["sudo", "dnf", "install", "-y", "npm"], check=False)
-            elif info.pkg_mgr == PkgMgr.BREW:
+            if info.pkg_mgr == PkgMgr.BREW:
                 subprocess.run(["brew", "install", "node"], check=False)
+            else:
+                # pkg_install is unattended (root or `sudo -n`, never a password prompt) and
+                # prints the exact command when it cannot run
+                pkg_install(info, "npm")
             if shutil.which("npm"):
                 print(f"  ✓ npm installed")
                 return True

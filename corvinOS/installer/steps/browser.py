@@ -21,6 +21,7 @@ manual command and never aborts the install.
 from __future__ import annotations
 
 import re
+import shutil
 import subprocess
 import sys
 
@@ -57,6 +58,25 @@ def _remedy_system_deps() -> str:
     """Chromium's system libraries need root — name the venv interpreter
     explicitly, since root's PATH has neither `playwright` nor this venv."""
     return f'sudo "{sys.executable}" -m playwright install-deps chromium'
+
+
+def _driver_lib_remedy(output: str) -> str:
+    """When the Playwright DRIVER itself (a bundled Node binary) cannot start because a shared
+    library is missing - libatomic on Debian/Ubuntu minimal images - ``playwright install-deps``
+    cannot help (it runs on that same driver). Name the distro package instead; "" otherwise."""
+    m = re.search(r"error while loading shared libraries: ([^:\s]+)", output or "")
+    if not m:
+        return ""
+    lib = m.group(1)
+    pkgs = {
+        "libatomic.so.1": (("apt-get", "sudo apt-get install libatomic1"), ("dnf", "sudo dnf install libatomic"),
+                           ("yum", "sudo yum install libatomic"), ("zypper", "sudo zypper install libatomic1"),
+                           ("pacman", "sudo pacman -S gcc-libs")),
+    }.get(lib, ())
+    for tool, cmd in pkgs:
+        if shutil.which(tool):
+            return cmd
+    return f"install the system package that provides {lib}"
 
 
 def _chromium_launch_problem() -> str:
@@ -192,3 +212,6 @@ def ensure_browser(interactive: bool = True) -> None:
     else:
         print("  ⚠ Chromium download failed (exit "
               f"{proc.returncode}). Finish later with:  {_REMEDY_PROVISION}")
+        fix = _driver_lib_remedy((proc.stdout or "") + (proc.stderr or "")) if not tty else ""
+        if fix:
+            print(f"    Cause: the Playwright driver needs a system library this machine lacks. Run: {fix}")
