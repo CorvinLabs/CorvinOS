@@ -49,7 +49,10 @@ case "$cmd" in
   sync)
     n="$1"; _guard "$n"
     docker exec "$n" rm -rf /home/tester/CorvinOS
-    ( cd "$REPO" && git ls-files -z --cached --others --exclude-standard | tar --null -T - -cf - ) \
+    TREE="${CORVIN_CHAOS_TREE:-$REPO}"   # a pristine copy for the baseline run
+    { if git -C "$TREE" rev-parse --git-dir >/dev/null 2>&1; then
+          ( cd "$TREE" && git ls-files -z --cached --others --exclude-standard | tar --null -T - -cf - )
+      else tar -C "$TREE" -cf - . ; fi; } \
       | docker exec -i -u tester "$n" bash -c 'mkdir -p /home/tester/CorvinOS && tar -xf - -C /home/tester/CorvinOS'
     # a real repo inside, as a clone would be (the worktree's own .git is a host path)
     docker exec -u tester "$n" bash -c 'cd ~/CorvinOS && git init -q && git config user.email t@t && git config user.name t && git add -A >/dev/null 2>&1 && git commit -qm local >/dev/null 2>&1; true'
