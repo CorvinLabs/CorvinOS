@@ -460,8 +460,8 @@ def flow_concurrent(box: Box) -> Result:
         if "LOCKGONE" in out:
             break
         time.sleep(5)
-    rc, first = box.sh("tail -c 600 /tmp/first.log")
-    res.check("first_installer_completed", "ready" in first, first[-300:])
+    rc, first = box.sh("grep -c 'CorvinOS is ready' /tmp/first.log; tail -c 300 /tmp/first.log")
+    res.check("first_installer_completed", first.strip().splitlines()[0] == "1", first[-300:])
     res.check("recovered", not health(box), "; ".join(health(box)))
     data_intact(box, before, res)
     return res
