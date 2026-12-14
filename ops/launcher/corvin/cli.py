@@ -12,6 +12,7 @@ Commands:
   corvin config set <key> <value>
   corvin config set features.headless_api_mode false   Re-enable the web console
   corvin config show
+  corvin diagnose [install]            Read-only installation check (runs install.sh --check)
   corvin diagnose windows              Run Windows 11 installation diagnostics
   corvin secrets set|get|delete|list|migrate  Manage encrypted secrets (Phase 1b)
   corvin status
@@ -874,7 +875,8 @@ def main() -> None:
         if args.diagnose_cmd == "windows":
             sys.exit(_diagnose_cmd.cmd_diagnose_windows(args))
         else:
-            parser.parse_args(["diagnose", "--help"])
+            # bare `corvin diagnose` and `corvin diagnose install`: the installer's own checks
+            sys.exit(_diagnose_cmd.cmd_diagnose_install(args))
 
     elif args.command in ("audit", "consent"):
         from . import compliance_cmd as _compliance_cmd

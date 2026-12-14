@@ -164,8 +164,42 @@ def cmd_diagnose_windows(args) -> int:
         return 1
 
 
+def find_checkout() -> "Path | None":
+    """The CorvinOS checkout this CLI runs from (the one ``install.sh`` belongs to)."""
+    here = Path(__file__).resolve()
+    for cand in (here.parents[3], Path.cwd()):
+        if (cand / ".corvin_repo").is_file() and (cand / "install.sh").is_file():
+            return cand
+    return None
+
+
+def cmd_diagnose_install(args) -> int:
+    """Linux / macOS: the ONE doctor is ``install.sh --check`` (read-only).
+
+    ``corvin diagnose`` does not carry a second, diverging set of checks: it runs the
+    installer's own checks (scripts/install_check.sh) and passes its exit code on
+    (0 healthy / 1 problems / 2 cannot decide). Every FAIL line names its repair; run
+    ``./install.sh`` (convergent) or ``./install.sh --repair`` to apply it.
+    """
+    import shutil
+    import subprocess
+
+    root = find_checkout()
+    if root is None:
+        print(f"\n{_bold('corvin diagnose')}: this CLI is not running from a CorvinOS checkout, so there is no")
+        print("install.sh --check to run. From your checkout run:  ./install.sh --check")
+        return 2
+    shell = shutil.which("bash") or shutil.which("sh")
+    if not shell:
+        print("no shell found to run install.sh --check")
+        return 2
+    print(f"\n{_bold('CorvinOS - installation check')} (read-only; the same checks the installer repairs from)\n")
+    return subprocess.call([shell, str(root / "install.sh"), "--check", "--editable", str(root)])
+
+
 def add_parser(subparsers):
     """Register diagnose subcommands to the main parser."""
-    diag = subparsers.add_parser("diagnose", help="Diagnose installation and runtime errors")
+    diag = subparsers.add_parser("diagnose", help="Diagnose installation and runtime errors (runs install.sh --check)")
     diag_sub = diag.add_subparsers(dest="diagnose_cmd", metavar="subcommand")
+    diag_sub.add_parser("install", help="Read-only installation check (install.sh --check) - the default")
     diag_sub.add_parser("windows", help="Run Windows 11 installation diagnostics")
