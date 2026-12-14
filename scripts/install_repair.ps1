@@ -38,11 +38,24 @@ $DIAGNOSE_MODE = $Diagnose -or (-not $Repair)
 $REPAIR_MODE = $Repair
 $FORCE_MODE = $Force
 
-# Detect Python
-$PYTHON_V = try {
-  (python --version 2>&1) -replace "Python ", ""
-} catch {
-  "unknown"
+# Work from the repository root, whatever the caller's current directory is: every path
+# below is relative to it (the script lives in <root>\scripts).
+Set-Location -LiteralPath (Split-Path -Parent $PSScriptRoot)
+
+# The Python that matters is the one inside the uv tool environment of the corvinos
+# package. A "python" on PATH is usually not it, and on a fresh Windows it is the
+# Microsoft Store stub (WindowsApps\python.exe) that prints "Python was not found"
+# or opens the Store -- never use it.
+function Get-CorvinPython {
+  $toolDir = if ($env:UV_TOOL_DIR) { Join-Path $env:UV_TOOL_DIR "corvinos" } else { Join-Path $env:APPDATA "uv\tools\corvinos" }
+  $py = Join-Path $toolDir "Scripts\python.exe"
+  if (Test-Path -LiteralPath $py) { return $py }
+  return $null
+}
+$CORVIN_PY = Get-CorvinPython
+$PYTHON_V = "unknown"
+if ($CORVIN_PY) {
+  try { $PYTHON_V = ((& $CORVIN_PY --version 2>&1) -join " ") -replace "Python ", "" } catch { }
 }
 #endregion
 
@@ -188,10 +201,9 @@ function Diagnose-Permissions {
 function Diagnose-PythonImport {
   Write-Success "Testing Python imports…"
 
-  # Check if Python is available
-  $pythonExists = $null -ne (Get-Command python -ErrorAction SilentlyContinue)
-  if (-not $pythonExists) {
-    Write-Debug "  Python not found, skipping import test"
+  # Only the corvinos tool environment can import the package; never the Store stub.
+  if (-not $CORVIN_PY) {
+    Write-Debug "  corvinos tool environment not found, skipping import test"
     return $true
   }
 
@@ -202,7 +214,7 @@ function Diagnose-PythonImport {
   )
 
   foreach ($test in $importTests) {
-    $result = python -c "from $($test.Module) import *" 2>&1
+    $result = & $CORVIN_PY -c "from $($test.Module) import *" 2>&1
     if ($LASTEXITCODE -ne 0) {
       Write-Error "Failed to import $($test.Name)"
       return $false
@@ -275,18 +287,22 @@ function Repair-FilePermissions {
 function Repair-WindowsPathCache {
   Write-Success "Clearing Windows path cache…"
 
-  # Clear PowerShell module cache
+  # Pick up PATH entries added since this window opened (uv's installer edits the
+  # registry PATH), but only ADD: the session's own entries (uv, Node, the checkout's
+  # tools) are kept. Rewriting $env:Path from the registry alone would drop them.
   try {
-    Get-Module | Remove-Module -Force -ErrorAction SilentlyContinue
-    Write-Debug "  Cleared PowerShell module cache"
+    $current = @($env:Path -split ";" | Where-Object { $_ })
+    $fresh = @(([System.Environment]::GetEnvironmentVariable("Path", "Machine") + ";" +
+                [System.Environment]::GetEnvironmentVariable("Path", "User")) -split ";" | Where-Object { $_ } |
+               ForEach-Object { [System.Environment]::ExpandEnvironmentVariables($_) })
+    $known = @{}
+    foreach ($p in $current) { $known[$p.TrimEnd("\").ToLowerInvariant()] = $true }
+    $added = @($fresh | Where-Object { -not $known.ContainsKey($_.TrimEnd("\").ToLowerInvariant()) })
+    if ($added.Count -gt 0) { $env:Path = ($current + $added) -join ";" }
+    Write-Debug "  Refreshed PATH environment (+$($added.Count) entries)"
   } catch {
-    Write-Debug "  Module cache clear had issues (non-critical)"
+    Write-Debug "  PATH refresh skipped: $_"
   }
-
-  # Clear environment path cache (if needed)
-  $env:Path = [System.Environment]::GetEnvironmentVariable("Path", "Machine") + ";" + `
-               [System.Environment]::GetEnvironmentVariable("Path", "User")
-  Write-Debug "  Refreshed PATH environment"
 
   Write-Success "Windows cache: cleared"
   return $true

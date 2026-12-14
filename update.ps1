@@ -613,7 +613,8 @@ $Dist = Join-Path $Web "dist"
 Write-Step "[2/6] Source ($Kind): $Src"
 
 $HaveGit = [bool](Get-Command git -ErrorAction SilentlyContinue)
-function Invoke-Git { param([string[]]$GitArgs) return (Invoke-Native -Exe "git" -Arguments (@("-C", $Src) + $GitArgs)) }
+# core.longpaths: a checkout deep in the profile (or with a long user name) passes MAX_PATH on NTFS even where git itself copes; per command, never written to the user's git config.
+function Invoke-Git { param([string[]]$GitArgs) return (Invoke-Native -Exe "git" -Arguments (@("-c", "core.longpaths=true", "-C", $Src) + $GitArgs)) }
 function Get-Rev {
     if (-not $HaveGit -or -not (Test-Path -LiteralPath (Join-Path $Src ".git"))) { return "" }
     if ((Invoke-Git @("rev-parse", "HEAD")) -ne 0) { return "" }
@@ -659,7 +660,7 @@ function Update-Managed {
         $null = New-Item -ItemType Directory -Path $parent -Force -ErrorAction SilentlyContinue
         $ok = Invoke-Retry 3 {
             $null = Remove-Tree "$Src.tmp"
-            (Invoke-Native -Exe "git" -Arguments @("clone", "-q", "--depth", "1", "--branch", $Branch, "$RepoUrl.git", "$Src.tmp")) -eq 0
+            (Invoke-Native -Exe "git" -Arguments @("-c", "core.longpaths=true", "clone", "-q", "--depth", "1", "--branch", $Branch, "$RepoUrl.git", "$Src.tmp")) -eq 0
         }
         if ($ok) {
             Move-Item -LiteralPath "$Src.tmp" -Destination $Src -ErrorAction SilentlyContinue

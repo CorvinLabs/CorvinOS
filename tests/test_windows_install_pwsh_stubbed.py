@@ -414,3 +414,20 @@ def test_a_stale_autostart_task_is_reregistered_and_repair_backs_the_old_launche
     assert "points at a stale launcher" in out
     assert len(Path(box.log, "task.registrations").read_text(encoding="utf-8").split()) == 2
     assert list(Path(box.home, "backups").glob("install-repair-*/CorvinOS-AutoRestart.vbs"))
+
+
+def test_install_repair_script_no_longer_uses_the_store_stub_or_drops_session_path() -> None:
+    text = (REPO / "scripts/install_repair.ps1").read_text(encoding="utf-8-sig")
+    assert "Set-Location -LiteralPath (Split-Path -Parent $PSScriptRoot)" in text
+    assert "Get-Command python" not in text and "(python --version" not in text
+    assert "Remove-Module" not in text
+    # the PATH refresh only ADDS entries (runs for real under pwsh with a stubbed registry read)
+    body = r'''
+Import-ScriptFunction '%S%' @('Repair-WindowsPathCache')
+function global:Write-Success { param($m) } ; function global:Write-Debug { param($m) }
+$env:Path = '/session/uv:/session/node'
+$r = Repair-WindowsPathCache
+$r.ToString() + '|' + ($env:Path -like '*session/uv*') + '|' + ($env:Path -like '*session/node*')
+'''
+    out = run_ps(body.replace("%S%", str(REPO / "scripts/install_repair.ps1")))
+    assert out.splitlines()[-1] == "True|True|True"

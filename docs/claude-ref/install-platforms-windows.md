@@ -33,6 +33,25 @@ static of `WebRequest`, present on 5.1).
 | `install.ps1` Phase 2/3 | checkout in a OneDrive-synced folder (sync locks the audit chain and databases); deep `node_modules` with long paths off | warnings that name the cause |
 | `install.ps1` Phase 5 | Node zip / staging dir / uv installer of killed runs piled up in TEMP; downloaded-as-zip checkout leaves mark-of-the-web on `update.ps1`/`scripts\*.ps1` (RemoteSigned then refuses them) | cleanup of items older than a day; `Unblock-File` on the root and `scripts` `.ps1` files |
 | `install.ps1` Phase 12 | an existing autostart task was adopted without looking at its action: after the checkout moved it started a vanished launcher at every logon | the launcher is always rewritten and `Test-ScheduledTaskActionCurrent` decides; a stale task is re-registered |
+| `install.ps1` Phase 14 | after adding `-Check` the verification loop variable `$check` would have been bound to the `-Check` switch (PowerShell variables are case-insensitive): the loop died with "Cannot create object of type SwitchParameter" | renamed; caught by the whole-script test |
+| `scripts/install_repair.ps1` | relative paths depended on the caller's directory; `python` on PATH (often the Microsoft Store stub, and never the interpreter that has the package) was used for the import check, so a healthy install failed validation; `Repair-WindowsPathCache` unloaded every module and replaced `$env:Path` with the registry value, dropping the session's uv/Node entries | `Set-Location` to the repo root; the uv tool environment's `Scripts\python.exe` or skip; PATH refresh only adds entries |
+| `update.ps1` | git failed on checkouts whose paths pass MAX_PATH | `git -c core.longpaths=true` per command (the user's git config is never written) |
+
+## `install.ps1 -Check` / `-Repair`
+
+Mirrors the POSIX contract (`install.sh --check`, `--repair`); the Linux agent's wording was not available when this was written, so the check names are Windows-side and should be reconciled in one table.
+
+| | `-Check` | default run | `-Repair` |
+|---|---|---|---|
+| changes anything | no (no lock, no download, no process stopped) | converges: `uv tool install --force`, Node/uv replaced only when broken or off-version, task re-registered only when stale | like the default, after rebuilding every FAIL part |
+| exit | 0 healthy (warnings allowed), 1 a check FAILs, 2 the diagnosis could not run | 0 / 1 / 2 / 3 / 4 as documented in the script header | 1 if a FAIL remains after the repair |
+| user data | untouched | untouched | untouched: audit chain, session ledger, tenants, knowledge base, config are never read or written; files it replaces are copied to `<CORVIN_HOME>\backups\install-repair-<timestamp>\` first |
+
+Checks (`ok` / `warn` / `FAIL`; only FAIL is repaired): `corvin_home`, `uv`, `tool_venv` (tool Python starts; a dangling venv fails), `tool_editable_path` (receipt points at THIS checkout), `serve_command`, `node` (starts, matches `.nvmrc`), `spa_build` (index.html and every referenced asset exist), `autostart_task` (task runs this install's launcher, the launcher exists, its exe and `CORVIN_HOME` match), `setup_lock`, `user_path` (uv bin on the user PATH, listed once), `console_health`, `execution_policy` (Group Policy scopes), `long_paths`.
+
+## Tested here but only against stubs
+
+Whole-script runs of `install.ps1` under pwsh 7 on Linux (`tests/test_windows_install_pwsh_stubbed.py`): healthy `-Check` is read-only (tree snapshot identical) and exits 0; dangling venv, moved checkout, missing Node, half-built frontend, stale task each exit 1 with the named check; `-Repair` rebuilds from this checkout, backs up the old receipt, leaves fixture audit/ledger/tenant files byte-identical, and a following `-Check` passes; re-running on a healthy install does not re-register the task.
 
 ## Not testable without real Windows (verified by reading only)
 
