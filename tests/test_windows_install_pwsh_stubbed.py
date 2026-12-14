@@ -319,7 +319,7 @@ def box(tmp_path: Path) -> Box:
 
 def _status(out: str, name: str) -> str:
     import re
-    m = re.search(r"^\s*\[(ok|warn|FAIL)\]\s+" + re.escape(name) + ":", out, re.M)
+    m = re.search(r"^\s*\[(PASS|WARN|FAIL)\]\s+" + re.escape(name) + ":", out, re.M)
     assert m, f"no check line for {name!r} in:\n{out}"
     return m.group(1)
 
@@ -328,8 +328,8 @@ def test_check_on_a_healthy_install_exits_0_and_changes_nothing(box: Box) -> Non
     before = box.snapshot()
     code, out = box.run(Check=True)
     assert code == 0, out
-    for name in ("corvin_home", "uv", "tool_venv", "tool_editable_path", "serve_command", "node", "spa_build"):
-        assert _status(out, name) == "ok", (name, out)
+    for name in ("home.dir", "uv.binary", "tool.env", "tool.editable", "tool.entrypoints", "node.runtime", "spa.dist"):
+        assert _status(out, name) == "PASS", (name, out)
     assert box.snapshot() == before, "-Check must be read-only"
 
 
@@ -337,14 +337,14 @@ def test_check_names_a_dangling_venv(box: Box) -> None:
     box.make_tool(box.repo, python_ok=False)
     code, out = box.run(Check=True)
     assert code == 1, out
-    assert _status(out, "tool_venv") == "FAIL" and "dangling" in out
+    assert _status(out, "tool.env") == "FAIL" and "dangling" in out
 
 
 def test_check_names_a_moved_checkout(box: Box) -> None:
     box.make_tool("/somewhere/else/CorvinOS")
     code, out = box.run(Check=True)
     assert code == 1, out
-    assert _status(out, "tool_editable_path") == "FAIL" and "/somewhere/else/CorvinOS" in out
+    assert _status(out, "tool.editable") == "FAIL" and "/somewhere/else/CorvinOS" in out
 
 
 def test_check_names_a_missing_node_and_a_half_built_frontend(box: Box) -> None:
@@ -352,7 +352,7 @@ def test_check_names_a_missing_node_and_a_half_built_frontend(box: Box) -> None:
     os.remove(pj(box.web, "dist\\assets\\index-abc.js"))
     code, out = box.run(Check=True)
     assert code == 1, out
-    assert _status(out, "node") == "FAIL" and _status(out, "spa_build") == "FAIL" and "half-finished" in out
+    assert _status(out, "node.runtime") == "FAIL" and _status(out, "spa.dist") == "FAIL" and "half-finished" in out
 
 
 def test_check_and_repair_together_are_refused(box: Box) -> None:
@@ -408,7 +408,7 @@ def test_a_stale_autostart_task_is_reregistered_and_repair_backs_the_old_launche
     Path(box.log, "task.json").write_text(json.dumps(
         {"name": "CorvinOS-AutoRestart", "execute": "wscript.exe", "arguments": '//B "D:\\old\\.corvin\\bin\\CorvinOS-AutoRestart.vbs"'}), encoding="utf-8")
     code, out = box.run(Check=True)
-    assert code == 1 and _status(out, "autostart_task") == "FAIL", out
+    assert code == 1 and _status(out, "svc.autostart") == "FAIL", out
     code, out = box.run(Repair=True, NoStart=True)
     assert code == 0, out
     assert "points at a stale launcher" in out
@@ -442,3 +442,19 @@ $b = ConvertTo-ComparablePath 'C:\Users\tester\ciwin\repo\'
 ($a -eq $b).ToString() + '|' + (ConvertTo-ComparablePath 'D:\other').Equals($a)
 '''
     assert run_ps(body.replace("%S%", str(REPO / "install.ps1"))).splitlines()[-1] == "True|False"
+
+
+def test_check_output_follows_the_same_contract_as_install_sh_check(box: Box) -> None:
+    """One doctor vocabulary on every system: `[PASS|FAIL|WARN] <group.id>: ...` (FAIL names its repair on the same line) and
+    `check: P passed, F failed, W warnings -> exit N` (docs/claude-ref/install-robustness.md)."""
+    import re
+    box.make_tool(box.repo, python_ok=False)
+    code, out = box.run(Check=True)
+    assert code == 1, out
+    fail = [ln for ln in out.splitlines() if ln.startswith("[FAIL]")]
+    assert fail and all("-> repair:" in ln for ln in fail), out
+    assert re.search(r"^check: \d+ passed, \d+ failed, \d+ warnings -> exit 1$", out, re.M), out
+    for ln in out.splitlines():
+        if ln.startswith(("[PASS]", "[WARN]", "[FAIL]")):
+            assert re.match(r"^\[(PASS|WARN|FAIL)\] [a-z]+\.[a-z_]+: ", ln), f"not a group.id check line: {ln!r}"
+    assert not re.search(r"^\s*\[(ok|warn)\]", out, re.M), "the old Windows-only format must be gone"

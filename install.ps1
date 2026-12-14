@@ -1105,9 +1105,9 @@ function Get-InstallChecks {
 
     # corvin_home
     if (Test-Path -LiteralPath $CorvinHome -PathType Container) {
-        & $add "corvin_home" "ok" $CorvinHome ""
+        & $add "home.dir" "ok" $CorvinHome ""
     } else {
-        & $add "corvin_home" "fail" "missing: $CorvinHome" $reinstall
+        & $add "home.dir" "fail" "missing: $CorvinHome" $reinstall
     }
 
     # uv
@@ -1118,11 +1118,11 @@ function Get-InstallChecks {
     }
     $uvVersion = Get-ToolVersionOrNull -Exe $uvExe
     if ($uvVersion) {
-        & $add "uv" "ok" "$uvVersion ($uvExe)" ""
+        & $add "uv.binary" "ok" "$uvVersion ($uvExe)" ""
     } elseif (Test-Path -LiteralPath $uvExe) {
-        & $add "uv" "fail" "uv at $uvExe does not run (truncated or quarantined)" $reinstall
+        & $add "uv.binary" "fail" "uv at $uvExe does not run (truncated or quarantined)" $reinstall
     } else {
-        & $add "uv" "fail" "uv is not installed" $reinstall
+        & $add "uv.binary" "fail" "uv is not installed" $reinstall
     }
 
     # tool_venv: the interpreter of the tool environment must start. A venv whose
@@ -1130,11 +1130,11 @@ function Get-InstallChecks {
     # stub that exits non-zero.
     $toolPy = Join-Path $UvToolDir "Scripts\python.exe"
     if (-not (Test-Path -LiteralPath $UvToolDir)) {
-        & $add "tool_venv" "fail" "the corvinos tool environment is missing ($UvToolDir)" $reinstall
+        & $add "tool.env" "fail" "the corvinos tool environment is missing ($UvToolDir)" $reinstall
     } elseif (-not (Get-ToolVersionOrNull -Exe $toolPy)) {
-        & $add "tool_venv" "fail" "the tool environment's Python does not start ($toolPy) -- a dangling venv" $reinstall
+        & $add "tool.env" "fail" "the tool environment's Python does not start ($toolPy) -- a dangling venv" $reinstall
     } else {
-        & $add "tool_venv" "ok" $UvToolDir ""
+        & $add "tool.env" "ok" $UvToolDir ""
     }
 
     # tool_editable_path: the editable install must point at THIS checkout. After the
@@ -1149,25 +1149,25 @@ function Get-InstallChecks {
             $a = ConvertTo-ComparablePath $installedFrom
             $b = ConvertTo-ComparablePath $RepoPath
             if ($a -eq $b) {
-                & $add "tool_editable_path" "ok" $installedFrom ""
+                & $add "tool.editable" "ok" $installedFrom ""
             } else {
-                & $add "tool_editable_path" "fail" "installed from $installedFrom, but this checkout is $RepoPath" $reinstall
+                & $add "tool.editable" "fail" "installed from $installedFrom, but this checkout is $RepoPath" $reinstall
             }
         } else {
-            & $add "tool_editable_path" "warn" "no editable entry in $receipt" ""
+            & $add "tool.editable" "warn" "no editable entry in $receipt" ""
         }
     } elseif (Test-Path -LiteralPath $UvToolDir) {
-        & $add "tool_editable_path" "warn" "no uv-receipt.toml in $UvToolDir" ""
+        & $add "tool.editable" "warn" "no uv-receipt.toml in $UvToolDir" ""
     }
 
     # serve_command
     $serveExe = Join-Path $UvBin "corvinos-serve.exe"
     if (Test-Path -LiteralPath $serveExe) {
-        & $add "serve_command" "ok" $serveExe ""
+        & $add "tool.entrypoints" "ok" $serveExe ""
     } else {
         $serveFound = Get-Command corvinos-serve -ErrorAction SilentlyContinue
-        if ($serveFound) { & $add "serve_command" "ok" "$($serveFound.Source)" "" }
-        else { & $add "serve_command" "fail" "corvinos-serve is not installed" $reinstall }
+        if ($serveFound) { & $add "tool.entrypoints" "ok" "$($serveFound.Source)" "" }
+        else { & $add "tool.entrypoints" "fail" "corvinos-serve is not installed" $reinstall }
     }
 
     # node
@@ -1176,13 +1176,13 @@ function Get-InstallChecks {
     $wantNode = if (Test-Path -LiteralPath $nvmrc) { ((Get-Content -LiteralPath $nvmrc -Raw).Trim() -replace '^v', '') } else { $DefaultNodeVersion }
     $haveNode = Get-ToolVersionOrNull -Exe $nodeExe
     if (-not (Test-Path -LiteralPath $nodeExe)) {
-        & $add "node" "fail" "the local Node.js is missing ($nodeExe)" $reinstall
+        & $add "node.runtime" "fail" "the local Node.js is missing ($nodeExe)" $reinstall
     } elseif (-not $haveNode) {
-        & $add "node" "fail" "node.exe at $nodeExe does not run" $reinstall
+        & $add "node.runtime" "fail" "node.exe at $nodeExe does not run" $reinstall
     } elseif (($haveNode -replace '^v', '') -ne $wantNode) {
-        & $add "node" "warn" "$haveNode installed, .nvmrc wants v$wantNode (install.ps1 replaces it)" ""
+        & $add "node.runtime" "warn" "$haveNode installed, .nvmrc wants v$wantNode (install.ps1 replaces it)" ""
     } else {
-        & $add "node" "ok" "$haveNode ($nodeExe)" ""
+        & $add "node.runtime" "ok" "$haveNode ($nodeExe)" ""
     }
 
     # spa_build: the console serves 503 forever (decided once at boot) without a COMPLETE build.
@@ -1190,7 +1190,7 @@ function Get-InstallChecks {
     if (Test-Path -LiteralPath (Join-Path $webDir "package.json")) {
         $distIndex = Join-Path $webDir "dist\index.html"
         if (-not (Test-Path -LiteralPath $distIndex)) {
-            & $add "spa_build" "fail" "no console frontend build ($distIndex)" "run install.ps1 -Repair (rebuilds it)"
+            & $add "spa.dist" "fail" "no console frontend build ($distIndex)" "run install.ps1 -Repair (rebuilds it)"
         } else {
             $html = ""
             try { $html = Get-Content -LiteralPath $distIndex -Raw -ErrorAction Stop } catch { }
@@ -1199,16 +1199,16 @@ function Get-InstallChecks {
                 if (-not (Test-Path -LiteralPath (Join-Path $webDir ("dist\" + ($mm.Value -replace '/', '\'))))) { $missing += $mm.Value }
             }
             if ($missing.Count -gt 0) {
-                & $add "spa_build" "fail" "dist\index.html references $($missing.Count) missing asset(s), e.g. $($missing[0]) -- a half-finished build" "run install.ps1 -Repair (rebuilds it)"
+                & $add "spa.dist" "fail" "dist\index.html references $($missing.Count) missing asset(s), e.g. $($missing[0]) -- a half-finished build" "run install.ps1 -Repair (rebuilds it)"
             } else {
-                & $add "spa_build" "ok" $distIndex ""
+                & $add "spa.dist" "ok" $distIndex ""
             }
         }
     }
 
     # autostart_task: exists, runs THIS install's launcher, the launcher's target exists
     if (-not (Get-Command Get-ScheduledTask -ErrorAction SilentlyContinue)) {
-        & $add "autostart_task" "warn" "the Task Scheduler cmdlets are not available here" ""
+        & $add "svc.autostart" "warn" "the Task Scheduler cmdlets are not available here" ""
     } else {
         $task = $null
         $taskName = "CorvinOS-AutoRestart"
@@ -1223,7 +1223,7 @@ function Get-InstallChecks {
         }
         $vbs = Join-Path $CorvinHome ("bin\" + $taskName + ".vbs")
         if (-not $task) {
-            & $add "autostart_task" "warn" "no autostart task: the console will not restart at logon" "run install.ps1"
+            & $add "svc.autostart" "warn" "no autostart task: the console will not restart at logon" "run install.ps1"
         } else {
             $wanted = [pscustomobject]@{ Execute = "wscript.exe"; Arguments = ('//B "' + $vbs + '"') }
             $vbsText = ""
@@ -1231,15 +1231,15 @@ function Get-InstallChecks {
             $exeInVbs = [regex]::Match($vbsText, '(?i)([A-Za-z]:\\[^"]*?corvinos-serve\.exe)')
             $homeInVbs = [regex]::Match($vbsText, 'CORVIN_HOME""\)\s*=\s*""([^"]*)""')
             if (-not (Test-ScheduledTaskActionCurrent -Existing $task -Wanted $wanted)) {
-                & $add "autostart_task" "fail" "task $taskName runs a launcher other than $vbs (checkout moved?)" $reinstall
+                & $add "svc.autostart" "fail" "task $taskName runs a launcher other than $vbs (checkout moved?)" $reinstall
             } elseif (-not $vbsText) {
-                & $add "autostart_task" "fail" "the launcher $vbs is missing" $reinstall
+                & $add "svc.autostart" "fail" "the launcher $vbs is missing" $reinstall
             } elseif ($exeInVbs.Success -and -not (Test-Path -LiteralPath $exeInVbs.Groups[1].Value)) {
-                & $add "autostart_task" "fail" "the launcher starts $($exeInVbs.Groups[1].Value), which no longer exists" $reinstall
+                & $add "svc.autostart" "fail" "the launcher starts $($exeInVbs.Groups[1].Value), which no longer exists" $reinstall
             } elseif ($homeInVbs.Success -and ($homeInVbs.Groups[1].Value.TrimEnd('\') -ne $CorvinHome.TrimEnd('\'))) {
-                & $add "autostart_task" "fail" "the launcher sets CORVIN_HOME=$($homeInVbs.Groups[1].Value), this install uses $CorvinHome" $reinstall
+                & $add "svc.autostart" "fail" "the launcher sets CORVIN_HOME=$($homeInVbs.Groups[1].Value), this install uses $CorvinHome" $reinstall
             } else {
-                & $add "autostart_task" "ok" "$taskName ($($task.State))" ""
+                & $add "svc.autostart" "ok" "$taskName ($($task.State))" ""
             }
         }
     }
@@ -1249,14 +1249,14 @@ function Get-InstallChecks {
         $lockOwner = 0
         try { $lockOwner = [int](Get-Content -LiteralPath (Join-Path $SetupLockDir "pid") -ErrorAction Stop | Select-Object -First 1) } catch { }
         if ($lockOwner -eq $PID) {
-            & $add "setup_lock" "ok" "held by this run" ""
+            & $add "env.lock" "ok" "held by this run" ""
         } elseif (Test-SetupLockStale) {
-            & $add "setup_lock" "fail" "stale lock $SetupLockDir (owner pid $lockOwner is gone)" "run install.ps1 (takes a stale lock over)"
+            & $add "env.lock" "fail" "stale lock $SetupLockDir (owner pid $lockOwner is gone)" "run install.ps1 (takes a stale lock over)"
         } else {
-            & $add "setup_lock" "warn" "another install/update is running (pid $lockOwner)" ""
+            & $add "env.lock" "warn" "another install/update is running (pid $lockOwner)" ""
         }
     } else {
-        & $add "setup_lock" "ok" "free" ""
+        & $add "env.lock" "ok" "free" ""
     }
 
     # user_path: new terminals find corvinos-serve only if the uv bin directory is on the USER path
@@ -1266,24 +1266,24 @@ function Get-InstallChecks {
             [Environment]::ExpandEnvironmentVariables($_).TrimEnd('\') } |
             Where-Object { $_ -ieq $UvBin.TrimEnd('\') })
         if ($hits.Count -eq 0) {
-            & $add "user_path" "warn" "$UvBin is not on the user PATH: new terminals will not find corvinos-serve" "uv tool update-shell"
+            & $add "shell.path" "warn" "$UvBin is not on the user PATH: new terminals will not find corvinos-serve" "uv tool update-shell"
         } elseif ($hits.Count -gt 1) {
-            & $add "user_path" "warn" "$UvBin is on the user PATH $($hits.Count) times" ""
+            & $add "shell.path" "warn" "$UvBin is on the user PATH $($hits.Count) times" ""
         } else {
-            & $add "user_path" "ok" $UvBin ""
+            & $add "shell.path" "ok" $UvBin ""
         }
     } catch {
-        & $add "user_path" "warn" "could not read the user PATH: $($_.Exception.Message)" ""
+        & $add "shell.path" "warn" "could not read the user PATH: $($_.Exception.Message)" ""
     }
 
     # console_health
     try {
         $health = Get-ConsoleHealth -TargetPort $Port -TimeoutSeconds 5
-        if ($health.Serving) { & $add "console_health" "ok" "http://127.0.0.1:$Port/console/ answers" "" }
-        elseif ($health.Listening) { & $add "console_health" "warn" "port $Port is open but the console does not serve: $($health.Detail)" "restart it" }
-        else { & $add "console_health" "warn" "the console is not running on port $Port" "corvinos-serve" }
+        if ($health.Serving) { & $add "http.healthz" "ok" "http://127.0.0.1:$Port/console/ answers" "" }
+        elseif ($health.Listening) { & $add "http.healthz" "warn" "port $Port is open but the console does not serve: $($health.Detail)" "restart it" }
+        else { & $add "http.healthz" "warn" "the console is not running on port $Port" "corvinos-serve" }
     } catch {
-        & $add "console_health" "warn" "could not probe port ${Port}: $($_.Exception.Message)" ""
+        & $add "http.healthz" "warn" "could not probe port ${Port}: $($_.Exception.Message)" ""
     }
 
     # execution_policy: only a Group Policy scope cannot be overridden for one window
@@ -1291,19 +1291,19 @@ function Get-InstallChecks {
         $policyScopes = @(Get-ExecutionPolicy -List | Where-Object {
             $_.Scope -in @("MachinePolicy", "UserPolicy") -and "$($_.ExecutionPolicy)" -in @("Restricted", "AllSigned") })
         if ($policyScopes.Count -gt 0) {
-            & $add "execution_policy" "warn" "Group Policy ($($policyScopes[0].Scope)) sets $($policyScopes[0].ExecutionPolicy): local scripts need an allow rule or a signature" ""
+            & $add "env.execution_policy" "warn" "Group Policy ($($policyScopes[0].Scope)) sets $($policyScopes[0].ExecutionPolicy): local scripts need an allow rule or a signature" ""
         } else {
-            & $add "execution_policy" "ok" "$(Get-ExecutionPolicy)" ""
+            & $add "env.execution_policy" "ok" "$(Get-ExecutionPolicy)" ""
         }
     } catch { }
 
     # long_paths
     try {
         $lp = Get-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem" -Name LongPathsEnabled -ErrorAction Stop
-        if ($lp.LongPathsEnabled -eq 1) { & $add "long_paths" "ok" "enabled" "" }
-        else { & $add "long_paths" "warn" "disabled; the checkout path is $($RepoPath.Length) characters" "Set-ItemProperty HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem LongPathsEnabled 1 (admin)" }
+        if ($lp.LongPathsEnabled -eq 1) { & $add "env.long_paths" "ok" "enabled" "" }
+        else { & $add "env.long_paths" "warn" "disabled; the checkout path is $($RepoPath.Length) characters" "Set-ItemProperty HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem LongPathsEnabled 1 (admin)" }
     } catch {
-        & $add "long_paths" "warn" "could not read LongPathsEnabled" ""
+        & $add "env.long_paths" "warn" "could not read LongPathsEnabled" ""
     }
 
     return @($results)
@@ -1311,17 +1311,23 @@ function Get-InstallChecks {
 
 function Write-InstallChecks {
     param($Results)
+    # The same contract as `install.sh --check` (docs/claude-ref/install-robustness.md): one line per check,
+    #   [PASS|FAIL|WARN] <id>: <what was found> [-> repair: <action>]   (only FAIL names a repair)
+    # and one summary line; exit 0 healthy (warnings allowed), 1 at least one FAIL.
     $fail = 0; $warn = 0; $ok = 0
     foreach ($r in $Results) {
         switch ($r.Status) {
-            "ok"   { $ok++;   Write-Host ("  [ok]   {0}: {1}" -f $r.Name, $r.Detail) -ForegroundColor Green }
-            "warn" { $warn++; Write-Host ("  [warn] {0}: {1}" -f $r.Name, $r.Detail) -ForegroundColor Yellow
-                     if ($r.Fix) { Write-Host ("         fix: {0}" -f $r.Fix) -ForegroundColor DarkYellow } }
-            default { $fail++; Write-Host ("  [FAIL] {0}: {1}" -f $r.Name, $r.Detail) -ForegroundColor Red
-                     if ($r.Fix) { Write-Host ("         fix: {0}" -f $r.Fix) -ForegroundColor Yellow } }
+            "ok"   { $ok++;   Write-Host ("[PASS] {0}: {1}" -f $r.Name, $r.Detail) -ForegroundColor Green }
+            "warn" { $warn++
+                     if ($r.Fix) { Write-Host ("[WARN] {0}: {1} -- hint: {2}" -f $r.Name, $r.Detail, $r.Fix) -ForegroundColor Yellow }
+                     else { Write-Host ("[WARN] {0}: {1}" -f $r.Name, $r.Detail) -ForegroundColor Yellow } }
+            default { $fail++
+                      $fix = if ($r.Fix) { $r.Fix } else { "install.ps1 -Repair" }
+                      Write-Host ("[FAIL] {0}: {1} -> repair: {2}" -f $r.Name, $r.Detail, $fix) -ForegroundColor Red }
         }
     }
-    Write-Host ("  check: {0} ok, {1} warning(s), {2} failure(s)" -f $ok, $warn, $fail) -ForegroundColor Cyan
+    $rc = if ($fail -gt 0) { 1 } else { 0 }
+    Write-Host ("check: {0} passed, {1} failed, {2} warnings -> exit {3}" -f $ok, $fail, $warn, $rc) -ForegroundColor Cyan
     return [pscustomobject]@{ Ok = $ok; Warn = $warn; Fail = $fail }
 }
 
@@ -1340,7 +1346,7 @@ function Invoke-InstallRepair {
         $null = $actions.Add("backed up $Path -> $backupDir")
     }
 
-    if ($failed -contains "tool_venv" -or $failed -contains "tool_editable_path") {
+    if ($failed -contains "tool.env" -or $failed -contains "tool.editable") {
         # The tool environment is a cache: rebuilt from the checkout by `uv tool install --force`
         # (phase 9). Remove it first so uv does not trust a half-valid venv. The receipt is kept.
         try {
@@ -1351,11 +1357,11 @@ function Invoke-InstallRepair {
             Write-Log -Message "Could not remove $UvToolDir ($($_.Exception.Message)); the reinstall in phase 9 retries" -Level "Warn"
         }
     }
-    if ($failed -contains "spa_build") {
+    if ($failed -contains "spa.dist") {
         $script:RepairRebuildWeb = $true
         $null = $actions.Add("the console frontend will be rebuilt")
     }
-    if ($failed -contains "autostart_task") {
+    if ($failed -contains "svc.autostart") {
         try {
             foreach ($f in @(Get-ChildItem -LiteralPath (Join-Path $CorvinHome "bin") -Filter "CorvinOS-AutoRestart*.vbs" -ErrorAction SilentlyContinue)) {
                 & $backup $f.FullName

@@ -172,12 +172,26 @@ def test_pypi_flag_is_gone() -> None:
 # ── network bootstrap: die() when neither curl nor wget is available ───────
 
 
-def test_missing_curl_and_wget_dies_with_clear_message() -> None:
-    # Empty PATH: every step before the curl/wget check (arg parsing, the
-    # banner, `command -v uv`) is a shell builtin, so this genuinely
-    # exercises the "no uv, no curl, no wget" real failure path instead of
-    # crashing on a missing utility earlier in the script.
-    result = _run([], env={"PATH": ""})
+def _tools(tmp_path: Path, names) -> Path:
+    """A PATH directory holding only the named tools (symlinks) - so a test controls exactly what the script can run."""
+    tools = tmp_path / "tools"
+    tools.mkdir(exist_ok=True)
+    for t in names:
+        src = shutil.which(t)
+        if src and not (tools / t).exists():
+            os.symlink(src, tools / t)
+    return tools
+
+
+# What install.sh itself runs before it reaches the curl/wget check: the preflight (`sh`, `uname`, `tar`, `gzip`) and the lock.
+_BEFORE_CURL = ("sh", "uname", "tar", "gzip", "id", "mkdir", "rm", "cat", "sleep", "find", "date", "chmod")
+
+
+def test_missing_curl_and_wget_dies_with_clear_message(tmp_path) -> None:
+    # No curl, no wget, no uv: only what the script needs BEFORE that check is on PATH (the preflight refuses a
+    # machine without tar/gzip with its own message, which is the right answer there), so this genuinely
+    # exercises the "no uv, no curl, no wget" failure path.
+    result = _run([], env={"PATH": str(_tools(tmp_path, _BEFORE_CURL)), "HOME": str(tmp_path), "TMPDIR": str(tmp_path)})
     assert result.returncode == 1
     # install.sh first tries to auto-install curl via a package manager (line ~143) and
     # only falls through to the uv-bootstrap message when one exists; both paths die
@@ -314,12 +328,7 @@ def test_stale_lock_of_a_dead_process_is_taken_over(tmp_path) -> None:
     assert "Unknown argument" in result.stderr
     # Only the lock's own tools on PATH: past the lock the script must stop at
     # the very next check (no curl/wget), proving the lock was taken over.
-    tools = tmp_path / "tools"
-    tools.mkdir()
-    for t in ("mkdir", "rm", "cat", "sleep", "find", "id", "uname", "date", "chmod"):
-        src = shutil.which(t)
-        if src:
-            os.symlink(src, tools / t)
+    tools = _tools(tmp_path, _BEFORE_CURL)
     result = _run([], env={"PATH": str(tools), "TMPDIR": str(tmp_path), "HOME": str(tmp_path),
                            "XDG_STATE_HOME": str(state)})
     assert "another CorvinOS install/update is running" not in result.stderr

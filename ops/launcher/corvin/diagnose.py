@@ -174,7 +174,7 @@ def find_checkout() -> "Path | None":
 
 
 def cmd_diagnose_install(args) -> int:
-    """Linux / macOS: the ONE doctor is ``install.sh --check`` (read-only).
+    """The ONE doctor of an install: ``install.sh --check`` (Linux, macOS) or ``install.ps1 -Check`` (Windows), read-only.
 
     ``corvin diagnose`` does not carry a second, diverging set of checks: it runs the
     installer's own checks (scripts/install_check.sh) and passes its exit code on
@@ -189,11 +189,18 @@ def cmd_diagnose_install(args) -> int:
         print(f"\n{_bold('corvin diagnose')}: this CLI is not running from a CorvinOS checkout, so there is no")
         print("install.sh --check to run. From your checkout run:  ./install.sh --check")
         return 2
+    print(f"\n{_bold('CorvinOS - installation check')} (read-only; the same checks the installer repairs from)\n")
+    if sys.platform == "win32":
+        # Windows has its own installer; its doctor speaks the same contract (``[PASS|FAIL|WARN] group.id: ...``, exit 0/1/2).
+        ps = shutil.which("powershell") or shutil.which("pwsh")
+        if not ps:
+            print("no PowerShell found to run install.ps1 -Check")
+            return 2
+        return subprocess.call([ps, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(root / "install.ps1"), "-Check"])
     shell = shutil.which("bash") or shutil.which("sh")
     if not shell:
         print("no shell found to run install.sh --check")
         return 2
-    print(f"\n{_bold('CorvinOS - installation check')} (read-only; the same checks the installer repairs from)\n")
     return subprocess.call([shell, str(root / "install.sh"), "--check", "--editable", str(root)])
 
 
