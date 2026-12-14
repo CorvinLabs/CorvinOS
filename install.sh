@@ -10,6 +10,13 @@
 #   ./install.sh                                  # install from this checkout
 #   sh install.sh --editable /path/to/CorvinOS    # install from another checkout
 #   sh install.sh --with-claude-code              # also install the Claude Code CLI
+#   ./install.sh --check                          # READ-ONLY diagnosis (exit 0 healthy / 1 problems / 2 cannot decide)
+#   ./install.sh --repair                         # rebuild whatever is unhealthy, back up configs first
+#
+# Convergent: every run first checks the install (scripts/install_check.sh - the
+# same checks as --check), skips what is healthy and repairs what is not, so it is
+# safe to run any number of times and after any interruption. User data (audit
+# chain, session ledger, tenants) is never touched. See docs/claude-ref/install-robustness.md.
 #
 # Written in POSIX sh (the shebang says bash, `sh install.sh` works too). It
 # needs curl or wget and the usual coreutils, and bootstraps `uv` (a single
@@ -59,6 +66,7 @@ WITH_CLAUDE=0
 FORCE_AUTOSTART=0
 ALWAYS_ON=0
 PRESET=""
+MODE="install"   # install | check | repair
 CORVIN_REPO_URL="https://github.com/CorvinLabs/CorvinOS"
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -160,14 +168,20 @@ while [ $# -gt 0 ]; do
         --no-claude-code)
             # The default since 2026-11-19; still accepted so old command lines keep working.
             WITH_CLAUDE=0; shift ;;
+        --check)
+            MODE="check"; shift ;;
+        --repair)
+            MODE="repair"; shift ;;
+        -h|--help)
+            sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *)
             die "Unknown argument: $1
-Usage: $0 [--editable|-e <path>] [--autostart] [--always-on] [--lan] [--preset {minimal|standard|advanced}] [--with-claude-code]" ;;
+Usage: $0 [--check|--repair] [--editable|-e <path>] [--autostart] [--always-on] [--lan] [--preset {minimal|standard|advanced}] [--with-claude-code]" ;;
     esac
 done
 
 if [ -n "$EDITABLE" ]; then
-    [ -d "$EDITABLE" ] || die "Editable path does not exist: $EDITABLE"
+    [ -d "$EDITABLE" ] || { [ "$MODE" = "check" ] && { printf 'check: cannot decide: editable path does not exist: %s\n' "$EDITABLE"; exit 2; }; die "Editable path does not exist: $EDITABLE"; }
     EDITABLE="$(cd "$EDITABLE" && pwd)"
 fi
 
@@ -176,6 +190,7 @@ fi
 # a checkout fails in the first second instead of after the uv/Node bootstrap.
 _is_checkout() { [ -f "$1/.corvin_repo" ] && [ -f "$1/pyproject.toml" ]; }
 _not_a_checkout() {
+    if [ "$MODE" = "check" ]; then printf 'check: cannot decide: %s\n' "$1"; exit 2; fi
     die "$1
 CorvinOS installs only from a local clone of the repository:
   git clone ${CORVIN_REPO_URL}.git
@@ -207,6 +222,40 @@ fi
 
 printf '\n%s — self-hosted, local-first AI operating system\n\n' "$(_bold 'CorvinOS installer')"
 
+# The checks (scripts/install_check.sh) resolve the same paths as every phase
+# below, so PATH and the runtime root are fixed ONCE, before anything else.
+[ -n "${HOME:-}" ] && [ -d "${HOME:-}" ] || {
+    if [ "$MODE" = "check" ]; then echo "check: cannot decide: HOME is unset or not a directory"; exit 2; fi
+    die "HOME is unset or not a directory"
+}
+export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
+REPO_DIR="$EDITABLE"
+# ONE runtime root. The Python side resolves CORVIN_HOME to <checkout>/.corvin
+# (corvinOS/shared/paths.py) and bakes it into the services; the shell side
+# (ensure-node.sh, setup.sh) defaulted to ~/.corvin — so a fresh install had
+# two roots, with the Node runtime and a second audit chain in the wrong one
+# (2026-10-21, F10). Resolve it once here, the same way, for every child.
+export CORVIN_HOME="${CORVIN_HOME:-$REPO_DIR/.corvin}"
+
+[ -f "$REPO_DIR/scripts/install_check.sh" ] || _not_a_checkout "scripts/install_check.sh is missing from $REPO_DIR (incomplete checkout?)"
+# shellcheck source=scripts/install_check.sh
+. "$REPO_DIR/scripts/install_check.sh"
+ck_init "$REPO_DIR" || {
+    if [ "$MODE" = "check" ]; then printf 'check: cannot decide: %s\n' "$CK_WHY"; exit 2; fi
+    die "$CK_WHY"
+}
+
+# --check: READ-ONLY. No lock, no state directory, no download, no write of any kind.
+if [ "$MODE" = "check" ]; then
+    echo "  Checking $REPO_DIR (read-only) ..."
+    set +e
+    ck_all
+    ck_summary
+    _ck_rc=$?
+    if [ "$_ck_rc" != 0 ]; then echo "  Repair: run ./install.sh (or ./install.sh --repair); every FAIL line above names its own repair action."; fi
+    exit "$_ck_rc"
+fi
+
 # One installer/updater at a time: two concurrent `uv tool install --force`
 # runs corrupt the tool venv, two SPA builds race on dist/. mkdir is atomic on
 # every filesystem (flock is not on macOS). The lock records its owner's PID:
@@ -228,7 +277,16 @@ _take_lock() {
     if mkdir "$LOCK_DIR" 2>/dev/null; then echo $$ >"$LOCK_DIR/pid"; return 0; fi
     _lk_pid="$(cat "$LOCK_DIR/pid" 2>/dev/null || true)"
     if [ -z "$_lk_pid" ]; then sleep 1; _lk_pid="$(cat "$LOCK_DIR/pid" 2>/dev/null || true)"; fi
-    if [ -z "$_lk_pid" ] || ! kill -0 "$_lk_pid" 2>/dev/null \
+    # A pid that is alive but is not an installer/updater is a recycled one (the
+    # owner died with the machine): treat that lock as stale too.
+    _lk_other=0
+    if [ -n "$_lk_pid" ] && [ -r "/proc/$_lk_pid/cmdline" ]; then
+        case "$(tr '\0' ' ' < "/proc/$_lk_pid/cmdline" 2>/dev/null)" in
+            *install*|*update*|*setup*|*corvin*) ;;
+            *) _lk_other=1 ;;
+        esac
+    fi
+    if [ -z "$_lk_pid" ] || ! kill -0 "$_lk_pid" 2>/dev/null || [ "$_lk_other" = 1 ] \
        || [ -n "$(find "$LOCK_DIR" -maxdepth 0 -mmin +120 2>/dev/null)" ]; then
         rm -rf "$LOCK_DIR"
         mkdir "$LOCK_DIR" 2>/dev/null && echo $$ >"$LOCK_DIR/pid" && return 0
@@ -276,9 +334,47 @@ command -v curl >/dev/null 2>&1 || command -v wget >/dev/null 2>&1 \
     || die "curl or wget still not available after install attempt"
 
 # ─────────────────────────────────────────────────────────────────────────────
+# Plan: the same checks as `--check`, run first. Every phase below runs only for
+# what failed, so a healthy install is left exactly as it is and a half-installed
+# one is completed - after a kill, a reboot, a full disk or a moved checkout.
+# ─────────────────────────────────────────────────────────────────────────────
+REPAIRED=""
+_repaired() { REPAIRED="${REPAIRED:+$REPAIRED, }$1"; }
+if [ "$MODE" = "repair" ]; then echo "  Mode: --repair (rebuild whatever is unhealthy; configs are backed up first)"; fi
+echo "  Checking the current state ..."
+CK_ONLY_PROBLEMS=1
+set +e
+ck_all
+set -e
+CK_ONLY_PROBLEMS=0
+for _blk in env.user env.writable env.state_dir; do
+    case " $CK_FAILED_IDS " in
+        *" $_blk "*) die "cannot continue: $_blk failed (see above). Nothing was changed." ;;
+    esac
+done
+if [ "$CK_FAIL" = 0 ]; then
+    printf '  %s Everything checked is healthy (%s checks) - nothing to repair.\n' "$(_green '✓')" "$CK_PASS"
+else
+    printf '  %s %s problem(s) found - repairing only those.\n' "$(_yellow '⚠')" "$CK_FAIL"
+fi
+
+# Whatever has to be downloaded needs a network: say so BEFORE anything is
+# touched, instead of failing half-way through a rebuild.
+_net_probe() {
+    for _np_u in https://pypi.org/simple/ https://github.com/ https://nodejs.org/; do
+        _np_c="$(_http_code "$_np_u")"
+        [ -n "$_np_c" ] && [ "$_np_c" != "000" ] && return 0
+    done
+    return 1
+}
+if [ "$NEED_UV" = 1 ] || [ "$NEED_TOOL" = 1 ] || [ "$NEED_NODE" = 1 ] || [ "$NEED_SPA" = 1 ]; then
+    _net_probe || die "this repair has to download software (uv / Python packages / Node.js) and there is no network. Nothing was changed - reconnect and re-run ./install.sh"
+fi
+
+# ─────────────────────────────────────────────────────────────────────────────
 # Phase 1: Bootstrap uv (brings its own Python)
 # ─────────────────────────────────────────────────────────────────────────────
-if ! command -v uv >/dev/null 2>&1; then
+if [ "$NEED_UV" = 1 ] || ! command -v uv >/dev/null 2>&1; then
     echo "  Bootstrapping the uv ${UV_PIN_VERSION} runtime (brings its own Python) ..."
     _uv_tmp="$(mktemp "${TMPDIR:-/tmp}/uv-installer.XXXXXX")" || die "mktemp failed"
     _fetch "$UV_INSTALLER_URL" "$_uv_tmp" 300 \
@@ -289,11 +385,13 @@ if ! command -v uv >/dev/null 2>&1; then
         rm -f "$_uv_tmp"
         die "uv installer checksum mismatch (expected $UV_INSTALLER_SHA256, got $_uv_sum) — refusing to run it"
     fi
-    sh "$_uv_tmp"
+    sh "$_uv_tmp" || { rm -f "$_uv_tmp"; die "the uv installer failed - re-run ./install.sh (a half-written uv is replaced on the next run)"; }
     rm -f "$_uv_tmp"
+    _repaired "uv"
 fi
 export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
 command -v uv >/dev/null 2>&1 || die "uv is not on PATH after install. Open a new terminal and re-run."
+uv --version >/dev/null 2>&1 || die "uv at $(command -v uv) does not run. Delete it and re-run ./install.sh."
 echo "  uv $(uv --version 2>/dev/null | awk '{print $2}') — $(_green OK)"
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -342,22 +440,16 @@ _retry() {  # _retry N cmd… — exponential backoff 2,4,8 s
 }
 
 echo "  Source: local checkout ($EDITABLE)"
-REPO_DIR="$EDITABLE"
-
-# ONE runtime root. The Python side resolves CORVIN_HOME to <checkout>/.corvin
-# (corvinOS/shared/paths.py) and bakes it into the services; the shell side
-# (ensure-node.sh, setup.sh) defaulted to ~/.corvin — so a fresh install had
-# two roots, with the Node runtime and a second audit chain in the wrong one
-# (2026-10-21, F10). Resolve it once here, the same way, for every child.
-export CORVIN_HOME="${CORVIN_HOME:-$REPO_DIR/.corvin}"
 echo "  Runtime root: $CORVIN_HOME"
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Phase 1b: Bootstrap local Node.js runtime (self-contained, no sudo)
 # ─────────────────────────────────────────────────────────────────────────────
-if [ -f "${REPO_DIR}/scripts/ensure-node.sh" ]; then
+if [ -f "${REPO_DIR}/scripts/ensure-node.sh" ] && { [ "$NEED_NODE" = 1 ] || [ ! -x "${CORVIN_HOME}/node/bin/node" ]; }; then
     echo "  Bootstrapping local Node.js runtime ..."
-    if ! _retry 2 bash "${REPO_DIR}/scripts/ensure-node.sh"; then
+    if _retry 2 bash "${REPO_DIR}/scripts/ensure-node.sh"; then
+        _repaired "node runtime"
+    else
         echo "  Node.js bootstrap failed — falling back to system Node.js"
     fi
 fi
@@ -410,8 +502,40 @@ _uv_install_healing() {
     uv cache clean "$PKG" >/dev/null 2>&1 || true
     _uv_install
 }
-_await "Installing CorvinOS from $EDITABLE" _uv_install_healing \
-    || die "uv tool install failed — details: $INSTALL_LOG"
+
+# Transactional: the old tool environment is moved ASIDE (same filesystem, atomic
+# rename), the new one is built in its place, and the old one is only deleted
+# once the new one exists. A failed rebuild (no network, full disk, killed
+# process) puts the old one back - the install is never left half-broken by a
+# repair. An aside left behind by a killed run is picked up by the next run.
+_tool_rebuild() {
+    _tr_root="$(uv tool dir 2>/dev/null)"
+    [ -n "$_tr_root" ] || { echo "uv reports no tool directory" >&2; return 1; }
+    _tr_dir="$_tr_root/$PKG"
+    _tr_aside=""
+    if [ -d "$_tr_dir" ] || [ -L "$_tr_dir" ]; then
+        _tr_aside="$_tr_dir.aside-$(date +%Y%m%d%H%M%S 2>/dev/null || echo 0)-$$"
+        mv "$_tr_dir" "$_tr_aside" || return 1
+    else
+        # an earlier run died between "move aside" and "build": that aside is the old state
+        for _tr_a in "$_tr_dir".aside-*; do [ -d "$_tr_a" ] && _tr_aside="$_tr_a"; done
+    fi
+    if _uv_install_healing; then
+        for _tr_a in "$_tr_dir".aside-*; do [ -d "$_tr_a" ] && rm -rf "$_tr_a"; done
+        return 0
+    fi
+    rm -rf "${_tr_dir:?}"
+    if [ -n "$_tr_aside" ] && [ -d "$_tr_aside" ]; then mv "$_tr_aside" "$_tr_dir" && echo "previous tool environment restored" >&2; fi
+    return 1
+}
+if [ "$NEED_TOOL" = 1 ]; then
+    _await "Installing CorvinOS from $EDITABLE" _tool_rebuild || {
+        _why=""
+        grep -q 'No space left' "$INSTALL_LOG" 2>/dev/null && _why=" The disk is full - free some space (the rebuild needs about 2 GB)."
+        die "the tool environment could not be rebuilt; the previous one was left in place.${_why} Details: $INSTALL_LOG"
+    }
+    _repaired "tool environment"; NEED_RESTART=1
+fi
 uv tool update-shell >/dev/null 2>&1 || true
 _uv_bin="$(uv tool dir --bin 2>/dev/null || echo "$HOME/.local/bin")"
 export PATH="$_uv_bin:$PATH"
@@ -426,10 +550,67 @@ command -v corvinos-serve >/dev/null 2>&1 \
 # Always unattended (--yes): every dependency decision is made automatically.
 # Bridges, tokens and API keys are configured afterwards in the console
 # (Settings → Bridges) or by re-running `corvin-install` as a wizard.
-if command -v corvin-install >/dev/null 2>&1; then
+# Copies of every config file a repair may overwrite, under the state dir (700),
+# newest five kept. Only user-editable config - never the audit chain, ledgers or tenant data.
+_backup_configs() {
+    _bk="$STATE_DIR/backups/$(date +%Y%m%d-%H%M%S 2>/dev/null || echo now)-$$"
+    ( umask 077; mkdir -p "$_bk" ) 2>/dev/null || { printf '  %s could not create a backup directory - continuing without backups\n' "$(_yellow '⚠')"; return 0; }
+    _bk_n=0
+    for _bk_f in "$HOME"/.config/systemd/user/corvin-*.service "$CORVIN_HOME"/tenants/*/global/tenant.corvin.yaml \
+                 "$HOME"/.config/corvin-voice/*.json "$HOME"/.config/corvin-voice/*.env; do
+        [ -f "$_bk_f" ] || continue
+        ( umask 077; mkdir -p "$_bk$(dirname "$_bk_f")" ) && cp -p "$_bk_f" "$_bk$(dirname "$_bk_f")/" 2>/dev/null && _bk_n=$((_bk_n + 1))
+    done
+    if [ -d "$CORVIN_HOME/config" ]; then
+        ( umask 077; mkdir -p "$_bk$CORVIN_HOME" ) && cp -Rp "$CORVIN_HOME/config" "$_bk$CORVIN_HOME/" 2>/dev/null && _bk_n=$((_bk_n + 1))
+    fi
+    if [ "$_bk_n" = 0 ]; then rmdir "$_bk" 2>/dev/null || true; return 0; fi
+    printf '  %s Backed up %s config item(s) to %s\n' "$(_dim 'ℹ')" "$_bk_n" "$_bk"
+    _bk_i=0
+    for _bk_d in $(ls -1d "$STATE_DIR"/backups/* 2>/dev/null | sort -r); do
+        _bk_i=$((_bk_i + 1)); [ "$_bk_i" -gt 5 ] && rm -rf "$_bk_d"
+    done
+}
+
+# Permissions only - the CONTENT of nothing is touched. Ownership needs root:
+# --repair uses `sudo -n` when it needs no password, otherwise it prints the command.
+_fix_perms() {
+    _fp_me="$(id -un 2>/dev/null)"
+    for _fp_t in "$CORVIN_HOME"/tenants/*/global/tenant.corvin.yaml; do
+        [ -f "$_fp_t" ] && [ "$(_ck_mode "$_fp_t")" != 600 ] && chmod 600 "$_fp_t" && _repaired "mode of $(basename "$_fp_t")"
+    done
+    if [ -d "$CORVIN_HOME" ] && [ -n "$(find "$CORVIN_HOME" ! -user "$_fp_me" -print 2>/dev/null | head -1)" ]; then
+        if [ "$MODE" = "repair" ] && command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null; then
+            sudo -n chown -R "$_fp_me" "$CORVIN_HOME" && _repaired "ownership of $CORVIN_HOME"
+        else
+            printf '  %s files under %s belong to another user. Run: %s\n' "$(_yellow '⚠')" "$CORVIN_HOME" "$(_bold "sudo chown -R $_fp_me '$CORVIN_HOME'")"
+        fi
+    fi
+    if [ -d "$CORVIN_HOME" ]; then
+        find "$CORVIN_HOME" -type d ! -perm -u+w -user "$_fp_me" -exec chmod u+w {} + 2>/dev/null && true
+    fi
+}
+if [ "$NEED_PERMS" = 1 ]; then _fix_perms; fi
+
+# corvin-install is idempotent and is the documented repair path; it is skipped
+# on a healthy install (the completion marker) so a re-run changes nothing.
+_do_provision=0
+[ "$NEED_PROVISION" = 1 ] && _do_provision=1
+[ "$NEED_TOOL" = 1 ] && _do_provision=1
+[ "$NEED_UNITS" = 1 ] && _do_provision=1
+[ "$MODE" = "repair" ] && [ "$CK_FAIL" -gt 0 ] && _do_provision=1
+if [ "$_do_provision" = 1 ] && command -v corvin-install >/dev/null 2>&1; then
+    _backup_configs
     echo "  Provisioning dependencies, voice (STT + TTS) and services ..."; echo ""
-    corvin-install --yes || printf '  %s Provisioning did not fully complete — re-run later with: %s\n' \
-        "$(_yellow '⚠')" "$(_bold 'corvin-install --yes')"
+    if corvin-install --yes; then
+        mkdir -p "$CORVIN_HOME" && printf 'schema=1\ncheckout=%s\n' "$REPO_DIR" > "$CK_MARKER" 2>/dev/null || true
+        _repaired "provisioning + service registration"; NEED_RESTART=1
+    else
+        printf '  %s Provisioning did not fully complete — re-run later with: %s\n' \
+            "$(_yellow '⚠')" "$(_bold './install.sh')"
+    fi
+elif [ "$_do_provision" = 0 ]; then
+    printf '  %s Provisioning already complete - skipped.\n' "$(_green '✓')"
 fi
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -457,12 +638,23 @@ SETUP_SCRIPT="${REPO_DIR}/scripts/setup.sh"
 # have nothing to register — until 2026-10-21 setup.sh then failed on
 # `systemctl` and every such install printed "Watchdog setup encountered an
 # error" for a non-error.
+# Re-registered only when it is not healthy NOW (a second run must not restart it).
+_watchdog_healthy() {
+    _wh_n=0; CK_QUIET=1
+    _ck_unit corvin-watchdog svc.watchdog _wh_n >/dev/null 2>&1; _wh_r=$?
+    CK_QUIET=0
+    [ "$_wh_r" = 0 ] && [ "$(systemctl --user is-active corvin-watchdog.service 2>/dev/null)" = active ] \
+        && [ "$(systemctl --user is-enabled corvin-watchdog.service 2>/dev/null)" = enabled ]
+}
 if ! { command -v systemctl >/dev/null 2>&1 && systemctl --user show-environment >/dev/null 2>&1; }; then
     printf '  %s No systemd user session here — the watchdog is not needed (launchd / the init system keeps the console alive).\n' "$(_dim 'ℹ')"
+elif _watchdog_healthy; then
+    printf '  %s Watchdog already installed and running - skipped.\n' "$(_green '✓')"
 elif [ -f "$SETUP_SCRIPT" ]; then
     # Started now, not "at next login": it stands down while this script holds
     # the setup lock, then guards the console from the first minute on.
     if bash "$SETUP_SCRIPT"; then
+        _repaired "watchdog service"
         printf '  %s Watchdog service installed and running.\n' "$(_green '✓')"
     else
         printf '  %s Watchdog setup encountered an error — continuing anyway.\n' "$(_yellow '⚠')"
@@ -548,6 +740,8 @@ _wait_console() {
 
 _start_console() {
     if [ "$USE_SYSTEMD" = "1" ]; then
+        # reset-failed first: a unit that hit its start limit refuses `restart`.
+        systemctl --user reset-failed corvin-webui.service 2>/dev/null || true
         systemctl --user restart corvin-webui.service
     elif _launchd_webui; then
         launchctl kickstart -k "gui/$(id -u)/com.corvin.webui" 2>/dev/null \
@@ -569,11 +763,28 @@ SPA_DIR=""
 if [ -x "$_tool_py" ]; then
     SPA_DIR="$("$_tool_py" -c 'import corvin_console, os; print(os.path.join(os.path.dirname(corvin_console.__file__), "web-next"))' 2>/dev/null || true)"
 fi
-if [ -n "$SPA_DIR" ] && [ -f "$SPA_DIR/package.json" ] && [ ! -f "$SPA_DIR/dist/index.html" ]; then
+[ -n "$SPA_DIR" ] || SPA_DIR="$CK_SPA"
+_spa_ok() { [ -f "$SPA_DIR/dist/index.html" ] && [ -n "$(sed -n 's/.*src="\/console\/assets\/\(index-[^"]*\.js\)".*/\1/p' "$SPA_DIR/dist/index.html" | while read -r _b; do [ -s "$SPA_DIR/dist/assets/$_b" ] && echo "$_b"; done)" ]; }
+# Built beside the live dist/ (dist.next) and swapped in: a failed build leaves
+# the previous dist/ - the console never loses its UI to a repair. --repair also
+# drops the build caches first (node_modules/.vite), the usual stale-bundle cause.
+_spa_build() {
+    cd "$SPA_DIR" || return 1
+    rm -rf dist.next
+    [ "$MODE" = "repair" ] && rm -rf node_modules/.vite
+    [ -d node_modules ] && [ "$MODE" != "repair" ] || npm install --no-audit --no-fund || return 1
+    npm run build -- --outDir dist.next --emptyOutDir || { rm -rf dist.next; return 1; }
+    [ -f dist.next/index.html ] || { rm -rf dist.next; return 1; }
+    rm -rf dist.prev
+    [ -d dist ] && mv dist dist.prev
+    mv dist.next dist || { [ -d dist.prev ] && mv dist.prev dist; return 1; }
+    rm -rf dist.prev
+}
+if [ -f "$SPA_DIR/package.json" ] && { [ "$NEED_SPA" = 1 ] || ! _spa_ok; }; then
     if command -v npm >/dev/null 2>&1; then
-        _await "Building the console frontend (one-time, ~1-2 min)" \
-            sh -c "cd '$SPA_DIR' && rm -rf node_modules/.vite && npm install --no-audit --no-fund && npm run build" \
-            || die "console frontend build failed — see $INSTALL_LOG"
+        _await "Building the console frontend (~1-2 min)" _spa_build \
+            || die "console frontend build failed - the previous dist/ (if any) was kept. See $INSTALL_LOG"
+        _repaired "console frontend build"; NEED_RESTART=1
     else
         die "the console frontend is not built and npm is unavailable. Install Node.js 20+ and re-run."
     fi
@@ -581,7 +792,19 @@ fi
 
 echo ""
 echo "  Starting CorvinOS console server ..."
-if [ "$(_console_code)" = "200" ]; then
+# The console's port must be ours: a foreign process on it is never killed.
+_ck_port_state="$(_ck_port_owner)"
+if [ -n "$_ck_port_state" ] && [ "$(_console_code)" != "200" ] || { [ -n "$_ck_port_state" ] && [ "$NEED_RESTART" = 1 ]; }; then
+    _ck_pc=""; [ "$_ck_port_state" != "-" ] && _ck_pc="$(_ck_cmdline "$_ck_port_state")"
+    case "$_ck_pc" in
+        *corvin_gateway*|*corvin_console*|*corvinos-serve*|*corvin-serve*) ;;
+        *) die "port 8765 is held by a foreign process (pid $_ck_port_state: ${_ck_pc:-owner not visible}). The installer never kills foreign processes - stop it (or free the port) and re-run ./install.sh. Everything else is already repaired." ;;
+    esac
+fi
+if [ "$NEED_RESTART" = 1 ]; then
+    _start_console
+    _repaired "console restarted"
+elif [ "$(_console_code)" = "200" ]; then
     printf '  %s Console already running.\n' "$(_green '✓')"
 else
     _start_console
@@ -616,6 +839,16 @@ if [ -n "$_vpy" ] && [ -f "$REPO_DIR/scripts/verify_install.py" ]; then
         printf '  Logs: %s\n' "$(_bold 'journalctl --user -u corvin-webui -n 100')"
         exit 2
     fi
+fi
+
+# The proof passed: an install made by an older installer is adopted as complete.
+if [ "${CK_ADOPT_MARKER:-0}" = 1 ] && [ ! -f "$CK_MARKER" ]; then
+    printf 'schema=1\ncheckout=%s\n' "$REPO_DIR" > "$CK_MARKER" 2>/dev/null || true
+fi
+if [ -n "$REPAIRED" ]; then
+    printf '  %s Repaired: %s\n' "$(_green '✓')" "$REPAIRED"
+else
+    printf '  %s Nothing needed repair; nothing was changed.\n' "$(_green '✓')"
 fi
 
 if [ -t 1 ] || [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; then
