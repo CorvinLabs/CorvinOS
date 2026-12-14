@@ -850,6 +850,13 @@ if [ -n "$REPAIRED" ]; then
 else
     printf '  %s Nothing needed repair; nothing was changed.\n' "$(_green '✓')"
 fi
+# Findings only a human can resolve (a compliance finding on the audit chain, a truncated record):
+# the install itself works, but it must not read as a clean success.
+if [ "$NEED_MANUAL" = 1 ]; then
+    printf '\n  %s NEEDS YOUR ATTENTION: a check reported something this installer will never repair on its own\n' "$(_red '✗')"
+    printf '    (the audit chain and your data are append-only records). Run ./install.sh --check for the details.\n'
+    _MANUAL_EXIT=3
+fi
 
 if [ -t 1 ] || [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; then
     echo "  Launching CorvinOS console in your browser ..."
@@ -905,3 +912,5 @@ $(_bold "━━━━━━━━━━━━━━━━━━━━━━━�
 $(_bold "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")
 
 EOF
+
+exit "${_MANUAL_EXIT:-0}"

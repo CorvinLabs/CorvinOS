@@ -429,7 +429,7 @@ def flow_no_network(box: Box) -> Result:
 
 def flow_lock_live(box: Box) -> Result:
     res = Result("lock_held_by_live_process")
-    box.sh('mkdir -p "$HOME/.local/state/corvinos/corvinos-setup.lock"; setsid bash -c "sleep 600 # install.sh" >/dev/null 2>&1 < /dev/null & echo $! > "$HOME/.local/state/corvinos/corvinos-setup.lock/pid"')
+    box.sh('mkdir -p "$HOME/.local/state/corvinos/corvinos-setup.lock"; setsid bash -c "sleep 600; : install.sh" >/dev/null 2>&1 < /dev/null & echo $! > "$HOME/.local/state/corvinos/corvinos-setup.lock/pid"')
     fp_a = fingerprint(box)
     detect(box, ["env.lock"], res, kind="warn")
     got, out = repair(box, res, "converge", stage="second_installer", expect_rc=None, timeout=300)
@@ -492,13 +492,15 @@ def flow_chain_tamper(box: Box) -> Result:
                      'N=$(wc -l < "$C"); [ "$N" -ge 4 ] || { echo TOOSHORT; exit 0; }; sed -i "2s/\\"event\\"/\\"evenT\\"/;2s/a/b/" "$C"; '
                      'cmp -s "$C" /tmp/chain.good && echo UNCHANGED || echo TAMPERED; sha256sum "$C" | cut -d" " -f1 > /tmp/chain.tampered.sha')
     res.check("fixture", "TAMPERED" in out, out[-300:])
+    rc, o = box.sh('C="$CH/tenants/_default/global/forge/audit.jsonl"; N=$(wc -c < "$C"); echo "$N $(sha256sum "$C" | cut -d" " -f1)"')
+    tamp_n, tamp_sha = o.split()[-2:]
     box.sh("systemctl --user reset-failed corvin-webui.service; systemctl --user start corvin-webui.service; sleep 25; true", timeout=200)
-    detect(box, ["svc.webui_active", "audit.chain"], res)
+    detect(box, ["audit.findings", "svc.webui_active", "audit.chain"], res)
     got, out = repair(box, res, "converge", stage="repair_attempt", expect_rc=None, timeout=1500)
-    res.check("fails_loudly", got != 0 and re.search(r"(?i)tripwire|audit chain|compliance", out) is not None, f"exit {got}; tail {out[-500:]!r}")
-    rc, same = box.sh('[ "$(sha256sum "$CH/tenants/_default/global/forge/audit.jsonl" | cut -d" " -f1)" = "$(cat /tmp/chain.tampered.sha)" ] && echo SAME')
-    res.check("chain_not_touched", "SAME" in same, "the tampered chain must stay byte-identical (it is evidence)")
-    box.sh('cp -p /tmp/chain.good "$CH/tenants/_default/global/forge/audit.jsonl"; true')   # the harness, not the installer, restores it
+    res.check("fails_loudly", got != 0 and re.search(r"(?i)tripwire|audit chain|compliance|attention", out) is not None, f"exit {got}; tail {out[-500:]!r}")
+    rc, same = box.sh(f'[ "$(head -c {tamp_n} "$CH/tenants/_default/global/forge/audit.jsonl" | sha256sum | cut -d" " -f1)" = "{tamp_sha}" ] && echo SAME')
+    res.check("chain_not_touched", "SAME" in same, "the tampered prefix must stay byte-identical (it is evidence; the booting console may only append)")
+    box.sh('systemctl --user stop corvin-watchdog corvin-webui; cp -p /tmp/chain.good "$CH/tenants/_default/global/forge/audit.jsonl"; systemctl --user start corvin-webui corvin-watchdog; true')   # the harness, not the installer, restores it
     repair(box, res, "converge", stage="repair_after_chain_restored")
     res.check("recovered", not health(box), "; ".join(health(box)))
     return res

@@ -277,6 +277,20 @@ ck_audit() {
         esac
     done
     [ "$_any" = 1 ] || _ck SKIP audit.chain "no audit chain written yet"
+    # The boot tripwire verifies the whole chain on every start and logs what it finds (a
+    # discontinuity is a permanent, non-fatal COMPLIANCE FINDING; a refused boot is fatal).
+    # Read the CURRENT invocation's journal: report it, never touch the chain.
+    if _ck_have_systemd && command -v journalctl >/dev/null 2>&1; then
+        _inv="$(_ck_to 10 systemctl --user show -p InvocationID --value corvin-webui.service 2>/dev/null)"
+        if [ -n "$_inv" ]; then _jl="$(_ck_to 15 journalctl --user "_SYSTEMD_USER_UNIT=corvin-webui.service" "_SYSTEMD_INVOCATION_ID=$_inv" --no-pager 2>/dev/null)"
+        else _jl="$(_ck_to 15 journalctl --user -u corvin-webui -n 400 --no-pager 2>/dev/null)"; fi
+        _cf="$(printf '%s\n' "$_jl" | grep -E 'COMPLIANCE FINDING|COMPLIANCE TRIPWIRE FAILED' | head -2 | cut -c1-300)"
+        if [ -n "$_cf" ]; then
+            _ck FAIL audit.findings "the console's boot tripwire reported: $(printf '%s' "$_cf" | tr '\n' ' ')" \
+                "NOT repaired by design (the audit chain is an append-only compliance record, never rewritten). Investigate: journalctl --user -u corvin-webui | grep COMPLIANCE ; voice-audit verify"
+            NEED_MANUAL=1
+        fi
+    fi
 }
 
 # ── services (systemd user units) ────────────────────────────────────────────
