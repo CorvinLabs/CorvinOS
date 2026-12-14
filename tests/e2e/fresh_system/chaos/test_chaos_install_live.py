@@ -546,7 +546,8 @@ INTERRUPTS = [
     ("term_during_package_install", r"Installing CorvinOS from", 25, "TERM"),
     ("kill_during_corvin_install", r"Provisioning dependencies", 45, "KILL"),
     ("kill_during_frontend_build", r"Frontend|npm run build|vite", 3, "KILL"),
-    ("kill_before_units", r"Setting up watchdog service", 1, "KILL"),
+    # (no "kill before the units" phase: the units are registered inside corvin-install, so by the time the
+    #  installer announces the watchdog step the install is already complete - measured, see the README)
 ]
 
 
