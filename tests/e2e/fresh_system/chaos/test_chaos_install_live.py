@@ -203,9 +203,9 @@ def detect(box: Box, expect: list[str], res: Result, *, kind: str = "fail") -> b
     return ok
 
 
-def repair(box: Box, res: Result, how: str = "converge", *, stage: str = "repair", expect_rc: int | None = 0, timeout: int = 1500) -> tuple[int, str]:
+def repair(box: Box, res: Result, how: str = "converge", *, stage: str = "repair", expect_rc: int | None = 0, timeout: int = 1500, env: str = "") -> tuple[int, str]:
     flag = "--repair" if (CONTRACT and how == "repair") else ""
-    rc, out = box.sh(f'cd "$CK" && ./install.sh {flag}; echo "rc=$?"', timeout=timeout)
+    rc, out = box.sh(f'{env}cd "$CK" && ./install.sh {flag}; echo "rc=$?"', timeout=timeout)
     got = int((re.findall(r"rc=(\d+)", out) or ["-1"])[-1])
     logf(res, stage, out)
     if expect_rc is not None:
@@ -411,7 +411,9 @@ def flow_no_network(box: Box) -> Result:
     try:
         detect(box, ["tool.python"], res)
         fp_a = fingerprint(box)
-        got, out = repair(box, res, "converge", stage="repair_offline", expect_rc=None, timeout=900)
+        # empty download caches: with the shared warm caches uv/npm can finish a repair offline, which is no test of the failure path
+        got, out = repair(box, res, "converge", stage="repair_offline", expect_rc=None, timeout=900,
+                          env="export UV_CACHE_DIR=/tmp/nocache-uv UV_PYTHON_CACHE_DIR=/tmp/nocache-py npm_config_cache=/tmp/nocache-npm; ")
         res.check("fails_clearly", got != 0 and re.search(r"(?i)network", out) is not None, f"exit {got}; tail {out[-500:]!r}")
         fp_b = fingerprint(box)
         diffs = cl.diff_fingerprints(fp_a, fp_b)
