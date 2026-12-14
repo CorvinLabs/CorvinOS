@@ -224,11 +224,7 @@ printf '\n%s — self-hosted, local-first AI operating system\n\n' "$(_bold 'Cor
 
 # The checks (scripts/install_check.sh) resolve the same paths as every phase
 # below, so PATH and the runtime root are fixed ONCE, before anything else.
-[ -n "${HOME:-}" ] && [ -d "${HOME:-}" ] || {
-    if [ "$MODE" = "check" ]; then echo "check: cannot decide: HOME is unset or not a directory"; exit 2; fi
-    die "HOME is unset or not a directory"
-}
-export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
+export PATH="${HOME:-}/.local/bin:${HOME:-}/.cargo/bin:$PATH"
 REPO_DIR="$EDITABLE"
 # ONE runtime root. The Python side resolves CORVIN_HOME to <checkout>/.corvin
 # (corvinOS/shared/paths.py) and bakes it into the services; the shell side
@@ -237,16 +233,27 @@ REPO_DIR="$EDITABLE"
 # (2026-10-21, F10). Resolve it once here, the same way, for every child.
 export CORVIN_HOME="${CORVIN_HOME:-$REPO_DIR/.corvin}"
 
-[ -f "$REPO_DIR/scripts/install_check.sh" ] || _not_a_checkout "scripts/install_check.sh is missing from $REPO_DIR (incomplete checkout?)"
-# shellcheck source=scripts/install_check.sh
-. "$REPO_DIR/scripts/install_check.sh"
-ck_init "$REPO_DIR" || {
-    if [ "$MODE" = "check" ]; then printf 'check: cannot decide: %s\n' "$CK_WHY"; exit 2; fi
-    die "$CK_WHY"
+_load_checks() {
+    # The checks come from the installer's own checkout (so `--editable <other>` is judged by the
+    # same rules); the target's copy is used when the installer sits outside any checkout.
+    _chk_src=""
+    case "$0" in
+        */install.sh) _chk_src="$(cd "${0%/*}" 2>/dev/null && pwd || true)/scripts/install_check.sh" ;;
+        install.sh)   _chk_src="$(pwd)/scripts/install_check.sh" ;;
+    esac
+    [ -f "$_chk_src" ] || _chk_src="$REPO_DIR/scripts/install_check.sh"
+    [ -f "$_chk_src" ] || _not_a_checkout "scripts/install_check.sh is missing from $REPO_DIR (incomplete checkout?)"
+    # shellcheck source=scripts/install_check.sh
+    . "$_chk_src"
+    ck_init "$REPO_DIR" || {
+        if [ "$MODE" = "check" ]; then printf 'check: cannot decide: %s\n' "$CK_WHY"; exit 2; fi
+        die "$CK_WHY"
+    }
 }
 
 # --check: READ-ONLY. No lock, no state directory, no download, no write of any kind.
 if [ "$MODE" = "check" ]; then
+    _load_checks
     echo "  Checking $REPO_DIR (read-only) ..."
     set +e
     ck_all
@@ -341,6 +348,7 @@ command -v curl >/dev/null 2>&1 || command -v wget >/dev/null 2>&1 \
 REPAIRED=""
 _repaired() { REPAIRED="${REPAIRED:+$REPAIRED, }$1"; }
 if [ "$MODE" = "repair" ]; then echo "  Mode: --repair (rebuild whatever is unhealthy; configs are backed up first)"; fi
+_load_checks
 echo "  Checking the current state ..."
 CK_ONLY_PROBLEMS=1
 set +e
@@ -356,19 +364,6 @@ if [ "$CK_FAIL" = 0 ]; then
     printf '  %s Everything checked is healthy (%s checks) - nothing to repair.\n' "$(_green '✓')" "$CK_PASS"
 else
     printf '  %s %s problem(s) found - repairing only those.\n' "$(_yellow '⚠')" "$CK_FAIL"
-fi
-
-# Whatever has to be downloaded needs a network: say so BEFORE anything is
-# touched, instead of failing half-way through a rebuild.
-_net_probe() {
-    for _np_u in https://pypi.org/simple/ https://github.com/ https://nodejs.org/; do
-        _np_c="$(_http_code "$_np_u")"
-        [ -n "$_np_c" ] && [ "$_np_c" != "000" ] && return 0
-    done
-    return 1
-}
-if [ "$NEED_UV" = 1 ] || [ "$NEED_TOOL" = 1 ] || [ "$NEED_NODE" = 1 ] || [ "$NEED_SPA" = 1 ]; then
-    _net_probe || die "this repair has to download software (uv / Python packages / Node.js) and there is no network. Nothing was changed - reconnect and re-run ./install.sh"
 fi
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -510,7 +505,8 @@ _uv_install_healing() {
 # repair. An aside left behind by a killed run is picked up by the next run.
 _tool_rebuild() {
     _tr_root="$(uv tool dir 2>/dev/null)"
-    [ -n "$_tr_root" ] || { echo "uv reports no tool directory" >&2; return 1; }
+    [ -n "$_tr_root" ] || _tr_root="$CK_UVTOOLS"
+    [ -n "$_tr_root" ] || { echo "no uv tool directory" >&2; return 1; }
     _tr_dir="$_tr_root/$PKG"
     _tr_aside=""
     if [ -d "$_tr_dir" ] || [ -L "$_tr_dir" ]; then
@@ -532,6 +528,8 @@ if [ "$NEED_TOOL" = 1 ]; then
     _await "Installing CorvinOS from $EDITABLE" _tool_rebuild || {
         _why=""
         grep -q 'No space left' "$INSTALL_LOG" 2>/dev/null && _why=" The disk is full - free some space (the rebuild needs about 2 GB)."
+        tail -n 60 "$INSTALL_LOG" 2>/dev/null | grep -q -i -E 'error sending request|dns error|Temporary failure|Network is unreachable|Could not resolve|Connection refused|timed out' \
+            && _why=" There is no working network connection - reconnect and re-run ./install.sh."
         die "the tool environment could not be rebuilt; the previous one was left in place.${_why} Details: $INSTALL_LOG"
     }
     _repaired "tool environment"; NEED_RESTART=1
