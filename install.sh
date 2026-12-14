@@ -304,10 +304,13 @@ _take_lock() {
     if [ -z "$_lk_pid" ]; then sleep 1; _lk_pid="$(cat "$LOCK_DIR/pid" 2>/dev/null || true)"; fi
     # A pid that is alive but is not an installer/updater is a recycled one (the
     # owner died with the machine): treat that lock as stale too.
+    # `ps -p PID -o args=` exists on Linux (procps) and macOS/BSD alike; where it does not (busybox) the answer is empty
+    # and the lock is kept while its pid is alive - the conservative reading.
     _lk_other=0
-    if [ -n "$_lk_pid" ] && [ -r "/proc/$_lk_pid/cmdline" ]; then
-        case "$(tr '\0' ' ' < "/proc/$_lk_pid/cmdline" 2>/dev/null)" in
-            *install*|*update*|*setup*|*corvin*) ;;
+    if [ -n "$_lk_pid" ] && kill -0 "$_lk_pid" 2>/dev/null; then
+        _lk_cmd="$(ps -p "$_lk_pid" -o args= 2>/dev/null || true)"
+        case "$_lk_cmd" in
+            ""|*install*|*update*|*setup*|*corvin*) ;;
             *) _lk_other=1 ;;
         esac
     fi

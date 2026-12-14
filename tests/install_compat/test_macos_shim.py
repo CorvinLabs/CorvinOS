@@ -82,7 +82,7 @@ def _checkout(tmp_path):
     (co / "scripts").mkdir(parents=True)
     (co / ".corvin_repo").write_text("", encoding="utf-8")
     (co / "pyproject.toml").write_text("[project]\nname='corvinos'\n", encoding="utf-8")
-    for name in ("ensure-node.sh", "install_repair.sh", "setup.sh", "verify_install.py"):
+    for name in ("ensure-node.sh", "install_repair.sh", "setup.sh", "verify_install.py", "install_check.sh", "install_preflight.sh", "install_netenv.sh"):
         (co / "scripts" / name).write_bytes((REPO / "scripts" / name).read_bytes())
     (co / ".nvmrc").write_text((REPO / ".nvmrc").read_text(), encoding="utf-8")
     (co / "install.sh").write_bytes((REPO / "install.sh").read_bytes())
@@ -112,6 +112,13 @@ def test_install_sh_runs_end_to_end_on_a_mac_with_launchd(tmp_path):
     """sh install.sh under sh-3.2 (macOS /bin/sh) with the BSD shim: every phase, the
     Rosetta/Node bootstrap, and the console restart through launchd."""
     work, home, stubs, co = _install_env(tmp_path)
+    _fake_web(co)
+    # `npm run build -- --outDir dist.next --emptyOutDir` as install.sh calls it: a minimal build whose index.html names an asset that exists
+    (stubs / "npm").write_text(
+        "#!/bin/sh\n"
+        'case "$1" in run) mkdir -p dist.next/assets; echo \'<script src="/console/assets/index-abc.js"></script>\' > dist.next/index.html; : > dist.next/assets/index-abc.js ;; esac\n'
+        "exit 0\n", encoding="utf-8")
+    (stubs / "npm").chmod(0o755)
     # a LaunchAgent that a previous corvin-install registered
     la = home / "Library" / "LaunchAgents"
     la.mkdir(parents=True)

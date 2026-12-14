@@ -122,6 +122,13 @@ def make_node_fixtures(fixtures: Path, version: str, *, platforms=("darwin-arm64
             f = root / "bin" / tool
             f.write_text(f"#!/bin/sh\necho v{version}\n", encoding="utf-8")
             f.chmod(0o755)
+        # `npm run build -- --outDir dist.next` as install.sh runs it: a minimal build whose index.html names an asset that exists
+        # (the real build is far too slow for a shell-flow test; what matters is that the installer swaps a proven build in)
+        (root / "bin" / "npm").write_text(
+            f"#!/bin/sh\n"
+            f'case "$1" in run) mkdir -p dist.next/assets; echo \'<script src="/console/assets/index-abc.js"></script>\' > dist.next/index.html; '
+            f': > dist.next/assets/index-abc.js; exit 0 ;; esac\n'
+            f"echo v{version}\n", encoding="utf-8")
         archive = fixtures / f"{name}.tar.gz"
         with tarfile.open(archive, "w:gz") as tf:
             tf.add(root, arcname=name)
