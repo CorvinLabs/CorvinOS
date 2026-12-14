@@ -173,8 +173,8 @@ def health(box: Box) -> list[str]:
         parts = line.split()
         if len(parts) == 3 and not (parts[1] == "active" and parts[2] == "enabled"):
             problems.append(f"unit state: {line}")
-    rc, out = box.sh('curl -s -m 10 http://127.0.0.1:8765/console/ | grep -c "/console/assets/index-"')
-    if out.strip() != "1":
+    rc, out = box.sh('curl -s -m 10 http://127.0.0.1:8765/console/ | grep -o "/console/assets/index-[^\\"]*[.]js" | wc -l')
+    if not out.strip().isdigit() or int(out.strip()) < 1:
         problems.append("console shell has no entry bundle")
     return problems
 
