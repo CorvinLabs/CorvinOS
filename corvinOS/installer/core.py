@@ -1135,10 +1135,8 @@ class CorvinInstaller:
                 la_dir = Path.home() / "Library" / "LaunchAgents"
                 for plist in sorted(la_dir.glob("com.corvin.*.plist")):
                     try:
-                        subprocess.run(
-                            ["launchctl", "unload", str(plist)],
-                            capture_output=True, check=False,
-                        )
+                        from corvinOS.installer.service_manager import launchd_bootout  # noqa: PLC0415
+                        launchd_bootout(plist.stem, plist, [f"gui/{os.getuid()}", f"user/{os.getuid()}"], wait_s=3.0)
                         plist.unlink(missing_ok=True)
                         print(f"  ✓ Removed LaunchAgent: {plist.name}")
                     except Exception as e:

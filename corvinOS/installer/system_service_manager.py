@@ -243,28 +243,29 @@ class DarwinSystemServiceManager(SystemServiceManager):
             program = "/bin/bash"
             arguments = ["-c", f"{pre_exec}; exec {quoted_cmd}"]
 
+        from corvinOS.installer.service_manager import launchd_path, xml_escape as _x
         plist = f"""<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
     <key>Label</key>
-    <string>com.corvin.{name}.always-on</string>
+    <string>com.corvin.{_x(name)}.always-on</string>
     <key>UserName</key>
-    <string>{user}</string>
+    <string>{_x(user)}</string>
     <key>Program</key>
-    <string>{program}</string>
+    <string>{_x(program)}</string>
 """
-        if arguments:
-            plist += "    <key>ProgramArguments</key>\n    <array>\n"
-            plist += f"        <string>{program}</string>\n"
-            for arg in arguments:
-                plist += f"        <string>{arg}</string>\n"
-            plist += "    </array>\n"
-        if env_vars:
-            plist += "    <key>EnvironmentVariables</key>\n    <dict>\n"
-            for key, value in env_vars.items():
-                plist += f"        <key>{key}</key>\n        <string>{value}</string>\n"
-            plist += "    </dict>\n"
+        plist += "    <key>ProgramArguments</key>\n    <array>\n"
+        plist += f"        <string>{_x(program)}</string>\n"
+        for arg in arguments:
+            plist += f"        <string>{_x(arg)}</string>\n"
+        plist += "    </array>\n"
+        env_all = dict(env_vars or {})
+        env_all["PATH"] = launchd_path(env_all.get("PATH"))   # a daemon's PATH is minimal too
+        plist += "    <key>EnvironmentVariables</key>\n    <dict>\n"
+        for key, value in env_all.items():
+            plist += f"        <key>{_x(key)}</key>\n        <string>{_x(value)}</string>\n"
+        plist += "    </dict>\n"
         plist += f"""    <key>RunAtLoad</key>
     <true/>
     <key>KeepAlive</key>
@@ -281,7 +282,10 @@ class DarwinSystemServiceManager(SystemServiceManager):
         plist_file = self._plist_path(name)
         plist_file.write_text(plist)
         plist_file.chmod(0o644)
-        subprocess.run(["launchctl", "load", str(plist_file)], check=True)
+        from corvinOS.installer.service_manager import launchd_bootout, launchd_bootstrap
+        label = f"com.corvin.{name}.always-on"
+        launchd_bootout(label, plist_file, ["system"])
+        launchd_bootstrap(label, plist_file, ["system"])
 
     def uninstall_service(self, name: str) -> None:
         if not is_elevated():
@@ -290,12 +294,13 @@ class DarwinSystemServiceManager(SystemServiceManager):
                 "Re-run with: sudo corvin-service uninstall"
             )
         plist_file = self._plist_path(name)
-        subprocess.run(["launchctl", "unload", str(plist_file)], capture_output=True)
+        from corvinOS.installer.service_manager import launchd_bootout
+        launchd_bootout(f"com.corvin.{name}.always-on", plist_file, ["system"], wait_s=5.0)
         plist_file.unlink(missing_ok=True)
 
     def status(self, name: str) -> str:
-        result = subprocess.run(["launchctl", "list"], capture_output=True, text=True)
-        return "loaded" if f"com.corvin.{name}.always-on" in result.stdout else "not_found"
+        from corvinOS.installer.service_manager import launchd_is_loaded
+        return "loaded" if launchd_is_loaded(f"com.corvin.{name}.always-on") else "not_found"
 
 
 def _ps_single_quote(s: str) -> str:

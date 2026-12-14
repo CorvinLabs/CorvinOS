@@ -34,6 +34,87 @@ def _launchd_log_dir() -> Path:
     return _corvin_home_dir() / "logs" / "launchd"
 
 
+# ---------------------------------------------------------------------------
+# launchd helpers (macOS) - shared by the LaunchAgent and LaunchDaemon managers
+# ---------------------------------------------------------------------------
+_LAUNCHD_PATH_REQUIRED = (
+    "/opt/homebrew/bin", "/opt/homebrew/sbin",   # Apple-Silicon Homebrew
+    "/usr/local/bin", "/usr/local/sbin",         # Intel Homebrew, pkg installers
+    "/usr/bin", "/bin", "/usr/sbin", "/sbin",
+)
+
+
+def launchd_path(extra_env_path: Optional[str] = None) -> str:
+    """PATH for a launchd job. A GUI/launchd session starts with only
+    /usr/bin:/bin:/usr/sbin:/sbin, so the agent could not find node (the local
+    runtime under CORVIN_HOME), uv tools or `claude` (~/.local/bin), nor
+    Homebrew tools (ffmpeg ...). Order: local node, user bin dirs, the
+    installing process's own PATH, then the Homebrew + system dirs."""
+    home = Path.home()
+    parts = [str(_corvin_home_dir() / "node" / "bin"), str(home / ".local" / "bin"),
+             str(home / ".claude" / "local")]
+    parts += (extra_env_path if extra_env_path is not None else os.environ.get("PATH", "")).split(os.pathsep)
+    parts += list(_LAUNCHD_PATH_REQUIRED)
+    seen, out = set(), []
+    for d in parts:
+        if d and os.path.isabs(d) and d not in seen:
+            seen.add(d)
+            out.append(d)
+    return os.pathsep.join(out)
+
+
+def xml_escape(v: object) -> str:
+    return str(v).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
+def _launchctl(*args: str) -> "subprocess.CompletedProcess":
+    return subprocess.run(["launchctl", *args], capture_output=True, text=True,
+                          encoding="utf-8", errors="replace")
+
+
+def launchd_is_loaded(label: str) -> bool:
+    """Exact-label check (`launchctl list <label>` exits non-zero for an unknown
+    job). A substring match on `launchctl list` also matched com.corvin.web for
+    com.corvin.webui."""
+    return _launchctl("list", label).returncode == 0
+
+
+def launchd_bootout(label: str, plist: Path, domains: "list[str]", wait_s: float = 10.0) -> None:
+    """Unload a job, idempotently: a job that is not loaded is not an error.
+    Waits until launchd has really dropped it - a bootstrap right after a bootout
+    of a running KeepAlive job otherwise fails with `5: Input/output error`."""
+    import time
+    for dom in domains:
+        _launchctl("bootout", f"{dom}/{label}")
+    _launchctl("unload", str(plist))          # legacy spelling; no-op when not loaded
+    deadline = time.monotonic() + wait_s
+    while launchd_is_loaded(label) and time.monotonic() < deadline:
+        time.sleep(0.2)
+
+
+def launchd_bootstrap(label: str, plist: Path, domains: "list[str]") -> None:
+    """Load a job into the first domain that accepts it. gui/<uid> needs a login
+    session (absent over ssh: error 125) - user/<uid> then, and the deprecated
+    `load -w` as the last resort. Raises RuntimeError with launchd's own words."""
+    import time
+    errors = []
+    _launchctl("enable", f"{domains[0]}/{label}")      # a job someone `disable`d refuses to load
+    for dom in domains:
+        for attempt in range(5):
+            r = _launchctl("bootstrap", dom, str(plist))
+            if r.returncode == 0:
+                return
+            errors.append(f"bootstrap {dom}: {(r.stderr or r.stdout).strip()}")
+            if "125" in (r.stderr or "") or "Domain does not support" in (r.stderr or ""):
+                break                                  # wrong domain, retrying cannot help
+            time.sleep(0.5 * (attempt + 1))
+    r = _launchctl("load", "-w", str(plist))
+    if r.returncode == 0 and launchd_is_loaded(label):
+        return
+    errors.append(f"load -w: {(r.stderr or r.stdout).strip()}")
+    raise RuntimeError("launchctl could not load " + label + ": " + "; ".join(errors))
+
+
 class ServiceManager(ABC):
     """Abstract base for platform-specific service management."""
 
@@ -300,6 +381,18 @@ class DarwinServiceManager(ServiceManager):
         program = parts[0]
         arguments = parts[1:] if len(parts) > 1 else []
 
+        # launchd runs ProgramArguments[0] with its own minimal PATH and does not
+        # search it: a bare "npm"/"node"/"python3" can never start. Resolve it
+        # with the PATH the job will get.
+        job_path = launchd_path((env_vars or {}).get("PATH"))
+        if not os.path.isabs(program):
+            import shutil
+            resolved = shutil.which(program, path=job_path)
+            if not resolved:
+                raise ValueError(f"cannot register {name!r}: {program!r} is not an absolute path "
+                                 f"and was not found on {job_path}")
+            program = resolved
+
         if pre_exec:
             # WA-19: launchd has no ExecStartPre equivalent for user agents —
             # fold the update check into the launched program itself via a
@@ -335,18 +428,19 @@ class DarwinServiceManager(ServiceManager):
     <key>Program</key>
     <string>{_esc(program)}</string>
 """
-        if arguments:
-            plist += "    <key>ProgramArguments</key>\n    <array>\n"
-            plist += f"        <string>{_esc(program)}</string>\n"
-            for arg in arguments:
-                plist += f"        <string>{_esc(arg)}</string>\n"
-            plist += "    </array>\n"
+        # always: argv[0] + arguments (a job with only `Program` gets an empty argv[0])
+        plist += "    <key>ProgramArguments</key>\n    <array>\n"
+        plist += f"        <string>{_esc(program)}</string>\n"
+        for arg in arguments:
+            plist += f"        <string>{_esc(arg)}</string>\n"
+        plist += "    </array>\n"
 
-        if env_vars:
-            plist += "    <key>EnvironmentVariables</key>\n    <dict>\n"
-            for key, value in env_vars.items():
-                plist += f"        <key>{_esc(key)}</key>\n        <string>{_esc(value)}</string>\n"
-            plist += "    </dict>\n"
+        env_all = dict(env_vars or {})
+        env_all["PATH"] = job_path
+        plist += "    <key>EnvironmentVariables</key>\n    <dict>\n"
+        for key, value in env_all.items():
+            plist += f"        <key>{_esc(key)}</key>\n        <string>{_esc(value)}</string>\n"
+        plist += "    </dict>\n"
 
         plist += f"""    <key>RunAtLoad</key>
     <true/>
@@ -390,13 +484,24 @@ class DarwinServiceManager(ServiceManager):
         if auto_start:
             self.enable_autostart(name)
 
+    def _label(self, name: str) -> str:
+        return f"com.corvin.{name}"
+
+    def _domains(self) -> "list[str]":
+        uid = os.getuid()
+        return [f"gui/{uid}", f"user/{uid}"]
+
     def start_service(self, name: str) -> None:
-        """Start a launchd service."""
-        subprocess.run(
-            ["launchctl", "start", f"com.corvin.{name}"],
-            check=True,
-            capture_output=True,
-        )
+        """Start a launchd service (bootstraps it first when it is not loaded)."""
+        label = self._label(name)
+        if not launchd_is_loaded(label):
+            self.enable_autostart(name)
+            return
+        r = _launchctl("kickstart", f"{self._domains()[0]}/{label}")
+        if r.returncode != 0:
+            r = _launchctl("start", label)
+            if r.returncode != 0:
+                raise RuntimeError(f"launchctl could not start {label}: {(r.stderr or r.stdout).strip()}")
 
     def restart_service(self, name: str) -> None:
         """Unload-then-load the plist — same sequence as enable_autostart(),
@@ -410,37 +515,23 @@ class DarwinServiceManager(ServiceManager):
     def stop_service(self, name: str) -> None:
         """Stop a launchd service."""
         subprocess.run(
-            ["launchctl", "stop", f"com.corvin.{name}"],
+            ["launchctl", "stop", self._label(name)],
             capture_output=True,  # May fail if not running
         )
 
     def enable_autostart(self, name: str) -> None:
-        """Load a launchd plist (unload-before-load so re-install re-applies)."""
+        """(Re)load the plist: bootout first (idempotent, waits for launchd),
+        then bootstrap, so a re-install always runs the CURRENT definition."""
         plist_file = self._plist_path(name)
-        # M2: on a re-install the agent is often already loaded, and
-        # `launchctl load` on an already-loaded plist errors out — so the
-        # UPDATED plist (e.g. the new auto-update wrapper) would never take
-        # effect and the installer printed a misleading failure. Unload first
-        # (best-effort; a not-loaded agent just no-ops), then load the current
-        # definition so the running session actually picks up the change.
-        subprocess.run(
-            ["launchctl", "unload", str(plist_file)],
-            check=False,
-            capture_output=True,
-        )
-        subprocess.run(
-            ["launchctl", "load", str(plist_file)],
-            check=True,
-            capture_output=True,
-        )
+        if not plist_file.is_file():
+            raise FileNotFoundError(f"{plist_file} does not exist - install_service() first")
+        label = self._label(name)
+        launchd_bootout(label, plist_file, self._domains())
+        launchd_bootstrap(label, plist_file, self._domains())
 
     def disable_autostart(self, name: str) -> None:
-        """Unload a launchd plist."""
-        plist_file = self._plist_path(name)
-        subprocess.run(
-            ["launchctl", "unload", str(plist_file)],
-            capture_output=True,  # May fail if not loaded
-        )
+        """Unload a launchd plist (not loaded = fine)."""
+        launchd_bootout(self._label(name), self._plist_path(name), self._domains(), wait_s=5.0)
 
     def uninstall_service(self, name: str) -> None:
         """Remove a launchd service."""
@@ -451,23 +542,11 @@ class DarwinServiceManager(ServiceManager):
 
     def status(self, name: str) -> str:
         """Return service status (launchctl list)."""
-        result = subprocess.run(
-            ["launchctl", "list"],
-            capture_output=True,
-            text=True, encoding="utf-8", errors="replace",
-        )
-        if f"com.corvin.{name}" in result.stdout:
-            return "loaded"
-        return "not_found"
+        return "loaded" if launchd_is_loaded(self._label(name)) else "not_found"
 
     def is_active(self, name: str) -> bool:
         """Check if service is loaded."""
-        result = subprocess.run(
-            ["launchctl", "list"],
-            capture_output=True,
-            text=True, encoding="utf-8", errors="replace",
-        )
-        return f"com.corvin.{name}" in result.stdout
+        return launchd_is_loaded(self._label(name))
 
 
 def _dequote(token: str) -> str:
