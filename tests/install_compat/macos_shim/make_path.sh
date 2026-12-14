@@ -20,14 +20,14 @@ here="$(cd "$(dirname "$0")" && pwd)"
 mkdir -p "$dest"; rm -f "$dest"/* 2>/dev/null || true
 real() { for d in /usr/local/bin /usr/bin /bin /usr/sbin /sbin "$HOME/.local/bin" "$HOME/anaconda3/bin" "$HOME/.nvm/versions/node/v22.23.1/bin"; do [ -x "$d/$1" ] && { printf '%s' "$d/$1"; return 0; }; done; return 1; }
 # present on stock macOS (and used by the install path); everything else is absent
-passthrough="basename cat chmod chown cp cut date dd df dirname du env expr false find grep gunzip gzip head hostname id kill ln ls mkdir mktemp mv nohup od openssl perl printf ps pgrep pkill rm rmdir sed shasum sleep sort stat tail tar tee touch tr true tty uniq wc which whoami xargs xxd diff cmp base64 install getopt awk lsof curl git python3 uv node npm npx file readlink sync test [ id"
+passthrough="basename cat chmod chown cp cut date dd df dirname du env expr false find grep gunzip gzip head hostname id kill ln ls mkdir mktemp mv nohup od openssl perl printf ps pgrep pkill rm rmdir sed shasum sleep sort stat tail tar tee touch tr true tty uniq wc which whoami xargs xxd diff cmp base64 install getopt awk curl git python3 uv node npm npx file readlink sync test [ id"
 for t in $passthrough; do
     if [ -e "$here/fakes/$t" ]; then ln -sf "$here/fakes/$t" "$dest/$t"
     elif [ -e "$here/bin/$t" ]; then ln -sf "$here/bin/$t" "$dest/$t"
     elif r="$(real "$t")"; then ln -sf "$r" "$dest/$t"
     fi
 done
-for t in uname sw_vers sysctl xattr open osascript security xcode-select plutil launchctl brew; do ln -sf "$here/fakes/$t" "$dest/$t"; done
+for t in uname sw_vers sysctl xattr open osascript security xcode-select plutil launchctl brew pkill lsof; do ln -sf "$here/fakes/$t" "$dest/$t"; done
 # `brew` exists only when a test says so
 [ "${MAC_FAKE_BREW:-0}" = 1 ] || rm -f "$dest/brew"
 ln -sf "${MAC_BASH32:-/tmp/ci-cache-macos/bash-3.2}" "$dest/bash"

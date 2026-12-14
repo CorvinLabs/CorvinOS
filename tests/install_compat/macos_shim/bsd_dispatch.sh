@@ -257,7 +257,12 @@ sleep)
 touch)
     for a in "$@"; do case "$a" in --*|-d) reject "illegal option -- ${a#-} (use touch -t / -r)" ;; esac; done; pass "$@" ;;
 ps)
-    for a in "$@"; do case "$a" in --*|-C|-H|-j) reject "illegal option -- ${a#-}" ;; esac; done; pass "$@" ;;
+    for a in "$@"; do case "$a" in --*|-C|-H|-j) reject "illegal option -- ${a#-}" ;; esac; done
+    # SAFETY: a whole-system listing would let uninstall.sh / update.sh `kill` the
+    # HOST's real services (it happened once: the live console was restarted).
+    # Listings of all processes come back empty; ps -p PID still works.
+    case " $* " in *" -e"*|*" -A"*|*" -ax"*|*" ax"*) _log "ps $* (hidden: whole-system listing)"; exit 0 ;; esac
+    pass "$@" ;;
 env)
     for a in "$@"; do case "$a" in -S|--*|-C|-0) reject "illegal option -- ${a#-}" ;; -*) ;; *) break ;; esac; done; pass "$@" ;;
 hostname)

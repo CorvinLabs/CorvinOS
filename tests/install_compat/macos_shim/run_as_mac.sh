@@ -32,7 +32,7 @@ P="$farm"
 [ -n "$extra" ] && P="$extra:$P"
 pass=()
 for v in $(compgen -e); do
-    case "$v" in CORVIN_*|XDG_*|UV_*|VOICE_*|PERL_BADLANG|MAC_FAKE_BREW) pass+=("$v=${!v}") ;; esac
+    case "$v" in CORVIN_*|XDG_*|UV_*|VOICE_*|PERL_BADLANG|MAC_FAKE_BREW|MAC_FAKE_PORT_BUSY|MAC_HOME) pass+=("$v=${!v}") ;; esac
 done
 exec /usr/bin/env -i ${pass[@]+"${pass[@]}"} \
     PATH="$P" HOME="$MAC_HOME" TMPDIR="$MAC_TMP/" USER=macuser LOGNAME=macuser SHELL=/bin/zsh LANG=en_US.UTF-8 \

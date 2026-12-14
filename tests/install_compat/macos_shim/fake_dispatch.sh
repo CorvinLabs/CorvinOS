@@ -65,6 +65,8 @@ security) echo "security: SecKeychainSearchCopyNext: The specified item could no
 xcode-select)
     if [ "${MAC_FAKE_NO_CLT:-0}" = 1 ]; then echo "xcode-select: error: unable to get active developer directory, use sudo xcode-select --switch path/to/Xcode.app to set one (or see man xcode-select)" >&2; exit 2; fi
     echo /Library/Developer/CommandLineTools ;;
+lsof) [ "${MAC_FAKE_PORT_BUSY:-0}" = 1 ] && exit 0; exit 1 ;;   # the host's own listeners must not leak in
+pkill|killall) exit 1 ;;   # never signal the host's processes from a test; "nothing matched"
 brew)  echo "brew: fake - not installed for real" >&2; exit 1 ;;
 plutil)
     # plutil -extract KEYPATH raw -o - FILE   |   plutil -lint FILE

@@ -126,3 +126,53 @@ def test_install_sh_runs_end_to_end_on_a_mac_with_launchd(tmp_path):
     assert any(c.startswith("launchctl kickstart") or c.startswith("launchctl bootstrap") for c in res.calls), res.calls
     assert not res.called("corvinos-serve") and not any(c.startswith("pkill") for c in res.calls)
 
+
+
+# --------------------------------------------------------------------------- uninstall.sh
+def _installed_mac(tmp_path, home_name="home"):
+    """Lay down what an install leaves behind in a throw-away HOME."""
+    import plistlib
+    work = tmp_path / "mac"
+    home = work / home_name
+    la = home / "Library" / "LaunchAgents"
+    la.mkdir(parents=True)
+    for n in ("webui", "voice-bridge-adapter"):
+        (la / f"com.corvin.{n}.plist").write_bytes(plistlib.dumps(
+            {"Label": f"com.corvin.{n}", "ProgramArguments": ["/usr/bin/true"], "RunAtLoad": True}))
+    (la / "com.example.other.plist").write_bytes(plistlib.dumps({"Label": "com.example.other", "ProgramArguments": ["/usr/bin/true"]}))
+    tool = home / ".local" / "share" / "uv" / "tools" / "corvinos"
+    (tool / "bin").mkdir(parents=True)
+    (tool / "bin" / "corvinos-serve").write_text("#!/bin/sh\n", encoding="utf-8")
+    (home / ".local" / "bin").mkdir(parents=True)
+    (home / ".local" / "bin" / "corvinos-serve").symlink_to(tool / "bin" / "corvinos-serve")
+    data = home / ".corvin"
+    (data / "tenants").mkdir(parents=True)
+    (data / "tenants" / "audit.jsonl").write_text('{"a":1}\n', encoding="utf-8")
+    (home / ".config" / "corvin-voice").mkdir(parents=True)
+    (home / ".config" / "corvin-voice" / "profile.json").write_text("{}", encoding="utf-8")
+    return work, home
+
+
+def test_uninstall_removes_everything_on_a_mac_even_with_a_space_in_home(tmp_path):
+    work, home = _installed_mac(tmp_path, home_name="John Doe")
+    # launchd knows the two agents
+    state = work / "launchd" / "loaded"
+    state.mkdir(parents=True)
+    for n in ("webui", "voice-bridge-adapter"):
+        (state / f"com.corvin.{n}").write_text("x", encoding="utf-8")
+    res = run_mac([str(BASH32), str(REPO / "uninstall.sh"), "--yes", "--backup-dir", str(work / "bk dir")], work, cwd=REPO,
+                  env={"CORVIN_HOME": "", "MAC_HOME": str(home)})
+    assert res.rc == 0, res.out
+    assert not (home / ".corvin").exists() and not (home / ".local" / "share" / "uv" / "tools" / "corvinos").exists()
+    assert not list((home / "Library" / "LaunchAgents").glob("com.corvin.*.plist"))
+    assert (home / "Library" / "LaunchAgents" / "com.example.other.plist").exists()   # not ours
+    assert (home / ".local" / "bin").is_dir() and not (home / ".local" / "bin" / "corvinos-serve").exists()
+    assert res.called("launchctl bootout")
+    import tarfile
+    backups = list((work / "bk dir").glob("corvin-backup-*.tar.gz"))
+    assert len(backups) == 1, res.out
+    with tarfile.open(backups[0]) as tf:
+        names = tf.getnames()
+    assert any(n.endswith("John Doe/.corvin/tenants/audit.jsonl") for n in names), names   # the audit chain is archived
+    # nothing outside HOME was touched: a split path (/…/John, Doe/.corvin) must never be rm'd
+    assert not any(c.startswith("rm -rf /") and "John Doe" not in c and "/tmp/" not in c for c in res.calls)
