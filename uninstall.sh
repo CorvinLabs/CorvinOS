@@ -86,11 +86,16 @@ MANAGED_SRC="${CORVIN_SRC_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/corvinos/src
 # the installer-managed tree. NOT the directory this script sits in — running
 # the repo's copy of this script (a test, a curious developer) must never
 # reach into a checkout that no install points at.
+# Lists of paths are NEWLINE-separated: a space-separated list tore
+# "/Users/John Doe/.corvin" into "/Users/John" and "Doe/.corvin" and rm -rf'd both.
+_NL='
+'
+_OLDIFS="$IFS"
 SRC_DIRS=""
 _add_src() {
     [ -n "$1" ] && [ -f "$1/pyproject.toml" ] || return 0
-    case " $SRC_DIRS " in *" $1 "*) return 0 ;; esac
-    SRC_DIRS="$SRC_DIRS $1"
+    case "$_NL$SRC_DIRS$_NL" in *"$_NL$1$_NL"*) return 0 ;; esac
+    SRC_DIRS="${SRC_DIRS:+$SRC_DIRS$_NL}$1"
 }
 if [ -f "$TOOL_ENV/uv-receipt.toml" ]; then
     _add_src "$(sed -n 's/.*editable = "\([^"]*\)".*/\1/p' "$TOOL_ENV/uv-receipt.toml" | head -1)"
@@ -107,16 +112,16 @@ _under_home() {
 DATA_DIRS=""
 _add_data() {
     [ -n "$1" ] && [ -e "$1" ] || return 0
-    case " $DATA_DIRS " in *" $1 "*) return 0 ;; esac
+    case "$_NL$DATA_DIRS$_NL" in *"$_NL$1$_NL"*) return 0 ;; esac
     if ! _under_home "$1" && [ "$1" != "${CORVIN_HOME:-}" ]; then
         echo "  (skipping $1 — outside \$HOME; set CORVIN_HOME to include it)" >&2
         return 0
     fi
-    DATA_DIRS="$DATA_DIRS $1"
+    DATA_DIRS="${DATA_DIRS:+$DATA_DIRS$_NL}$1"
 }
 _add_data "${CORVIN_HOME:-}"
 _add_data "$HOME/.corvin"
-for _s in $SRC_DIRS; do _add_data "$_s/.corvin"; done
+IFS="$_NL"; for _s in $SRC_DIRS; do IFS="$_OLDIFS"; _add_data "$_s/.corvin"; done; IFS="$_OLDIFS"
 _add_data "$VOICE_DIR"
 _add_data "$XDG_CFG/claude-cowork"
 
@@ -132,7 +137,7 @@ _plists() { ls "$LAUNCH_DIR"/com.corvin.*.plist 2>/dev/null || true; }
 # repo, or this script. Kept in one place so stop + verify agree.
 # Script paths only count when an interpreter runs them: an editor with
 # adapter.py or daemon.js open must never be killed.
-_PROC_RE='corvin_gateway\.app|corvinos-serve|corvin-serve|corvin-service|python[0-9.]*[^ ]* [^ ]*bridges/shared/adapter\.py|node[^ ]* [^ ]*corvin_operator/bridges/[a-z]+/daemon\.js|uv/tools/corvinos/bin/python|corvin-watchdog|watchdog-health-check\.sh'
+_PROC_RE='corvin_gateway\.app|corvinos-serve|corvin-serve|corvin-service|[Pp]ython[0-9.]*[^ ]* [^ ]*bridges/shared/adapter\.py|node[^ ]* [^ ]*corvin_operator/bridges/[a-z]+/daemon\.js|uv/tools/corvinos/bin/python|corvin-watchdog|watchdog-health-check\.sh'
 _procs() {
     ps -eo pid=,args= 2>/dev/null | grep -E "$_PROC_RE" | grep -v -E 'grep|uninstall\.sh' \
         | awk -v me="$$" '$1 != me {print $1}' || true
@@ -164,13 +169,13 @@ verify() {
     if [ -d "$SYSTEMD_USER_DIR" ]; then
         for l in "$SYSTEMD_USER_DIR"/*.wants/corvin-*; do [ -e "$l" ] || [ -L "$l" ] && _left "unit link: $l"; done
     fi
-    for p in $(_plists); do _left "LaunchAgent: $p"; done
+    IFS="$_NL"; for p in $(_plists); do IFS="$_OLDIFS"; _left "LaunchAgent: $p"; done; IFS="$_OLDIFS"
     for p in $(_procs); do _left "process $p: $(ps -o args= -p "$p" 2>/dev/null | cut -c1-100)"; done
     _port_busy && _left "something still listens on TCP $PORT"
     [ -d "$TOOL_ENV" ] && _left "uv tool env: $TOOL_ENV"
-    for s in $(_shims); do _left "command shim: $s"; done
+    IFS="$_NL"; for s in $(_shims); do IFS="$_OLDIFS"; _left "command shim: $s"; done; IFS="$_OLDIFS"
     if [ "$KEEP_DATA" != 1 ]; then
-        for d in $DATA_DIRS; do [ -e "$d" ] && _left "data dir: $d"; done
+        IFS="$_NL"; for d in $DATA_DIRS; do IFS="$_OLDIFS"; [ -e "$d" ] && _left "data dir: $d"; done; IFS="$_OLDIFS"
     fi
     [ -f "$MANAGED_SRC/.corvin-managed" ] && _left "managed source tree: $MANAGED_SRC"
     if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
@@ -189,9 +194,9 @@ fi
 # ── Confirm ──────────────────────────────────────────────────────────────────
 printf '\n%s\n\n' "$(_b 'CorvinOS uninstaller')"
 info "Platform      : $PLATFORM"
-info "Data          : ${DATA_DIRS:- (none found)}"
+info "Data          : $(printf '%s' "${DATA_DIRS:- (none found)}" | tr '\n' ' ')"
 info "uv tool env   : $([ -d "$TOOL_ENV" ] && echo "$TOOL_ENV" || echo '(not installed)')"
-info "Source trees  : ${SRC_DIRS:- (none)}"
+info "Source trees  : $(printf '%s' "${SRC_DIRS:- (none)}" | tr '\n' ' ')"
 [ "$KEEP_DATA" = 1 ] && info "Mode          : keep data (software only)"
 echo ""
 if [ "$YES" != 1 ]; then
@@ -223,11 +228,13 @@ if command -v systemctl >/dev/null 2>&1 && [ -d "$SYSTEMD_USER_DIR" ]; then
     done
 fi
 if [ "$PLATFORM" = macos ]; then
-    for p in $(_plists); do
+    IFS="$_NL"; for p in $(_plists); do
+        IFS="$_OLDIFS"
         run launchctl bootout "gui/$(id -u)" "$p" >/dev/null 2>&1 || run launchctl unload "$p" >/dev/null 2>&1 || true
-        STOPPED_PLISTS="$STOPPED_PLISTS $p"
+        STOPPED_PLISTS="${STOPPED_PLISTS:+$STOPPED_PLISTS$_NL}$p"
         ok "stopped $(basename "$p")"
     done
+    IFS="$_OLDIFS"
 fi
 # Root-level (always-on, "Stufe 2") service: only removable with root.
 for sysu in /etc/systemd/system/corvin-*.service /Library/LaunchDaemons/com.corvin.*.plist; do
@@ -266,7 +273,13 @@ else warn "some processes survived: $(_procs | tr '\n' ' ')"; fi
 # leaves the operator with a RUNNING CorvinOS, not a stopped one.
 _restart_stopped() {
     for u in $STOPPED_UNITS; do systemctl --user start "$u" >/dev/null 2>&1 || true; done
-    for p in $STOPPED_PLISTS; do launchctl load "$p" >/dev/null 2>&1 || true; done
+    IFS="$_NL"; for p in $STOPPED_PLISTS; do
+        IFS="$_OLDIFS"
+        launchctl bootstrap "gui/$(id -u)" "$p" >/dev/null 2>&1 \
+            || launchctl bootstrap "user/$(id -u)" "$p" >/dev/null 2>&1 \
+            || launchctl load "$p" >/dev/null 2>&1 || true
+    done
+    IFS="$_OLDIFS"
     [ -n "$STOPPED_UNITS$STOPPED_PLISTS" ] && echo "  Services restarted — CorvinOS is running as before." >&2
     return 0
 }
@@ -277,12 +290,15 @@ if [ "$BACKUP" = 1 ] && [ "$KEEP_DATA" != 1 ] && [ -n "$DATA_DIRS" ]; then
     printf '\n%s\n' "$(_b '[2/5] Backup')"
     BACKUP_FILE="$BACKUP_DIR/corvin-backup-$(date +%Y%m%d-%H%M%S).tar.gz"
     # Absolute paths are stored relative to / so a restore is `tar -xzf F -C /`.
-    _rel=""
-    for d in $DATA_DIRS; do _rel="$_rel ${d#/}"; done
-    for u in $(_units); do _rel="$_rel ${SYSTEMD_USER_DIR#/}/$u"; done
-    for p in $(_plists); do _rel="$_rel ${p#/}"; done
+    # One path per line in a list file (tar -T): spaces in a path stay in the path.
+    _rel="${TMPDIR:-/tmp}/corvin-uninstall-files.$$"
+    : >"$_rel" 2>/dev/null || _rel=/dev/null
+    IFS="$_NL"; for d in $DATA_DIRS; do IFS="$_OLDIFS"; printf '%s\n' "${d#/}" >>"$_rel"; done; IFS="$_OLDIFS"
+    for u in $(_units); do printf '%s\n' "${SYSTEMD_USER_DIR#/}/$u" >>"$_rel"; done
+    IFS="$_NL"; for p in $(_plists); do IFS="$_OLDIFS"; printf '%s\n' "${p#/}" >>"$_rel"; done; IFS="$_OLDIFS"
     if [ "$DRY" = 1 ]; then
         info "[dry-run] would write $BACKUP_FILE"
+        rm -f "$_rel"
     else
         mkdir -p "$BACKUP_DIR" 2>/dev/null || true
         _terr="${TMPDIR:-/tmp}/corvin-uninstall-tar.$$"
@@ -292,14 +308,15 @@ if [ "$BACKUP" = 1 ] && [ "$KEEP_DATA" != 1 ] && [ -n "$DATA_DIRS" ]; then
         # shellcheck disable=SC2086
         if ( umask 077; LC_ALL=C tar -czf "$BACKUP_FILE" -C / \
                 --exclude='*/node_modules' --exclude='*/.corvin/node' --exclude='*/venv' \
-                --exclude='*/__pycache__' --exclude='*.sock' $_rel ) 2>"$_terr" \
+                --exclude='*/__pycache__' --exclude='*.sock' -T "$_rel" ) 2>"$_terr" \
            || { [ -s "$BACKUP_FILE" ] && ! grep -vqiE 'file changed as we read|socket ignored|removing leading' "$_terr"; }; then
+            rm -f "$_rel"
             chmod 600 "$BACKUP_FILE" 2>/dev/null || true
             ok "backup: $BACKUP_FILE ($(du -h "$BACKUP_FILE" 2>/dev/null | cut -f1))"
             info "   restore later with: tar -xzf '$BACKUP_FILE' -C /"
             rm -f "$_terr"
         else
-            cat "$_terr" >&2; rm -f "$_terr" "$BACKUP_FILE"
+            cat "$_terr" >&2; rm -f "$_terr" "$BACKUP_FILE" "$_rel"
             echo "  $(_r 'Backup failed — nothing was removed.') Free space in $BACKUP_DIR, pass --backup-dir, or --no-backup." >&2
             _restart_stopped
             exit 1
@@ -319,7 +336,7 @@ if [ -d "$SYSTEMD_USER_DIR" ]; then
     for l in "$SYSTEMD_USER_DIR"/*.wants/corvin-*; do [ -e "$l" ] || [ -L "$l" ] && run rm -f "$l"; done
     command -v systemctl >/dev/null 2>&1 && { run systemctl --user daemon-reload >/dev/null 2>&1 || true; run systemctl --user reset-failed >/dev/null 2>&1 || true; }
 fi
-for p in $(_plists); do run rm -f "$p" && ok "removed $(basename "$p")"; done
+IFS="$_NL"; for p in $(_plists); do IFS="$_OLDIFS"; run rm -f "$p" && ok "removed $(basename "$p")"; done; IFS="$_OLDIFS"
 # Claude Code integration (voice + cowork plugins and their marketplace).
 CLAUDE_BIN="$(command -v claude 2>/dev/null || true)"
 [ -z "$CLAUDE_BIN" ] && [ -x "$HOME/.local/bin/claude" ] && CLAUDE_BIN="$HOME/.local/bin/claude"
@@ -369,16 +386,18 @@ if command -v uv >/dev/null 2>&1 && [ -d "$TOOL_ENV" ]; then
 fi
 # A broken receipt makes `uv tool uninstall` fail — remove the env directly.
 [ -d "$TOOL_ENV" ] && run rm -rf "$TOOL_ENV" && ok "removed $TOOL_ENV"
-for s in $(_shims); do run rm -f "$s"; done
+IFS="$_NL"; for s in $(_shims); do IFS="$_OLDIFS"; run rm -f "$s"; done; IFS="$_OLDIFS"
 [ -z "$(_shims)" ] && ok "command shims removed"
 
 if [ "$KEEP_DATA" != 1 ]; then
-    for d in $DATA_DIRS; do
+    IFS="$_NL"; for d in $DATA_DIRS; do
+        IFS="$_OLDIFS"
         run rm -rf "$d" && ok "removed $d"
         # Busy files (a process that respawned) — one retry after a stop.
         if [ "$DRY" != 1 ] && [ -e "$d" ]; then _stop_procs; rm -rf "$d" 2>/dev/null; fi
         [ "$DRY" != 1 ] && [ -e "$d" ] && warn "could not fully remove $d"
     done
+    IFS="$_OLDIFS"
 fi
 if [ -f "$MANAGED_SRC/.corvin-managed" ]; then
     if [ "$KEEP_DATA" = 1 ] && [ -e "$MANAGED_SRC/.corvin" ]; then
@@ -395,10 +414,12 @@ if [ -f "$MANAGED_SRC/.corvin-managed" ]; then
         rmdir "$(dirname "$MANAGED_SRC")" 2>/dev/null || true
     fi
 fi
-for s in $SRC_DIRS; do
+IFS="$_NL"; for s in $SRC_DIRS; do
+    IFS="$_OLDIFS"
     [ "$s" = "$MANAGED_SRC" ] && continue
     info "developer checkout kept: $s (only its .corvin/ state was removed)"
 done
+IFS="$_OLDIFS"
 rm -f "${TMPDIR:-/tmp}"/corvinos-install.log "${TMPDIR:-/tmp}"/corvinos-update.log 2>/dev/null || true
 # Since 2026-11-19 install.sh / update.sh keep their log and lock in a per-user
 # state directory instead of /tmp. Only the two known log files are removed and
