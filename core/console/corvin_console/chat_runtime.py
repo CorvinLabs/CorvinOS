@@ -3308,6 +3308,16 @@ def _attached_project_block(sess: "WebChatSession") -> str:
                f"(`git -C {shlex.quote(str(att['add_dir']))} add -- <files>`, then the same with `commit -m \"...\" -- <files>`). Never commit passwords or keys, and never push: the user "
                f"does that with 'Sync with team' on the project's page." if att.get("access") == "write"
                else "It is read-only for you: read it, but do not try to change its files.")
+        from core.projects import builtin as _builtin  # noqa: PLC0415
+        if _builtin.is_builtin(att.get("project_id")) and att.get("access") == "write":
+            # Corvin's own knowledge base (ADR-2348): writable, but identity and status belong to its engine, which commits by itself
+            kb = shlex.quote(str(Path(str(att["add_dir"])) / "scripts" / "kb.py"))
+            rq = shlex.quote(str(att["add_dir"]))
+            can = (f"This is Corvin's own knowledge base and you may work in it. Create a new entry (decision, concept, note, task ...) only "
+                   f"with `python3 {kb} --repo {rq} new <type> --title \"...\"` and change a task's status only with "
+                   f"`python3 {kb} --repo {rq} task <T-id> <state>` - both commit by themselves. You may edit the text of existing entries; "
+                   f"then commit exactly the files you changed (`git -C {rq} add -- <files>`, then `commit -m \"...\" -- <files>`) and run "
+                   f"`python3 {kb} --repo {rq} check`. Never edit scripts/, kb/_meta/, kb/graph/ or kb/audit.jsonl, and never push.")
         root = att["add_dir"]
         return (f"\n\n## Attached project (important)\nThe user's project \"{att.get('title', att['project_id'])}\" is the folder {root} "
                 f"(data class: {att.get('classification', 'internal')}). That folder is NOT your current working directory. "

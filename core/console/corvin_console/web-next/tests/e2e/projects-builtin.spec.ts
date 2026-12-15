@@ -6,7 +6,7 @@
 import { test, expect, type Page } from "@playwright/test";
 
 const CORVIN = { id: "corvin", path: "/home/u/Corvin-Knowledge", template: "builtin@1", state: "ok", title: "Corvin", builtin: true, kb: true, docs_mode: "plain",
-  classification: "internal", assistant_access: "read", active: ["core", "kb", "tasks", "graph"], features: { core: true, kb: true, tasks: true, graph: true } };
+  classification: "internal", assistant_access: "write", active: ["core", "kb", "tasks", "graph"], features: { core: true, kb: true, tasks: true, graph: true } };
 const MINE = { id: "alpha", path: "/home/u/projects/alpha", template: "x@1", state: "ok", title: "ALPHA", role: "software", classification: "internal", assistant_access: "write",
   active: ["core", "kb"], features: { core: true, kb: true } };
 
@@ -26,7 +26,7 @@ test("Corvin is the first card, marked built in, even before the user has a proj
   await expect(card).toBeVisible();
   await expect(card.getByTestId("project-builtin")).toHaveText("Built in");
   await expect(card.getByTestId("class-badge")).toHaveAttribute("data-class", "internal");
-  await expect(card.getByTestId("access-badge")).toHaveAttribute("data-access", "read");
+  await expect(card.getByTestId("access-badge")).toHaveAttribute("data-access", "write");   // ADR-2348: the assistant can work on Corvin
   await expect(page.getByTestId("projects-empty")).toBeVisible();                        // "no project of your own yet" is still said
   await expect(page.getByTestId("projects-filter")).toHaveCount(0);
 });

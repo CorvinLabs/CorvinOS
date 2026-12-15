@@ -485,7 +485,7 @@ another tenant is 404 on every route (never a hint). Paths from a client exist o
 
 | Method, path | Purpose |
 |---|---|
-| `GET /` | the tenant's projects (state `ok`, `missing` (folder gone), `invalid` (no readable `project.yaml`, or one that does not match the registry entry), `pending` (an import still being applied - `pending: "import"`, reason "Being imported" - or Corvin's built-in project before its knowledge base exists), each non-`ok` state with a `reason`; active features, `storage` `managed`/`own`/`builtin`, `display_path` `Corvin workspace › <id>` / `~/…` / OS form) + `default_storage`, `managed_root`, `projects_root`, `projects_root_set`, `workspace` (`ok`/`foreign`/`unavailable`), `hint_source` (null, or why the path gate's hint test cannot be loaded - § Hint words), `trashed` (every trashed list entry with state `trashed` and reason "In Trash", listed apart from `projects`, for the scope switcher - § Trash) and `trash_count`; binds the managed workspace on read (ADR-2321) |
+| `GET /` | the tenant's projects (state `ok`, `missing` (folder gone), `invalid` (no readable `project.yaml`, or one that does not match the registry entry), `pending` (an import still being applied - `pending: "import"`, reason "Being imported" - or Corvin's built-in project before its knowledge base exists), each non-`ok` state with a `reason` (Corvin's also with a `hint`), every entry with `attachable` (true only in state `ok`); active features, `storage` `managed`/`own`/`builtin`, `display_path` `Corvin workspace › <id>` / `~/…` / OS form) + `default_storage`, `managed_root`, `projects_root`, `projects_root_set`, `workspace` (`ok`/`foreign`/`unavailable`), `hint_source` (null, or why the path gate's hint test cannot be loaded - § Hint words), `trashed` (every trashed list entry with state `trashed` and reason "In Trash", listed apart from `projects`, for the scope switcher - § Trash) and `trash_count`; binds the managed workspace on read (ADR-2321) |
 | `GET /templates` | templates, features (requires/suggests), the tenant plugins each needs and their state; `available:false` + reason when the template plugin is not enabled for the tenant |
 | `POST /plan` | `{template, title, [project_id, location, features, docs_mode, storage]}` (`docs_mode` defaults to `plain`, whatever the template says): no project write; without `location` the place is `storage` when given (`managed`\|`root`, the wizard's step 2 - it replaces the tenant default for this one create; `root` without a stored projects folder is 409 `root_required`, another value 400), else `default_storage` (`<managed_root>/<id>` or `<projects_root>/<id>`); a `location` wins over `storage`; returns `location`, `storage`, the file list with owners, `pulled` dependencies, warnings, conflicts, plugin states, `plan_id` (15 min, in memory); audit `project.plan_created`; 422 `workspace_foreign` when the workspace belongs to another installation |
 | `POST /` | `{plan_id}`: re-validates location, catalogue version and plugins, then writes `project.yaml`, registers, applies, seeds the KB; 201 |
@@ -1531,10 +1531,27 @@ board items; a row opens that item on the board, `?scope=project:<id>&item=<item
 `core/projects/builtin.py`: `id: corvin` (reserved) stands for the tenant's OWN knowledge base (`kb_projection.kb_repo(tenant)`: the operator's bound repository, else
 `<tenant_home>/knowledge`). Synthesised on every read - no `project.yaml`, no registry entry. It is first in `GET /projects` (`builtin: true`), has a real
 `kb check` in its health, and its structure, change view, explorer, board scope (`project:corvin` = the tenant's own board) and graph scope work like any project's.
-Every mutation (remove, rename, move, settings, features, repair, new video) answers 409 `builtin`; class `internal`, assistant access read-only; attaching it to a chat
-uses the same gates, deny rules and per-turn judgement. A tenant without a knowledge base gets state `missing` with the reason - never another tenant's repository.
+Every mutation (remove, rename, move, settings, features, repair, new video) answers 409 `builtin`.
+**Protection is fixed: class `internal`, assistant access `write`** (ADR-2348: every user must be able to keep working on Corvin itself).
+`builtin.CLASSIFICATION`/`builtin.ACCESS`/`builtin.protection()` are the one source - the list, the detail page, `_protection_of` (attach),
+and `attachment.spawn_parts` read it, never a registry record; `PUT /corvin/settings` stays 409 `builtin` (it can be neither raised nor
+lowered). Write access lifts the whole-folder deny for the knowledge base's CONTENT; `builtin.KB_CONTROL` (`scripts/**`, `kb/_meta/**`,
+`kb/audit.jsonl`, `kb/graph/**` - the engine, governance and audit files kb.py alone writes) stays denied to Write/Edit/NotebookEdit next
+to the usual control files, the L10 path gate still protects the pinned engine and every audit path, and the chat's prompt block
+(`chat_runtime._attached_project_block`) tells the assistant to create entries and change task status only with the KB's own `kb.py`
+(absolute path, which the path gate pins) and to commit content edits itself. Attaching it uses the same gates (L34 class + rules text)
+and per-turn judgement.
+**Before its knowledge base exists** (a fresh install: the Knowledge Graph plugin is provisioned by boot and the projector's first tick runs
+`kb_init.py`) the entry is state `pending`, `attachable: false`, with `reason` + `hint` from `builtin.pending()`: `install_plugin` /
+`enable_plugin` (name the Marketplace step), `kb_init_failed` (names kb_init's error and the retry), `set_kb_repo` (`CORVIN_KB_REPO` is
+not a KB), `other_process` (another tenant's host creates it), `kb_creating` (resolves by itself). `POST /corvin/attach` waits up to
+`builtin.ATTACH_WAIT_S` (10 s, a sync route: worker thread) while the hint is `kb_creating` - starting the process tenant's projector if
+no host did - and otherwise answers 409 `builtin_pending` with that `reason` and `hint`, never the bare "only a project in state ok". Every
+list entry carries `attachable` (true only in state `ok`); a non-builtin non-`ok` project's attach refusal names its state and reason.
+Never another tenant's repository.
 UI: a "Built in" card at the top of the Projects page (the "no project of your own yet" hint stays), an inspector with Overview/Structure/Docs/Knowledge/Tasks and a
-Settings tab that only offers attaching it to a chat, an entry in the chat menu. Proof: `tests/e2e/test_projects_builtin_e2e.py`, `web-next/tests/e2e/projects-builtin.spec.ts`.
+Settings tab that only offers attaching it to a chat, an entry in the chat menu. Proof: `tests/e2e/test_projects_builtin_e2e.py` (write attach + KB_CONTROL deny, a user project stays read, the pending reasons over HTTP,
+attach waiting for a KB being created), `web-next/tests/e2e/projects-builtin.spec.ts`.
 **Knowledge counts** (`structure` -> `kb_counts`, shown by the At-a-glance tile and the Docs tab; REVIEW-0067 M1): counted from the
 knowledge base's OWN layout, `<kb>/kb/_meta/sources.yaml` (`projects_service._kb_layout`: each source root + dir mapped by its entity
 type, several dirs of one type summed, only paths lexically inside the KB, no git ref, a link on the way counts 0) - the folders the

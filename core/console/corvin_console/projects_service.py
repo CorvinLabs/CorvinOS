@@ -1294,18 +1294,20 @@ def _summary(tenant_id: str, e: dict[str, Any]) -> dict[str, Any]:
         from core.projects import builtin  # noqa: PLC0415
         root = Path(str(e.get("path") or ""))
         man = builtin.manifest(tenant_id)
-        base = {"id": builtin.ID, "path": str(root), "template": "builtin@1", "added_at": None, "builtin": True,
-                "storage": "builtin", "display_path": str(root)}
+        shown = str(root) if str(e.get("path") or "") else ""          # no knowledge base yet: no path (never ".")
+        base = {"id": builtin.ID, "path": shown, "template": "builtin@1", "added_at": None, "builtin": True,
+                "storage": "builtin", "display_path": shown}
         if not str(e.get("path") or "") or not root.is_dir():
+            why = builtin.pending(tenant_id)     # what is happening and what to do; the IDE and the console show `reason` as is
             return {**base, "state": "pending", "title": builtin.TITLE, "docs_mode": "plain", "features": {}, "active": [], "role": "",
-                    "classification": "internal", "assistant_access": "read", "kb": False,
-                    "reason": "Corvin's knowledge base has not been created yet; it appears after the Knowledge Graph plugin is enabled"}
+                    **builtin.protection(), "kb": False, "attachable": False, "reason": why["reason"], "hint": why["hint"]}
         return {**base, "state": "ok", "title": builtin.TITLE, "docs_mode": "plain", "features": dict(man["features"]),
-                "active": [f for f, on in man["features"].items() if on], "role": "", "classification": "internal",
-                "assistant_access": "read", "kb": True}
+                "active": [f for f, on in man["features"].items() if on], "role": "", **builtin.protection(), "kb": True,
+                "attachable": True}
     root = Path(str(e.get("path")))
     out: dict[str, Any] = {"id": e["id"], "path": str(root), "template": e.get("template") or "", "added_at": e.get("added_at"),
                            "storage": e.get("storage") or "own", "display_path": _display(tenant_id, root)}
+    out = {**out, "attachable": False}                  # set to True below only for a project in state ok
     if e.get("pending"):
         # an import that is not applied yet (ADR-2323 Decision 13 step 2): listed, never opened, attached or projected
         if e["pending"] == "import" and _pending_import_unlocked(tenant_id, e["id"]):
@@ -1330,11 +1332,15 @@ def _summary(tenant_id: str, e: dict[str, Any]) -> dict[str, Any]:
     return {**out, "state": "ok", "title": man.get("title", e["id"]), "docs_mode": man.get("docs_mode", "nested"),
             "features": feats, "active": manifest.active_features(man),
             "role": man.get("role") or "", **_protection_of(tenant_id, e["id"], man),
-            "kb": kb_dir, "kb_problem": kb_problem}
+            "kb": kb_dir, "kb_problem": kb_problem, "attachable": True}
 
 
 def _protection_of(tenant_id: str, project_id: str, man: dict[str, Any]) -> dict[str, str]:
-    """The tenant's own record wins; project.yaml is a copy the assistant could have edited (release review R5)."""
+    """The tenant's own record wins; project.yaml is a copy the assistant could have edited (release review R5). Corvin itself has a
+    fixed protection (``builtin.protection()``: internal, write) that no record overrides."""
+    from core.projects import builtin  # noqa: PLC0415
+    if builtin.is_builtin(project_id):
+        return builtin.protection()
     prot = registry.protection(tenant_id, project_id) or {}
     return {"classification": prot.get("classification") or manifest.legacy_class(man),     # only ever raised by project.yaml
             "assistant_access": prot.get("assistant_access") or manifest.DEFAULT_ACCESS}
@@ -2782,9 +2788,21 @@ def _require_chat(tenant_id: str, session_id: str) -> None:
 def attach_chat(tenant_id: str, project_id: str, session_id: str) -> dict[str, Any]:
     """Attach the project to one chat of this tenant. The project is never the chat's cwd."""
     from core.projects import attachment  # noqa: PLC0415
+    from core.projects import builtin  # noqa: PLC0415
     e = _entry(tenant_id, project_id)
-    if _summary(tenant_id, e)["state"] != "ok":
-        raise Conflict("only a project in state ok can be attached", "not_openable")
+    if e.get("builtin") and not (str(e.get("path") or "") and Path(str(e["path"])).is_dir()):
+        # a fresh install: the projector may be creating Corvin's knowledge base right now - wait for it a few seconds (this route is
+        # a sync handler, it runs in a worker thread), and otherwise say exactly what is missing and what to do
+        _require_chat(tenant_id, session_id)
+        builtin.await_repo(tenant_id)
+        e = builtin.entry(tenant_id)
+    summ = _summary(tenant_id, e)
+    if summ["state"] != "ok":
+        if e.get("builtin"):
+            raise Conflict(summ.get("reason") or "Corvin's knowledge base has not been created yet", "builtin_pending",
+                           hint=summ.get("hint"))
+        raise Conflict(f"only a project in state ok can be attached; this project is {summ['state']}"
+                       + (f": {summ['reason']}" if summ.get("reason") else ""), "not_openable")
     _require_chat(tenant_id, session_id)
     root_, man = _load_project(tenant_id, project_id)
     prot = _protection_of(tenant_id, project_id, man)

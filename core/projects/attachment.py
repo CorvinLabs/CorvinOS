@@ -264,7 +264,8 @@ def spawn_parts(tenant_id: str, sid: str, *, l34_allows=None, class_allows=None)
     ``l34_allows(text) -> bool`` judges the project's rules text against the engine that will read it
     (ADR-2317 Decision 6); an error or ``False`` withholds the whole attachment (fail closed).
     ``class_allows(classification) -> bool`` judges the PROJECT's data class against the same engine (ADR-2319);
-    the same fail-closed rule holds. ``assistant_access: write`` is the only thing that lifts the write-deny rules."""
+    the same fail-closed rule holds. ``assistant_access: write`` is the only thing that lifts the write-deny rules; Corvin itself
+    (``builtin``) always has it, minus ``builtin.KB_CONTROL``."""
     att = _entry(tenant_id=tenant_id, sid=sid)
     if not att:
         return None
@@ -283,8 +284,9 @@ def spawn_parts(tenant_id: str, sid: str, *, l34_allows=None, class_allows=None)
         if not manifest.belongs_to(man, tenant_id) or man.get("id") != pid:
             return None
         # the protection is TENANT state (the registry), not only project.yaml: the assistant can edit files in the project (review R5)
-        prot = (None if builtin.is_builtin(pid) else registry.protection(tenant_id, pid)) or {}
-        cls = prot.get("classification") or (manifest.DEFAULT_CLASS if builtin.is_builtin(pid) else manifest.legacy_class(man))
+        # Corvin itself has a fixed protection (internal, write - ADR-2348); no registry record decides it
+        prot = (builtin.protection() if builtin.is_builtin(pid) else registry.protection(tenant_id, pid)) or {}
+        cls = prot.get("classification") or manifest.legacy_class(man)
         access = prot.get("assistant_access") or manifest.DEFAULT_ACCESS
         if class_allows is not None:
             try:
@@ -319,6 +321,9 @@ def spawn_parts(tenant_id: str, sid: str, *, l34_allows=None, class_allows=None)
     # always: the project's own control files (its grants live there too) - even with write access (release review R5)
     control = [f"{tool}(/{base}/{rel})" for tool in ("Write", "Edit", "NotebookEdit")
                for rel in ("project.yaml", ".mcp.json", ".corvin/**", ".git/**", ".gitattributes")]
+    if builtin.is_builtin(pid):
+        # Corvin's knowledge base: its engine, governance and audit files are written by kb.py only, also with write access
+        control += [f"{tool}(/{base}/{rel})" for tool in ("Write", "Edit", "NotebookEdit") for rel in builtin.KB_CONTROL]
     deny = control + ([] if access == "write" else [f"{tool}(/{base}/**)" for tool in ("Write", "Edit", "NotebookEdit")])
     mcp = root / ".corvin" / "local" / "mcp.json"      # the ENGINE's copy only - an adopted repo's own .mcp.json never runs (review R6)
     want = registry.mcp_sha(tenant_id=tenant_id, project_id=pid)   # set only while an MCP feature is on and the engine wrote the file
