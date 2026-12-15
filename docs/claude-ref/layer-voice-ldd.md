@@ -558,6 +558,24 @@ edge path (the dropdown's Chinese option stores `zh-Hans`, matching
 `corvin_operator/bridges/shared/test_adapter_voice_text_first_lang.py`,
 `test_adapter_voice_lang_detect.py`.
 
+**One owner per spoken summary (ADR-2349, load-bearing).** A chat's events reach every
+socket of the chat, so several clients with Voice on (the console tab, a second browser,
+the IDE chat, the console inside the IDE editor tab) used to speak the same finished turn
+each: two plays, two syntheses. The console now arbitrates. `result` carries `turn_id`;
+`POST /voice/tts` takes `turn_id` + `origin` (this client sent the turn) and
+`POST /voice/claim` takes a key (`recap:<task id>`). `voice_claims.py` grants the first
+claim per (tenant, chat, key); a refused `/voice/tts` is `204` + `X-Corvin-Voice-Owner: other`
+and nothing is synthesised. The sender owns its turn's voice while its socket is open
+(`live_turns.is_connected`); when it left or muted, the first watcher with Voice on speaks.
+A replay of a claimed turn is silent for everybody. Requests with no `turn_id` (the explicit
+"Voice summary" click, the welcome greeting) are not arbitrated. State is in memory (1024
+keys, 1 h TTL). Tests: `core/console/tests/test_voice_single_owner_e2e.py`,
+`web-next/tests/unit/voice-single-owner.test.ts`, and the plugin's
+`tests/e2e-voice-single-owner.test.mjs` (two real clients, counted plays and syntheses).
+Must NOT do: let a second client synthesise a turn another client claimed · arbitrate a
+request with no turn id as if it were a turn · persist claims to disk to "survive" a
+restart (a claim only has to outlive one turn's delivery).
+
 **Per-turn voice archive (ADR-0194 Phase 1).** Console voice used to be ephemeral:
 `chat.tsx` → `useVoicePlayback.playTts()` → `POST /voice/tts` → blob → played once →
 revoked. The route already summarised the reply (`_summarize_for_speech`, ≤400 chars)

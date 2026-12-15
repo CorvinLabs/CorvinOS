@@ -140,10 +140,18 @@ export function getLastTtsReason(): string | null {
   return _lastTtsReason;
 }
 
+/** Names the turn a spoken summary belongs to (`result.turn_id`) so the console lets ONE client speak it. */
+export interface VoiceClaim {
+  turnId: string;
+  /** This client sent the turn (it saw `turn_started`), not merely watches the chat. */
+  origin: boolean;
+}
+
 export async function ttsBlob(text: string, lang: string, csrf: string,
                               sid?: string, signal?: AbortSignal,
                               systemGenerated?: boolean,
-                              msgId?: string): Promise<Blob> {
+                              msgId?: string,
+                              claim?: VoiceClaim): Promise<Blob> {
   // `signal`: see ttsSegment — client-side abort on Stop/supersede; an
   // already-running server synthesis finishes on its own schedule.
   // `systemGenerated`: explicit trust flag (e.g. the first-boot welcome
@@ -163,6 +171,9 @@ export async function ttsBlob(text: string, lang: string, csrf: string,
     // server echoes it in the live "voice" event so the player lands on THAT
     // message, not on the newest turn.
     ...(sid && msgId ? { msg_id: msgId } : {}),
+    // One owner per spoken turn summary: the turn this audio is for and whether THIS
+    // client sent it. A refused client gets 204 and nothing is synthesised.
+    ...(sid && claim ? { turn_id: claim.turnId, origin: claim.origin } : {}),
   });
   const post = (token: string) => fetch("/v1/console/voice/tts", {
     method: "POST",

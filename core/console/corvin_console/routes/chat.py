@@ -52,6 +52,7 @@ from .. import auth as session_auth
 from .. import chat_runtime
 from .. import followup_grading
 from .. import live_turns
+from .. import voice_claims
 from .. import task_manager as tm_module
 from ..deps import require_csrf, require_session
 from ..utils import read_json_or_empty as _read_json_safe
@@ -807,6 +808,11 @@ async def chat_stream(
             # Every event of the turn goes to the hub (other sockets, late
             # joiners) AND to this socket — the hub even when this socket is
             # gone, which is exactly when a reloaded tab needs it.
+            if _turn_id is not None and event.get("type") == "result":
+                # The id every client claims the turn's voice summary under
+                # (voice_claims.py): the owner's copy, the fan-out and the replay buffer
+                # all carry it, so a replay after a reconnect names the same turn.
+                event = {**event, "turn_id": _turn_id}
             if _turn_id is not None:
                 live_turns.publish(rec.tenant_id, sid, _turn_id, event)
             await _send(event)
@@ -827,6 +833,9 @@ async def chat_stream(
                 await followup_grading.grade_followup(rec, fresh.chat_key, prompt)
                 chat_runtime.register_live_turn(rec.tenant_id, sid, _loop, _task)
                 _turn_id = live_turns.begin(rec.tenant_id, sid, _hub_token)
+                if chat_runtime.voice_on_for(rec.tenant_id, sid):
+                    # The sender declared Voice on: it speaks this turn while it is connected.
+                    voice_claims.register_sender(rec.tenant_id, sid, _turn_id, _hub_token)
                 await _send({"type": "turn_started", "turn_id": _turn_id})
                 try:
                     async with contextlib.aclosing(

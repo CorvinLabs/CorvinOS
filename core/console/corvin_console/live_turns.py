@@ -166,6 +166,12 @@ def subscribe(tenant_id: str, sid: str, token: str,
     return snapshot, q, _unsubscribe
 
 
+def is_connected(tenant_id: str, sid: str, token: str) -> bool:
+    """Is the socket with *token* still open on *sid*? (voice_claims: a sender that left cannot speak.)"""
+    with _lock:
+        return any(sub.token == token for sub in _subs.get((tenant_id, sid), ()))
+
+
 def begin(tenant_id: str, sid: str, owner_token: str) -> str:
     """Mark a turn live for *sid*; returns its turn id. Already-connected
     other sockets get ``turn_attach`` now."""
