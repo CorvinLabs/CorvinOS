@@ -145,6 +145,16 @@ class ProjectsApiE2E(unittest.TestCase):
             self.assertFalse((proj / "docs" / "scripts").exists(), "an engine copy was written into the project")
             self.assertEqual(len(list((proj / "docs" / "kb" / "initiatives").glob("*.md"))), 1)
             self.assertEqual(len(list((proj / "docs" / "kb" / "tasks").glob("*.md"))), 1)
+            # a seeded task, epic and initiative are full descriptions, never a one-liner (ticket form, CONCEPT-0136)
+            task = next((proj / "docs" / "kb" / "tasks").glob("*.md")).read_text(encoding="utf-8")
+            for section in ("## Summary", "## Context", "## Definition of Done", "## Acceptance criteria", "## Open questions"):
+                self.assertIn(section, task)
+            epic = next((proj / "docs" / "kb" / "epics").glob("*.md")).read_text(encoding="utf-8")
+            for section in ("## Goal", "## Definition of Done", "## Acceptance criteria"):
+                self.assertIn(section, epic)
+            ini = next((proj / "docs" / "kb" / "initiatives").glob("*.md")).read_text(encoding="utf-8")
+            for section in ("## Goal", "## Definition of Done", "## Success criteria"):
+                self.assertIn(section, ini)
             self.assertFalse((proj / "docs" / ".git").exists(), "a second, hidden repository")          # ADR-2343: one repository
             self.assertEqual(_git(proj, "status", "--porcelain"), "")
             self.assertIn("docs/kb/tasks/", _git(proj, "ls-files"))
