@@ -338,7 +338,8 @@ def spawn_parts(tenant_id: str, sid: str, *, l34_allows=None, class_allows=None)
         "title": title,
         "template": str(entry.get("template") or ""),     # tenant state (registry), not the editable project.yaml
         "add_dir": abs_root,
-        "env": {RULES_ENV: "1"},
+        # Corvin's own KB: the chat's kb.py commands run as an AGENT (autonomy.yaml + breakers), never as kb's default human actor
+        "env": {RULES_ENV: "1", **({"KB_ACTOR": builtin.CHAT_KB_ACTOR} if builtin.is_builtin(pid) else {})},
         "mcp_config": str(mcp) if mcp_ok else None,
         "deny": deny,
         "classification": cls,

@@ -22,8 +22,13 @@ CLASSIFICATION = "internal"
 ACCESS = "write"
 #: Paths of the knowledge base (relative to its root) that the assistant's file tools never write, even with write access: the engine the
 #: console executes (scripts/), the governance and baseline files (kb/_meta: autonomy, members, sources, baseline), the KB's own audit
-#: trail and the derived graph. kb.py is their only writer.
-KB_CONTROL = ("scripts/**", "kb/_meta/**", "kb/audit.jsonl", "kb/graph/**")
+#: trail, the derived graph, and the work items (initiatives, epics, tasks): a hand edit of `status: done` + `completed_at` committed with
+#: git kept `kb check` green with no audit record and no evidence/autonomy gate (review round 1). kb.py is their only writer.
+KB_CONTROL = ("scripts/**", "kb/_meta/**", "kb/audit.jsonl", "kb/graph/**", "kb/initiatives/**", "kb/epics/**", "kb/tasks/**")
+#: The actor a chat's kb.py commands run as (``KB_ACTOR`` in the spawn env, ``--actor`` in the commands the prompt names). kb.py treats
+#: its default actor ``kb`` as a HUMAN; ``agent:*`` makes autonomy.yaml (A1/A2/A3) and the circuit breakers apply to the chat.
+#: Attribution, not authentication: a command that names another actor is not stopped by this (kb.py's own boundary).
+CHAT_KB_ACTOR = "agent:console-chat"
 #: how long attaching waits for a knowledge base the projector is creating right now (the plugin is enabled, no failure recorded)
 ATTACH_WAIT_S = 10.0
 
@@ -60,8 +65,9 @@ def protection() -> dict[str, str]:
 
 def pending(tenant_id: str) -> dict[str, Any]:
     """Why the knowledge base does not exist yet and what to do: ``{"reason", "hint"}``. ``hint`` is one of ``set_kb_repo``,
-    ``install_plugin``, ``enable_plugin``, ``kb_init_failed``, ``other_process``, ``kb_creating`` (the only one that resolves
-    by itself within seconds). Never raises."""
+    ``install_plugin``, ``enable_plugin``, ``kb_init_failed``, ``kb_missing`` (created by this process before, gone now: kb_init does
+    not run again until a restart), ``other_process``, ``kb_creating`` (the only one that resolves by itself within seconds, so the only
+    one attach waits for). Never raises."""
     try:
         import os  # noqa: PLC0415
         import time  # noqa: PLC0415
@@ -87,6 +93,11 @@ def pending(tenant_id: str) -> dict[str, Any]:
             return {"hint": "kb_init_failed",
                     "reason": f"Creating Corvin's knowledge base failed: {why}. It is retried automatically in about {wait} s; "
                               "if it keeps failing, update the Knowledge Graph plugin in Marketplace"}
+        if tenant_id in kp._kg_ensured:
+            # this process created (or refreshed) it before and will not run kb_init again: it is not "being created", it is gone
+            return {"hint": "kb_missing",
+                    "reason": f"Corvin's knowledge base at {kp.tenant_kb_path(tenant_id)} was created earlier but is missing or "
+                              "incomplete now (moved or deleted?). Restore the folder, or restart Corvin to create a new one"}
         if tenant_id != kp.process_tenant():
             return {"hint": "other_process",
                     "reason": "Corvin's knowledge base of this tenant is created by the tenant's own Corvin host process, which "

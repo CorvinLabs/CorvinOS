@@ -3310,14 +3310,19 @@ def _attached_project_block(sess: "WebChatSession") -> str:
                else "It is read-only for you: read it, but do not try to change its files.")
         from core.projects import builtin as _builtin  # noqa: PLC0415
         if _builtin.is_builtin(att.get("project_id")) and att.get("access") == "write":
-            # Corvin's own knowledge base (ADR-2348): writable, but identity and status belong to its engine, which commits by itself
+            # Corvin's own knowledge base (ADR-2348): writable, but identity and status belong to its engine, which commits by itself.
+            # Work items are kb.py's alone (the file tools are denied them, builtin.KB_CONTROL); the commands run as an agent.
             kb = shlex.quote(str(Path(str(att["add_dir"])) / "scripts" / "kb.py"))
             rq = shlex.quote(str(att["add_dir"]))
+            act = _builtin.CHAT_KB_ACTOR
             can = (f"This is Corvin's own knowledge base and you may work in it. Create a new entry (decision, concept, note, task ...) only "
-                   f"with `python3 {kb} --repo {rq} new <type> --title \"...\"` and change a task's status only with "
-                   f"`python3 {kb} --repo {rq} task <T-id> <state>` - both commit by themselves. You may edit the text of existing entries; "
-                   f"then commit exactly the files you changed (`git -C {rq} add -- <files>`, then `commit -m \"...\" -- <files>`) and run "
-                   f"`python3 {kb} --repo {rq} check`. Never edit scripts/, kb/_meta/, kb/graph/ or kb/audit.jsonl, and never push.")
+                   f"with `python3 {kb} --repo {rq} new <type> --title \"...\" --actor {act}` and change a task's status only with "
+                   f"`python3 {kb} --repo {rq} task <T-id> <state> --actor {act}` - both commit by themselves; the knowledge base's autonomy "
+                   f"rules decide what you may do on your own. Initiatives, epics and tasks (kb/initiatives, kb/epics, kb/tasks) change ONLY "
+                   f"through those commands, never by editing their files. You may edit the text of other existing entries (decisions, "
+                   f"concepts, notes ...); then commit exactly the files you changed (`git -C {rq} add -- <files>`, then "
+                   f"`commit -m \"...\" -- <files>`) and run `python3 {kb} --repo {rq} check`. Never edit scripts/, kb/_meta/, kb/graph/ "
+                   f"or kb/audit.jsonl, and never push.")
         root = att["add_dir"]
         return (f"\n\n## Attached project (important)\nThe user's project \"{att.get('title', att['project_id'])}\" is the folder {root} "
                 f"(data class: {att.get('classification', 'internal')}). That folder is NOT your current working directory. "

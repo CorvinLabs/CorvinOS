@@ -99,6 +99,15 @@ class BuiltinCorvin(_Base):
             root_ = parts["add_dir"]
             self.assertIn(f"python3 {Path(root_) / 'scripts' / 'kb.py'} --repo {root_} new", block)
             self.assertNotIn("read-only for you", block)
+            # review round 1 #1: work items change only through kb.py - the file tools are denied the three trees (literal, not KB_CONTROL)
+            for rel in ("kb/tasks/**", "kb/epics/**", "kb/initiatives/**"):
+                for tool in ("Write", "Edit", "NotebookEdit"):
+                    self.assertIn(f"{tool}(/{base_}/{rel})", parts["deny"], f"{tool} may still write {rel}")
+            self.assertNotIn("edit the text of existing entries", block)
+            self.assertIn("never by editing their files", block)
+            # review round 1 #2: the chat's kb commands run as an agent - in the env AND in the commands the prompt names
+            self.assertEqual(parts["env"].get("KB_ACTOR"), "agent:console-chat")
+            self.assertIn("--actor agent:console-chat", block)
             self.assertIsNone(attachment.spawn_parts("_default", sid, class_allows=lambda x: False), "the data-flow gate still decides")
             # its protection cannot be changed - not even lowered back to read
             r = c.own.put(f"{_URL}/corvin/settings", json={"assistant_access": "read"}, headers=h)
@@ -116,6 +125,7 @@ class BuiltinCorvin(_Base):
             parts = attachment.spawn_parts("_default", sid, class_allows=lambda x: True)
             base_ = attachment.deny_base(os.path.abspath(str(root)))
             self.assertEqual(parts["access"], "read")
+            self.assertNotIn("KB_ACTOR", parts["env"], "only Corvin's own KB gets the chat's agent actor")
             for tool in ("Write", "Edit", "NotebookEdit"):
                 self.assertIn(f"{tool}(/{base_}/**)", parts["deny"])
 
@@ -176,6 +186,78 @@ class BuiltinCorvin(_Base):
                 self.assertEqual(r.status_code, 200, r.text)
                 started.assert_called_with("_default")
                 self.assertEqual(attachment.attached("_default", sid), "corvin")
+
+    def test_kb_run_from_an_attached_chat_sees_an_agent_actor(self):
+        """Review round 1 #2: with the spawn env of an attached chat, the REAL kb.py of the knowledge base records an agent actor
+        (autonomy.yaml and breakers apply) - not its default `kb`, which it treats as a human."""
+        import json
+        from core.projects import attachment
+        with self._ctx() as c:
+            sid = self._chat(c)
+            self.assertEqual(c.own.post(f"{_URL}/corvin/attach", json={"session_id": sid}, headers=self._h(c)).status_code, 200)
+            parts = attachment.spawn_parts("_default", sid, class_allows=lambda x: True)
+            env = {k: v for k, v in os.environ.items() if not k.startswith("KB_")}
+            env.update(parts["env"])
+            root = Path(parts["add_dir"])
+            # the autonomy rules every tenant KB gets from the plugin's kb_template (the fixture KB has none: an agent is then refused)
+            tpl = base._MARKET.parent / "kb_template" / "kb" / "_meta" / "autonomy.yaml"
+            (root / "kb" / "_meta" / "autonomy.yaml").write_text(tpl.read_text(encoding="utf-8"), encoding="utf-8")
+            cmd = [sys.executable, str(root / "scripts" / "kb.py"), "--repo", str(root), "new", "initiative", "--title", "actor probe"]
+            # creating an initiative is A3 (human only): run with the chat's env, kb must refuse it AS AN AGENT
+            r = subprocess.run(cmd, capture_output=True, text=True, env=env, timeout=120)
+            self.assertNotEqual(r.returncode, 0, "the chat's kb command ran as a human")
+            self.assertIn("agent:console-chat", r.stdout + r.stderr)
+            self.assertIn("A3", r.stdout + r.stderr)
+            # control: the very same command without the chat's env is kb's default human actor and succeeds
+            human = {k: v for k, v in env.items() if k != "KB_ACTOR"}
+            r = subprocess.run(cmd, capture_output=True, text=True, env=human, timeout=120)
+            self.assertEqual(r.returncode, 0, r.stderr or r.stdout)
+            last = json.loads((root / "kb" / "audit.jsonl").read_text(encoding="utf-8").splitlines()[-1])
+            self.assertEqual((last["op"], last["actor"]), ("new", "kb"), last)
+
+    def test_a_knowledge_base_that_vanished_after_creation_is_kb_missing_and_attach_does_not_wait(self):
+        """Review round 1 #4: once this process created the tenant's KB it never runs kb_init again, so a KB that is gone later is not
+        'being created' - reporting kb_creating made every attach sleep 10 s for nothing."""
+        import time
+        from unittest import mock
+        with self._ctx() as c:
+            from corvin_console import kb_projection      # the sandboxed console's module (it re-imports the console)
+            sid = self._chat(c)
+            env = {k: v for k, v in os.environ.items() if k != "CORVIN_KB_REPO"}
+            with mock.patch.dict(os.environ, env, clear=True), \
+                    mock.patch("core.projects.builtin.repo", return_value=None), \
+                    mock.patch.object(kb_projection, "kg_plugin_state", return_value="enabled"), \
+                    mock.patch.object(kb_projection, "ensure_started"), \
+                    mock.patch.object(kb_projection, "_kg_ensured", {"_default"}):
+                b = c.own.get(_URL).json()["projects"][0]
+                self.assertEqual((b["state"], b["hint"], b["attachable"]), ("pending", "kb_missing", False), b)
+                self.assertIn("restart Corvin", b["reason"])
+                t0 = time.monotonic()
+                r = c.own.post(f"{_URL}/corvin/attach", json={"session_id": sid}, headers=self._h(c))
+                took = time.monotonic() - t0
+                self.assertEqual((r.status_code, r.json()["detail"]["hint"]), (409, "kb_missing"), r.text)
+                self.assertLess(took, 5.0, f"attach waited {took:.1f} s for a knowledge base nobody is creating")
+
+    def test_the_docs_state_what_the_path_gate_protects_in_a_knowledge_base(self):
+        """Review round 1 #3: the L10 path gate protects every audit.jsonl only under CORVIN_HOME; in the operator's bound KB outside it,
+        only the pinned engine (scripts/kb.py and its modules) is gated. The docs must not claim more than this measurement."""
+        sys.path.insert(0, str(HERE.parents[1] / "corvin_operator" / "voice" / "hooks"))
+        try:
+            import path_gate as g
+            from unittest import mock
+            home, kb = self.tmp / "pg-home", self.tmp / "pg-kb"
+            with mock.patch.dict(os.environ, {"CORVIN_HOME": str(home), "CORVIN_KB_REPO": str(kb)}):
+                tenant_kb = home / "tenants" / "_default" / "knowledge"
+                self.assertTrue(g.is_protected_path(tenant_kb / "kb" / "audit.jsonl"))
+                self.assertTrue(g.is_protected_path(kb / "scripts" / "kb.py"))
+                self.assertFalse(g.is_protected_path(kb / "kb" / "audit.jsonl"), "the gate now protects it: update the docs and this test")
+                self.assertFalse(g.is_protected_path(kb / "kb" / "_meta" / "autonomy.yaml"))
+        finally:
+            sys.path.pop(0)
+        doc = (HERE.parents[1] / "docs" / "claude-ref" / "projects.md").read_text(encoding="utf-8")
+        section = doc[doc.index("## Corvin itself as a built-in project"):]
+        self.assertNotIn("every audit path", section, "the docs claim the path gate protects every audit path of the KB")
+        self.assertIn("outside CORVIN_HOME", section)
 
     def test_the_board_and_graph_scopes_accept_it(self):
         with self._ctx() as c:

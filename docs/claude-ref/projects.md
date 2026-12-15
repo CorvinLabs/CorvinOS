@@ -1536,22 +1536,32 @@ Every mutation (remove, rename, move, settings, features, repair, new video) ans
 `builtin.CLASSIFICATION`/`builtin.ACCESS`/`builtin.protection()` are the one source - the list, the detail page, `_protection_of` (attach),
 and `attachment.spawn_parts` read it, never a registry record; `PUT /corvin/settings` stays 409 `builtin` (it can be neither raised nor
 lowered). Write access lifts the whole-folder deny for the knowledge base's CONTENT; `builtin.KB_CONTROL` (`scripts/**`, `kb/_meta/**`,
-`kb/audit.jsonl`, `kb/graph/**` - the engine, governance and audit files kb.py alone writes) stays denied to Write/Edit/NotebookEdit next
-to the usual control files, the L10 path gate still protects the pinned engine and every audit path, and the chat's prompt block
-(`chat_runtime._attached_project_block`) tells the assistant to create entries and change task status only with the KB's own `kb.py`
-(absolute path, which the path gate pins) and to commit content edits itself. Attaching it uses the same gates (L34 class + rules text)
-and per-turn judgement.
+`kb/audit.jsonl`, `kb/graph/**`, `kb/initiatives/**`, `kb/epics/**`, `kb/tasks/**` - the engine, governance, audit and work-item files
+kb.py alone writes; a hand edit of `status: done` committed with git kept `kb check` green with no audit record and no gate) stays denied
+to Write/Edit/NotebookEdit next to the usual control files. The chat's prompt block (`chat_runtime._attached_project_block`) tells the
+assistant to create entries and change task status only with the KB's own `kb.py` (absolute path, which the path gate pins) and to
+commit edits of other entries itself. **The chat's kb commands run as an agent**: `spawn_parts` puts `KB_ACTOR=agent:console-chat`
+(`builtin.CHAT_KB_ACTOR`) into the spawn env and the prompt's commands carry `--actor agent:console-chat`, so autonomy.yaml (A1/A2/A3)
+and the circuit breakers apply - kb.py treats its default actor `kb` as a human. Attribution, not authentication: a command that names
+another actor is not stopped. **What the L10 path gate adds (measured, `test_the_docs_state_what_the_path_gate_protects_in_a_knowledge_base`):**
+in a tenant KB under CORVIN_HOME every `audit.jsonl` (so `kb/audit.jsonl`) and the pinned engine are gated; in the operator's bound KB
+outside CORVIN_HOME (`CORVIN_KB_REPO` / the sibling checkout) only the pinned engine (`scripts/kb.py` and the names that would shadow its
+modules) is gated - there `kb/audit.jsonl`, `kb/_meta/**` and the work items are protected only by the file-tool deny rules above, which
+do not bind a shell command (ADR-2317 boundary). Attaching it uses the same gates (L34 class + rules text) and per-turn judgement.
 **Before its knowledge base exists** (a fresh install: the Knowledge Graph plugin is provisioned by boot and the projector's first tick runs
 `kb_init.py`) the entry is state `pending`, `attachable: false`, with `reason` + `hint` from `builtin.pending()`: `install_plugin` /
 `enable_plugin` (name the Marketplace step), `kb_init_failed` (names kb_init's error and the retry), `set_kb_repo` (`CORVIN_KB_REPO` is
-not a KB), `other_process` (another tenant's host creates it), `kb_creating` (resolves by itself). `POST /corvin/attach` waits up to
+not a KB), `kb_missing` (this process created it before - `kb_projection._kg_ensured` - and runs kb_init only once per process, so a KB
+that is gone now needs the folder restored or a restart), `other_process` (another tenant's host creates it), `kb_creating` (resolves by
+itself; the only hint attach waits for). `POST /corvin/attach` waits up to
 `builtin.ATTACH_WAIT_S` (10 s, a sync route: worker thread) while the hint is `kb_creating` - starting the process tenant's projector if
 no host did - and otherwise answers 409 `builtin_pending` with that `reason` and `hint`, never the bare "only a project in state ok". Every
 list entry carries `attachable` (true only in state `ok`); a non-builtin non-`ok` project's attach refusal names its state and reason.
 Never another tenant's repository.
 UI: a "Built in" card at the top of the Projects page (the "no project of your own yet" hint stays), an inspector with Overview/Structure/Docs/Knowledge/Tasks and a
-Settings tab that only offers attaching it to a chat, an entry in the chat menu. Proof: `tests/e2e/test_projects_builtin_e2e.py` (write attach + KB_CONTROL deny, a user project stays read, the pending reasons over HTTP,
-attach waiting for a KB being created), `web-next/tests/e2e/projects-builtin.spec.ts`.
+Settings tab that only offers attaching it to a chat, an entry in the chat menu. Proof: `tests/e2e/test_projects_builtin_e2e.py` (write attach + KB_CONTROL deny incl. the work items, a user project stays read, the
+pending reasons over HTTP, attach waiting for a KB being created and NOT waiting for one that vanished, the real kb.py recording the chat's
+agent actor, the path-gate measurement above), `web-next/tests/e2e/projects-builtin.spec.ts`.
 **Knowledge counts** (`structure` -> `kb_counts`, shown by the At-a-glance tile and the Docs tab; REVIEW-0067 M1): counted from the
 knowledge base's OWN layout, `<kb>/kb/_meta/sources.yaml` (`projects_service._kb_layout`: each source root + dir mapped by its entity
 type, several dirs of one type summed, only paths lexically inside the KB, no git ref, a link on the way counts 0) - the folders the
