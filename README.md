@@ -199,7 +199,7 @@ Step-by-step: [Installing via Claude Code](#-installing-via-claude-code) below.
 bridge pairings, the audit chain, sessions, voice models) to `~/corvin-backup-<timestamp>.tar.gz`
 (mode 600; restore with `tar -xzf <file> -C /`), remove the rest, and exit 1 if a leftover scan finds
 anything. Your clone is kept. `--dry-run` shows what would go, `--verify-only` only scans.
-`corvin-uninstall` runs the same script.
+`corvin-uninstall` runs the same script (on Windows in a new window, because it runs from the installation it removes).
 
 </details>
 

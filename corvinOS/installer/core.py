@@ -77,6 +77,80 @@ from corvinOS.installer.steps import browser as _browser
 from corvinOS.installer.steps import validate as _validate
 
 
+_CONSOLE_MODULES = ("corvin_console.standalone:create_app", "corvin_gateway.app:")
+
+
+def _under(path: str, roots: "list[Path]") -> bool:
+    p = path.replace("/", "\\").lower()
+    return any(p.startswith(str(r).replace("/", "\\").lower().rstrip("\\") + "\\") for r in roots)
+
+
+def select_corvin_processes(procs: list[dict], own_pid: int, roots: "list[Path]") -> list[dict]:
+    """The processes uninstall has to stop on Windows: same rules as install.ps1's Phase 5.
+
+    A process qualifies when it is named corvin*, runs FROM one of ``roots`` (the corvinos tool
+    venv, the Corvin home), or is a console (uvicorn on corvin_console / corvin_gateway) started
+    from any venv. Only this user's session counts, and never this process or one of its
+    ancestors: run from a console terminal, stopping the host would stop the uninstall.
+    ``procs`` are Win32_Process rows (ProcessId, ParentProcessId, Name, ExecutablePath,
+    CommandLine, SessionId).
+    """
+    by_pid = {int(p.get("ProcessId") or 0): p for p in procs}
+    own = by_pid.get(own_pid)
+    ancestors: set[int] = set()
+    pid = own_pid
+    while pid and pid not in ancestors:
+        ancestors.add(pid)
+        pid = int((by_pid.get(pid) or {}).get("ParentProcessId") or 0)
+    session = own.get("SessionId") if own else None
+    chosen = []
+    for p in procs:
+        pid = int(p.get("ProcessId") or 0)
+        if pid in ancestors or pid == 0:
+            continue
+        if session is not None and p.get("SessionId") != session:
+            continue
+        name = str(p.get("Name") or "").lower()
+        exe = str(p.get("ExecutablePath") or "")
+        cmd = str(p.get("CommandLine") or "")
+        if (name.startswith("corvin") or (exe and _under(exe, roots))
+                or any(m in cmd for m in _CONSOLE_MODULES)):
+            chosen.append(p)
+    return chosen
+
+
+def stop_windows_corvin_processes(roots: "list[Path]") -> tuple[int, list[str]]:
+    """Stop the running CorvinOS processes (console, bridges, launchers) before anything is removed.
+
+    Removing the console's files under a console that keeps running left it answering with
+    no web interface (404 on /console/), still writing ~/.corvin, and holding the files
+    uninstall then reported as locked. Returns (stopped count, notes).
+    """
+    script = ("Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,Name,"
+              "ExecutablePath,CommandLine,SessionId | ConvertTo-Json -Compress")
+    try:
+        out = subprocess.run(
+            ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script],
+            capture_output=True, text=True, check=False, timeout=60, encoding="utf-8", errors="replace",
+        ).stdout
+        procs = json.loads(out or "[]")
+        if isinstance(procs, dict):
+            procs = [procs]
+    except Exception as e:  # noqa: BLE001
+        return 0, [f"could not list processes: {e}"]
+    chosen = select_corvin_processes(procs, os.getpid(), roots)
+    notes = []
+    for p in chosen:
+        pid = int(p["ProcessId"])
+        # /T: corvinos-serve blocks on a uvicorn child that holds the port.
+        subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"],
+                       capture_output=True, check=False)
+        notes.append(f"{p.get('Name')} (PID {pid})")
+    if chosen:
+        time.sleep(2)  # let Windows release the file handles before the removal steps
+    return len(chosen), notes
+
+
 def _find_repo_root() -> Path:
     """Return the repo / install root.
 
@@ -237,6 +311,15 @@ class CorvinInstaller:
         )
         self.win_desktop_dir = (
             Path(_userprofile) / "Desktop" if _userprofile else None
+        )
+        # Stops the running CorvinOS processes before uninstall removes anything (Windows).
+        # Injectable like the roots above, and a no-op under pytest: a win32-mocked test on a
+        # Windows dev box would otherwise stop the developer's live console.
+        _uv_tools = os.environ.get("UV_TOOL_DIR") or (str(Path(_appdata) / "uv" / "tools") if _appdata else "")
+        self.win_tool_dir = (Path(_uv_tools) / "corvinos") if _uv_tools else None
+        self.win_stop_processes = (
+            (lambda roots: (0, []))
+            if "PYTEST_CURRENT_TEST" in os.environ else stop_windows_corvin_processes
         )
         self.service_manager = get_service_manager()
         self.bridge_manager = BridgeManager()
@@ -1041,6 +1124,16 @@ class CorvinInstaller:
 
         # ── Step 1: Stop + remove services via service manager ────────────
         print("\n[1/11] Stopping and removing services...")
+        if sys.platform == "win32":
+            # Nothing below stops a console that install.ps1 started detached: schtasks /end
+            # reaches only the task's own process. Measured 2026-12-16: after corvin-uninstall
+            # the console kept serving its API with the web interface removed under it.
+            roots = [r for r in (self.win_tool_dir, self.corvin_home) if r is not None]
+            stopped, notes = self.win_stop_processes(roots)
+            for note in notes:
+                print(f"  ✓ Stopped: {note}" if stopped else f"  ⚠ {note}")
+            if not notes:
+                print("  ℹ No running CorvinOS process found")
         # "webui" included: step_14 registers it on Linux AND macOS — leaving
         # it out kept the console LaunchAgent/user-unit alive after
         # "uninstall" (macOS relaunched it at every login; WA-7 class).
@@ -1170,7 +1263,8 @@ class CorvinInstaller:
             # step 1 above), so "uninstalled" CorvinOS kept auto-restarting
             # and auto-updating forever (adversarial review finding).
             print("  Removing Windows Scheduled Task autostart...")
-            for _task in ("CorvinOS-Console",):
+            for _task in ("CorvinOS-Console", r"\CorvinOS\CorvinOS-AutoRestart",
+                          r"\CorvinOS\CorvinOS-AutoRestart-" + os.environ.get("USERNAME", "")):
                 try:
                     query = subprocess.run(
                         ["schtasks", "/query", "/tn", _task],
