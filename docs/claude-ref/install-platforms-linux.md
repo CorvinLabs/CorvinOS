@@ -12,6 +12,22 @@ logs in `/tmp/ci-distro-logs/`. Fast offline tests: `tests/test_install_prefligh
 second `./install.sh` (idempotence). No systemd in these containers: the console is started by
 `install.sh` itself.
 
+## Autostart (ADR-2349)
+
+The console is always registered to start by itself; there is no switch to turn that off.
+
+| Situation | What `install.sh` registers | Starts at | Detected by `--check` |
+|---|---|---|---|
+| systemd user session (desktop, server, WSL2 with systemd) | `~/.config/systemd/user/corvin-webui.service` with `[Install] WantedBy=default.target`, `systemctl --user enable`, and `loginctl enable-linger` (best effort in `corvin-install`, `LinuxServiceManager._enable_linger`) | boot, before any login | `svc.webui_enabled` (a `static` unit has no `[Install]` and is a FAIL), `svc.linger` |
+| no systemd user session (container, WSL1, runit/OpenRC desktop) | `~/.config/autostart/corvin-webui.desktop` (XDG, `Exec=env "CORVIN_HOME=..." "<corvinos-serve>" --no-browser`) | login of a desktop session that honours XDG autostart | `svc.autostart` |
+| headless, no systemd, no desktop session (plain container, WSL1 without a login manager) | the entry is written but nothing reads it | never by itself | not detectable: `svc.autostart` reports PASS for the entry, not for a session that runs it. Start `corvinos-serve` from your init system or use a systemd-enabled image. |
+
+Repairs (`./install.sh`, `./install.sh --repair`): `loginctl enable-linger <user>` (if polkit refuses, the command with `sudo` is printed and the run ends with exit 3 "AUTOSTART NOT REGISTERED"), `systemctl --user enable corvin-webui.service`, rewrite of the XDG entry; a unit without `[Install]` or a missing unit is re-registered by `corvin-install --yes`. Every file about to be replaced is copied to `$XDG_STATE_HOME/corvinos/backups/<ts>-<pid>/` first. Bridge/adapter units (`corvin-voice-bridge-*`) are reported (`svc.bridge_enabled`, WARN) and never forced, because `bridge stop` disables them on purpose; foreign units are never touched.
+
+`update.sh` keeps it: it re-registers a missing unit, and turns linger on when it is off. `uninstall.sh` removes the unit, `default.target.wants` links and the XDG entry (only the file carrying `X-Corvin-Managed=install.sh`).
+
+Evidence: `tests/test_install_autostart.py` runs the real `install.sh` against a stateful systemd/loginctl stub (unit present but disabled, `static` unit, linger off, missing unit, XDG entry missing/stale, foreign and bridge units untouched, a healthy install untouched, `corvin diagnose install` reaching the same lines). Container scenarios `linger_off`, `webui_unit_without_install_section`, `webui_disabled`, `unit_deleted` in `tests/e2e/fresh_system/chaos/` (real systemd). NOT verified: a real reboot (that systemd starts the unit at boot without a login), XDG autostart in a real desktop session.
+
 ## What the installer needs (hard limits)
 
 | Requirement | Why | If it is missing |

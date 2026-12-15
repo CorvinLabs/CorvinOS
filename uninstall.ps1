@@ -905,6 +905,17 @@ foreach ($t in @(Get-CorvinTasks)) {
         if ($script:AdminCommands -notcontains $cmd) { $script:AdminCommands += $cmd }
     }
 }
+# The Startup-folder launcher install.ps1 writes when the Scheduled Task cannot be registered.
+if ($env:APPDATA) {
+    $startupLauncher = Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs\Startup\CorvinOS-Autostart.vbs"
+    if (Test-Path -LiteralPath $startupLauncher) {
+        if ($DryRun) { Write-Info "[dry-run] would remove $startupLauncher" }
+        else {
+            try { Remove-Item -LiteralPath $startupLauncher -Force -ErrorAction Stop; Write-Ok "removed Startup-folder launcher $startupLauncher" }
+            catch { Write-Warn "could not remove $startupLauncher" }
+        }
+    }
+}
 # The now-empty \CorvinOS\ folder: only the Task Scheduler COM API deletes
 # folders, and COM needs FullLanguage. An empty folder is harmless.
 if (-not $DryRun -and $FullLanguage) {

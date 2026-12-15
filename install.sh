@@ -579,7 +579,8 @@ _backup_configs() {
     _bk="$STATE_DIR/backups/$(date +%Y%m%d-%H%M%S 2>/dev/null || echo now)-$$"
     ( umask 077; mkdir -p "$_bk" ) 2>/dev/null || { printf '  %s could not create a backup directory - continuing without backups\n' "$(_yellow '⚠')"; return 0; }
     _bk_n=0
-    for _bk_f in "$HOME"/.config/systemd/user/corvin-*.service "$CORVIN_HOME"/tenants/*/global/tenant.corvin.yaml \
+    for _bk_f in "$HOME"/.config/systemd/user/corvin-*.service "$HOME"/Library/LaunchAgents/com.corvin.*.plist \
+                 "${XDG_CONFIG_HOME:-$HOME/.config}"/autostart/corvin-webui.desktop "$CORVIN_HOME"/tenants/*/global/tenant.corvin.yaml \
                  "$HOME"/.config/corvin-voice/*.json "$HOME"/.config/corvin-voice/*.env; do
         [ -f "$_bk_f" ] || continue
         ( umask 077; mkdir -p "$_bk$(dirname "$_bk_f")" ) && cp -p "$_bk_f" "$_bk$(dirname "$_bk_f")/" 2>/dev/null && _bk_n=$((_bk_n + 1))
@@ -617,6 +618,29 @@ _fix_perms() {
 }
 if [ "$NEED_PERMS" = 1 ]; then _fix_perms; fi
 
+# Autostart repairs that need no re-provisioning (ADR-2349: the console is ALWAYS registered
+# to start by itself; there is no opt-out). A repair that fails here escalates to the
+# provisioning below, which rewrites the unit / LaunchAgent. Backups first.
+if [ "$NEED_LINGER" = 1 ]; then
+    _lg_user="$(id -un 2>/dev/null)"
+    if _ck_to 30 loginctl enable-linger "$_lg_user" >/dev/null 2>&1; then
+        _repaired "linger (the console now starts at boot, before any login)"
+    else
+        printf '  %s Could not enable linger automatically - without it the console only starts after a login. Run: %s\n' \
+            "$(_yellow '⚠')" "$(_bold "sudo loginctl enable-linger $_lg_user")"
+    fi
+fi
+if [ "$NEED_ENABLE" = 1 ]; then
+    _backup_configs
+    if systemctl --user enable corvin-webui.service >/dev/null 2>&1; then _repaired "autostart of corvin-webui.service"
+    else NEED_UNITS=1; fi
+fi
+if [ "$NEED_LAUNCHD_ENABLE" = 1 ]; then
+    _la_uid="$(id -u)"
+    launchctl enable "gui/$_la_uid/$CK_LABEL" >/dev/null 2>&1 || launchctl enable "user/$_la_uid/$CK_LABEL" >/dev/null 2>&1 || true
+    _repaired "LaunchAgent enabled in launchd"
+fi
+
 # corvin-install is idempotent and is the documented repair path; it is skipped
 # on a healthy install (the completion marker) so a re-run changes nothing.
 _do_provision=0
@@ -648,6 +672,19 @@ if [ -n "$PRESET" ]; then
         corvin-preset-setup "$PRESET" --quiet || printf '  %s Could not set preset (will use default "standard")\n' "$(_yellow '⚠')"
     else
         printf '  %s corvin-preset-setup not found (preset not configured, will use default)\n' "$(_yellow '⚠')"
+    fi
+fi
+
+# No systemd user session (container, WSL1, runit/OpenRC desktop): the login hook is an XDG
+# autostart entry, written only after the tool environment exists (it starts its binary).
+if [ "$NEED_XDG" = 1 ]; then
+    _backup_configs
+    if mkdir -p "$(dirname "$CK_XDG_AUTOSTART")" && ck_xdg_entry > "$CK_XDG_AUTOSTART.tmp" \
+        && chmod 644 "$CK_XDG_AUTOSTART.tmp" && mv -f "$CK_XDG_AUTOSTART.tmp" "$CK_XDG_AUTOSTART"; then
+        _repaired "autostart entry $CK_XDG_AUTOSTART"
+    else
+        rm -f "$CK_XDG_AUTOSTART.tmp" 2>/dev/null || true
+        printf '  %s Could not write %s - the console will not start after a login.\n' "$(_yellow '⚠')" "$CK_XDG_AUTOSTART"
     fi
 fi
 
@@ -893,6 +930,29 @@ fi
 # The proof passed: an install made by an older installer is adopted as complete.
 if [ "${CK_ADOPT_MARKER:-0}" = 1 ] && [ ! -f "$CK_MARKER" ]; then
     printf 'schema=1\ncheckout=%s\n' "$REPO_DIR" > "$CK_MARKER" 2>/dev/null || true
+fi
+# Autostart proof: the same checks as --check, run again after every repair. The console is
+# supposed to be registered on EVERY system, so what is still wrong is named, not hidden.
+_autostart_proof() {
+    _ap_f="$CK_FAIL"; _ap_p="$CK_PASS"; _ap_w="$CK_WARN"; CK_FAILED_IDS=""
+    CK_QUIET=1; set +e; ck_units; set -e; CK_QUIET=0
+    _ap_bad=""
+    for _ap_id in $CK_FAILED_IDS; do
+        case "$_ap_id" in svc.linger|svc.webui_unit|svc.webui_enabled|svc.autostart|svc.launchd_plist|svc.launchd_enabled) _ap_bad="$_ap_bad $_ap_id" ;; esac
+    done
+    CK_FAIL="$_ap_f"; CK_PASS="$_ap_p"; CK_WARN="$_ap_w"
+    [ -z "$_ap_bad" ] && return 0
+    AUTOSTART_BAD="${_ap_bad# }"; return 1
+}
+AUTOSTART_BAD=""
+if _autostart_proof; then
+    if [ "$(uname -s 2>/dev/null)" = Darwin ]; then _ap_what="a LaunchAgent (RunAtLoad + KeepAlive; starts at login)"
+    elif _ck_have_systemd; then _ap_what="a systemd user unit, enabled, with linger (starts at boot)"
+    else _ap_what="an XDG autostart entry (starts at login)"; fi
+    printf '  %s Autostart: CorvinOS is registered as %s.\n' "$(_green '✓')" "$_ap_what"
+else
+    printf '\n  %s AUTOSTART NOT REGISTERED (%s): the console will not come back by itself. Run ./install.sh --check for the exact repair command.\n' "$(_red '✗')" "$AUTOSTART_BAD"
+    _MANUAL_EXIT=3
 fi
 if [ -n "$REPAIRED" ]; then
     printf '  %s Repaired: %s\n' "$(_green '✓')" "$REPAIRED"

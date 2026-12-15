@@ -45,6 +45,23 @@ with "Not a git repository" for a checkout without `.git` (a downloaded ZIP), wh
 die in the repair step on every platform; and on a Mac without the Command Line Tools its `git rev-parse`
 runs the git stub.
 
+### Autostart (ADR-2349)
+
+The console is always registered as the LaunchAgent `~/Library/LaunchAgents/com.corvin.webui.plist`
+(`RunAtLoad` + `KeepAlive`); `corvin-install` writes it, `update.sh` re-registers it when it is gone.
+`install.sh --check` reports `svc.launchd_plist` (RunAtLoad and KeepAlive present, the program exists,
+`CORVIN_HOME` is this checkout's), `svc.launchd_enabled` (the label is not on `launchctl print-disabled gui/<uid>`)
+and `svc.launchd_loaded`. The install repairs a disabled agent with `launchctl enable`, an unloaded one with
+`bootstrap` (`_launchd_start`), a missing or incomplete plist by re-running `corvin-install --yes` (the old plist
+is copied to `$XDG_STATE_HOME/corvinos/backups/` first); what is still wrong afterwards ends the run with exit 3
+"AUTOSTART NOT REGISTERED". Starting is at LOGIN, not at boot (see below).
+Evidence: `tests/install_compat/test_macos_shim.py` (plist without RunAtLoad / KeepAlive, program missing, wrong
+`CORVIN_HOME`, plist missing, label disabled, not loaded, unrepairable) and `tests/test_install_autostart.py` (the plist
+`DarwinServiceManager._generate_plist` writes passes the shell check). The shim's `launchctl` gained `print-disabled`.
+NOT verified: that the real launchd honours `RunAtLoad` of this plist at the next login, the exact text of
+`launchctl print-disabled` on every macOS (the check accepts `=> disabled` and the older `=> true`), macOS 13+
+"Background items added" approval (a user can switch the item off in System Settings, which `print-disabled` may not show).
+
 ### Behaviour worth knowing
 
 * A LaunchAgent runs only while its user is logged in (`gui/<uid>`); over ssh-only boxes

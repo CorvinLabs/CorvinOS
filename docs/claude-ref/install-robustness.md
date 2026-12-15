@@ -15,7 +15,7 @@ Exit codes of `--check`: `0` healthy (WARN allowed), `1` at least one FAIL, `2` 
 
 ## Checks (`scripts/install_check.sh`, sourced by install.sh)
 
-`env.user` (root on a user-owned checkout is refused unless `CORVIN_ALLOW_ROOT=1`), `env.writable`, `env.state_dir`, `env.lock` (stale = WARN, live = WARN), `env.disk`, `uv.binary`, `tool.env`, `tool.python` (dangling interpreter), `tool.editable` (receipt and import path point at THIS checkout), `tool.entrypoints`, `node.runtime` (runs, pinned version, npm), `spa.dist` (index.html AND the entry bundle on disk), `home.owner`, `home.writable`, `home.tenant_yaml` (mode 600), `audit.chain` (report only), `svc.webui_unit` (ExecStart exists, CORVIN_HOME matches), `svc.webui_enabled`, `svc.webui_active` (a tripwire refusal is reported, never "repaired"), `svc.watchdog_*`, `svc.duplicates`, `port.8765` (foreign listener = FAIL, never killed), `http.console/bundle/healthz`, `shell.rc_dupes` (report only), `verify.proof`, `provision.complete` (marker `<CORVIN_HOME>/.install-complete`, adopted silently for installs made by older installers once everything else passes).
+`env.user` (root on a user-owned checkout is refused unless `CORVIN_ALLOW_ROOT=1`), `env.writable`, `env.state_dir`, `env.lock` (stale = WARN, live = WARN), `env.disk`, `uv.binary`, `tool.env`, `tool.python` (dangling interpreter), `tool.editable` (receipt and import path point at THIS checkout), `tool.entrypoints`, `node.runtime` (runs, pinned version, npm), `spa.dist` (index.html AND the entry bundle on disk), `home.owner`, `home.writable`, `home.tenant_yaml` (mode 600), `audit.chain` (report only), `svc.webui_unit` (ExecStart exists, CORVIN_HOME matches), `svc.webui_enabled` (enabled AND `WantedBy=default.target`; a `static` unit is a FAIL), `svc.linger`, `svc.autostart` (no systemd user session: the XDG login entry), `svc.launchd_plist` / `svc.launchd_enabled` / `svc.launchd_loaded` (macOS), `svc.bridge_enabled` (report only), `svc.webui_active` (a tripwire refusal is reported, never "repaired"), `svc.watchdog_*`, `svc.duplicates`, `port.8765` (foreign listener = FAIL, never killed), `http.console/bundle/healthz`, `shell.rc_dupes` (report only), `verify.proof`, `provision.complete` (marker `<CORVIN_HOME>/.install-complete`, adopted silently for installs made by older installers once everything else passes).
 
 ## Repair safety
 
@@ -28,6 +28,19 @@ Exit codes of `--check`: `0` healthy (WARN allowed), `1` at least one FAIL, `2` 
 ## Never touched
 
 Audit chain (`tenants/*/global/forge/audit.jsonl*`), session ledgers, tenants and all user data. A truncated chain or a tripwire-refused boot is REPORTED (`NEED_MANUAL`); no flag, no env var changes that. Permission repair touches modes/owner only, never content. Foreign processes (port 8765) are never killed.
+
+## Autostart: always on (ADR-2349)
+
+CorvinOS must come back by itself on every system; the installer has no switch to turn that off (`--autostart` is accepted and does nothing). `--check` / `-Check` detects a broken registration, the convergent run and `--repair` / `-Repair` fix it, and `install.sh` ends with a proof (the same checks again; "AUTOSTART NOT REGISTERED (<ids>)" and exit 3 when something is still wrong).
+
+| System | Mechanism | Starts at | Checks | Repair |
+|---|---|---|---|---|
+| Linux with a systemd user session | user unit `corvin-webui.service`, `WantedBy=default.target`, enabled; `loginctl enable-linger` | boot, before any login | `svc.webui_unit`, `svc.webui_enabled`, `svc.linger` | `systemctl --user enable`, `loginctl enable-linger` (needs no re-provisioning); a unit without `[Install]` or missing is rewritten by `corvin-install --yes` (old file backed up) |
+| Linux without one (container, WSL1, other init) | `~/.config/autostart/corvin-webui.desktop` (XDG; marker `X-Corvin-Managed=install.sh`) | login of a desktop session | `svc.autostart` (exists, equals what this install would write, binary exists) | written/rewritten by `install.sh` (old file backed up) |
+| macOS | LaunchAgent `com.corvin.webui` with `RunAtLoad` + `KeepAlive` | login | `svc.launchd_plist`, `svc.launchd_enabled` (not on `launchctl print-disabled`), `svc.launchd_loaded` | `launchctl enable`, `bootstrap`; a missing or incomplete plist is rewritten by `corvin-install --yes` (old file backed up) |
+| Windows | Scheduled Task `\CorvinOS\CorvinOS-AutoRestart` at logon, hidden launcher; fallback: `...\Startup\CorvinOS-Autostart.vbs` | logon | `svc.autostart` (task present, not Disabled, has an enabled trigger, launcher current; missing task = FAIL) | `install.ps1` / `-Repair` re-register (launcher backed up); Startup-folder launcher when policy blocks the task, removed again once the task works |
+
+Not repaired on purpose: bridge and adapter units (`corvin-voice-bridge-*`) are the operator's (`bridge stop` disables them); `svc.bridge_enabled` only reports. Units and entries not named `corvin-*` are never touched. An operator who disables the console unit by hand gets it enabled again by the next install run; to remove CorvinOS use `uninstall.sh` / `uninstall.ps1`, which remove the entries too.
 
 ## Chaos harness
 
@@ -49,7 +62,7 @@ A check line is `[PASS|FAIL|WARN|SKIP] <group.id>: <finding> [-> repair: <action
 | `tool.*` | `tool.env`, `tool.python`, `tool.editable`, `tool.entrypoints` | `tool.env`, `tool.editable`, `tool.entrypoints` |
 | `node.*` | `node.runtime` | `node.runtime` |
 | `spa.*` | `spa.dist` | `spa.dist` |
-| `svc.*` | systemd units / launchd | `svc.autostart` (scheduled task and its launcher) |
+| `svc.*` | systemd units, `svc.linger`, XDG `svc.autostart`, `svc.launchd_*` | `svc.autostart` (scheduled task, its launcher, the Startup-folder fallback) |
 | `http.*`, `port.*` | `http.healthz`, `http.console`, `http.bundle`, `port.*` | `http.healthz` |
 | `shell.*` | `shell.rc_dupes` | `shell.path` |
 | `audit.*`, `provision.*`, `verify.*` | chain (structural), provisioning marker, the HTTP proof | (not on Windows) |

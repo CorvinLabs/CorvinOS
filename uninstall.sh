@@ -337,6 +337,11 @@ if [ -d "$SYSTEMD_USER_DIR" ]; then
     command -v systemctl >/dev/null 2>&1 && { run systemctl --user daemon-reload >/dev/null 2>&1 || true; run systemctl --user reset-failed >/dev/null 2>&1 || true; }
 fi
 IFS="$_NL"; for p in $(_plists); do IFS="$_OLDIFS"; run rm -f "$p" && ok "removed $(basename "$p")"; done; IFS="$_OLDIFS"
+# The XDG login entry install.sh writes where there is no systemd user session (only OUR file: it carries the marker).
+_xdg_as="${XDG_CONFIG_HOME:-$HOME/.config}/autostart/corvin-webui.desktop"
+if [ -f "$_xdg_as" ] && grep -q '^X-Corvin-Managed=install.sh' "$_xdg_as" 2>/dev/null; then
+    run rm -f "$_xdg_as" && ok "removed autostart entry $_xdg_as"
+fi
 # Claude Code integration (voice + cowork plugins and their marketplace).
 CLAUDE_BIN="$(command -v claude 2>/dev/null || true)"
 [ -z "$CLAUDE_BIN" ] && [ -x "$HOME/.local/bin/claude" ] && CLAUDE_BIN="$HOME/.local/bin/claude"

@@ -124,7 +124,7 @@ def test_install_sh_runs_end_to_end_on_a_mac_with_launchd(tmp_path):
     la.mkdir(parents=True)
     import plistlib
     (la / "com.corvin.webui.plist").write_bytes(plistlib.dumps(
-        {"Label": "com.corvin.webui", "ProgramArguments": ["/usr/bin/true"], "RunAtLoad": True}))
+        {"Label": "com.corvin.webui", "ProgramArguments": ["/usr/bin/true"], "RunAtLoad": True, "KeepAlive": True}))
     res = run_mac([str(work / "farm" / "sh"), str(co / "install.sh")], work, extra_path=stubs,
                   env={"CORVIN_HOME": str(co / ".corvin")}, cwd=co)
     assert res.rc == 0, res.out
@@ -262,3 +262,105 @@ def test_shim_passes_portable_forms(tmp_path):
                    "d=$(mktemp -d \"$TMPDIR/t.XXXXXX\") && find \"$d\" -maxdepth 0 && stat -f %z /etc/hostname && uname -sm && "
                    "shasum -a 256 /etc/hostname | cut -c1-8"], tmp_path, arch="x86_64")
     assert res.rc == 0 and "Darwin x86_64" in res.out, res.out
+
+
+# --------------------------------------------------------------------------- autostart (ADR-2349): the LaunchAgent
+def _agent(home, co, **over):
+    """The LaunchAgent a finished corvin-install leaves (service_manager.DarwinServiceManager._generate_plist)."""
+    import plistlib
+    la = home / "Library" / "LaunchAgents"
+    la.mkdir(parents=True, exist_ok=True)
+    d = {"Label": "com.corvin.webui", "Program": "/usr/bin/true", "ProgramArguments": ["/usr/bin/true"],
+         "EnvironmentVariables": {"CORVIN_HOME": str(co / ".corvin"), "PATH": "/usr/bin:/bin"},
+         "RunAtLoad": True, "KeepAlive": True}
+    d.update(over)
+    d = {k: v for k, v in d.items() if v is not None}
+    (la / "com.corvin.webui.plist").write_bytes(plistlib.dumps(d))
+    return la / "com.corvin.webui.plist"
+
+
+def _mac_check(tmp_path, work, stubs, co, *, loaded=True, disabled=False):
+    st = work / "launchd"
+    (st / "loaded").mkdir(parents=True, exist_ok=True)
+    (st / "disabled").mkdir(parents=True, exist_ok=True)
+    if loaded:
+        (st / "loaded" / "com.corvin.webui").write_text("x", encoding="utf-8")
+    if disabled:
+        (st / "disabled" / "com.corvin.webui").write_text("", encoding="utf-8")
+    res = run_mac([str(work / "farm" / "sh"), str(co / "install.sh"), "--check"], work, extra_path=stubs,
+                  env={"CORVIN_HOME": str(co / ".corvin")}, cwd=co)
+    import re
+    lines = {m.group(2): (m.group(1), m.group(3)) for m in re.finditer(r"^\[(PASS|FAIL|WARN|SKIP)\] ([a-z0-9_.]+): (.*)$", res.out, re.M)}
+    return res, lines
+
+
+def test_a_complete_launchagent_passes_every_autostart_check(tmp_path):
+    work, home, stubs, co = _install_env(tmp_path)
+    _agent(home, co)
+    res, c = _mac_check(tmp_path, work, stubs, co)
+    assert c["svc.launchd_plist"][0] == "PASS" and "RunAtLoad + KeepAlive" in c["svc.launchd_plist"][1], res.out
+    assert c["svc.launchd_enabled"][0] == "PASS" and c["svc.launchd_loaded"][0] == "PASS", res.out
+    assert not res.called("launchctl bootstrap") and not res.called("launchctl enable"), "--check is read-only"
+
+
+@pytest.mark.parametrize("over,why", [
+    ({"RunAtLoad": None}, "RunAtLoad"),
+    ({"RunAtLoad": False}, "RunAtLoad"),
+    ({"KeepAlive": None}, "KeepAlive"),
+    ({"Program": "/nonexistent/corvinos", "ProgramArguments": ["/nonexistent/corvinos"]}, "does not exist"),
+    ({"EnvironmentVariables": {"CORVIN_HOME": "/somewhere/else/.corvin"}}, "two audit chains"),
+])
+def test_a_launchagent_that_would_not_start_at_login_is_a_failure_with_a_repair(tmp_path, over, why):
+    work, home, stubs, co = _install_env(tmp_path)
+    _agent(home, co, **over)
+    res, c = _mac_check(tmp_path, work, stubs, co)
+    assert c["svc.launchd_plist"][0] == "FAIL" and why in c["svc.launchd_plist"][1], res.out
+    assert "-> repair: ./install.sh" in res.out and res.rc == 1
+
+
+def test_a_missing_launchagent_is_a_failure_and_the_install_registers_it_again(tmp_path):
+    work, home, stubs, co = _install_env(tmp_path)
+    _fake_web(co)
+    res, c = _mac_check(tmp_path, work, stubs, co, loaded=False)
+    assert c["svc.launchd_plist"][0] == "FAIL" and "missing" in c["svc.launchd_plist"][1], res.out
+    res = run_mac([str(work / "farm" / "sh"), str(co / "install.sh")], work, extra_path=stubs,
+                  env={"CORVIN_HOME": str(co / ".corvin")}, cwd=co)
+    assert res.called("corvin-install --yes"), res.calls      # the provisioning step is what writes the plist
+
+
+def test_a_launchagent_on_launchds_disabled_list_is_detected_and_enabled_again(tmp_path):
+    work, home, stubs, co = _install_env(tmp_path)
+    _fake_web(co)
+    _agent(home, co)
+    res, c = _mac_check(tmp_path, work, stubs, co, loaded=True, disabled=True)
+    assert c["svc.launchd_enabled"][0] == "FAIL" and "launchctl enable gui/" in res.out, res.out
+    assert not res.called("launchctl enable"), "--check is read-only"
+    res = run_mac([str(work / "farm" / "sh"), str(co / "install.sh")], work, extra_path=stubs,
+                  env={"CORVIN_HOME": str(co / ".corvin")}, cwd=co)
+    assert res.called("launchctl enable gui/"), res.calls
+    assert not (work / "launchd" / "disabled" / "com.corvin.webui").exists()
+    assert "Autostart: CorvinOS is registered as a LaunchAgent" in res.out, res.out
+
+
+def test_a_launchagent_that_is_not_loaded_is_bootstrapped_by_the_install(tmp_path):
+    work, home, stubs, co = _install_env(tmp_path)
+    _fake_web(co)
+    _agent(home, co)
+    res, c = _mac_check(tmp_path, work, stubs, co, loaded=False)
+    assert c["svc.launchd_loaded"][0] == "FAIL", res.out
+    res = run_mac([str(work / "farm" / "sh"), str(co / "install.sh")], work, extra_path=stubs,
+                  env={"CORVIN_HOME": str(co / ".corvin")}, cwd=co)
+    assert res.called("launchctl bootstrap gui/"), res.calls
+    assert (work / "launchd" / "loaded" / "com.corvin.webui").exists()
+
+
+def test_an_agent_that_cannot_be_repaired_is_named_not_hidden(tmp_path):
+    """The stubbed corvin-install does not rewrite the plist, so the proof after the repair must say so (exit 3)."""
+    work, home, stubs, co = _install_env(tmp_path)
+    _fake_web(co)
+    _agent(home, co, RunAtLoad=None)
+    res = run_mac([str(work / "farm" / "sh"), str(co / "install.sh")], work, extra_path=stubs,
+                  env={"CORVIN_HOME": str(co / ".corvin")}, cwd=co)
+    assert res.rc == 3 and "AUTOSTART NOT REGISTERED (svc.launchd_plist)" in res.out, res.out
+    backups = list((home / ".local" / "state" / "corvinos" / "backups").glob("*/**/com.corvin.webui.plist"))
+    assert backups, "the old plist is backed up before corvin-install rewrites it"

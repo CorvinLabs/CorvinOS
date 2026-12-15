@@ -197,16 +197,25 @@ function Get-NetTCPConnection { @() }
 function Invoke-WebRequest { throw 'offline (stub)' }
 function Unblock-File { process { } }
 function New-ScheduledTaskAction { param($Execute, $Argument) [pscustomobject]@{ Execute = $Execute; Arguments = $Argument } }
-function New-ScheduledTaskTrigger { param([switch]$AtLogOn, $User) [pscustomobject]@{ User = $User } }
+function New-ScheduledTaskTrigger { param([switch]$AtLogOn, $User) [pscustomobject]@{ User = $User; Enabled = $true } }
 function New-ScheduledTaskSettingsSet { param([switch]$Hidden, [switch]$AllowStartIfOnBatteries, [switch]$DontStopIfGoingOnBatteries, [switch]$StartWhenAvailable, $MultipleInstances, $ExecutionTimeLimit) [pscustomobject]@{} }
 function Register-ScheduledTask { param($TaskName, $TaskPath, $Action, $Trigger, $Settings, [switch]$Force)
-    @{ name = $TaskName; execute = $Action.Execute; arguments = $Action.Arguments } | ConvertTo-Json | Set-Content -LiteralPath $global:TaskFile
+    if ($env:FAKE_REGISTER_FAILS) { throw 'Group policy blocks the registration of scheduled tasks (stub)' }
+    @{ name = $TaskName; execute = $Action.Execute; arguments = $Action.Arguments; state = 'Ready'; triggers = 1; trigger_enabled = $true } | ConvertTo-Json | Set-Content -LiteralPath $global:TaskFile
     Add-Content -LiteralPath (Join-Path $env:FAKE_LOG 'task.registrations') -Value $TaskName }
+function Enable-ScheduledTask { param($TaskName, $TaskPath)
+    $t = Get-Content -LiteralPath $global:TaskFile -Raw | ConvertFrom-Json; $t.state = 'Ready'
+    $t | ConvertTo-Json | Set-Content -LiteralPath $global:TaskFile
+    Add-Content -LiteralPath (Join-Path $env:FAKE_LOG 'task.enabled') -Value $TaskName }
 function Get-ScheduledTask { param($TaskName, $TaskPath)
     if (-not (Test-Path -LiteralPath $global:TaskFile)) { return $null }
     $t = Get-Content -LiteralPath $global:TaskFile -Raw | ConvertFrom-Json
     if ($t.name -ne $TaskName) { return $null }
-    [pscustomobject]@{ State = 'Ready'; Principal = [pscustomobject]@{ UserId = 'tester' }
+    $state = if ($t.state) { [string]$t.state } else { 'Ready' }
+    $n = if ($null -ne $t.triggers) { [int]$t.triggers } else { 1 }
+    $idx = @(); if ($n -gt 0) { $idx = 1..$n }
+    $trigs = @($idx | ForEach-Object { [pscustomobject]@{ Enabled = ($t.trigger_enabled -ne $false) } })
+    [pscustomobject]@{ State = $state; Principal = [pscustomobject]@{ UserId = 'tester' }; Triggers = $trigs
         Actions = @([pscustomobject]@{ Execute = $t.execute; Arguments = $t.arguments }) } }
 $splat = @{}
 (ConvertFrom-Json $ArgsJson).psobject.Properties | ForEach-Object { $splat[$_.Name] = if ($_.Value -is [bool]) { [switch]$_.Value } else { $_.Value } }
@@ -267,6 +276,7 @@ class Box:
         _exe(pj(self.fakebin, "uv"), _FAKE_UV.split("\n", 1)[1])
         for exe in ("corvinos", "corvinos-serve"):
             _exe(pj(self.fakebin, exe), "exit 0")
+        self.extra_env: dict[str, str] = {}
         self.make_healthy()
 
     # -- pieces ------------------------------------------------------------------------------
@@ -280,6 +290,17 @@ class Box:
         Path(pj(self.web, "package.json")).write_text("{}", encoding="utf-8")
         Path(pj(self.web, "dist\\index.html")).write_text('<div id="root"></div><script src="/console/assets/index-abc.js"></script>', encoding="utf-8")
         Path(pj(self.web, "dist\\assets\\index-abc.js")).write_text("//", encoding="utf-8")
+        self.make_task()
+
+    def make_task(self, **over) -> None:
+        """The autostart task a finished install leaves: armed, hidden launcher present."""
+        vbs = pj(self.home, "bin\\CorvinOS-AutoRestart.vbs")
+        Path(vbs).parent.mkdir(parents=True, exist_ok=True)
+        Path(vbs).write_text("' launcher (test fixture)\n", encoding="utf-8")
+        task = {"name": "CorvinOS-AutoRestart", "execute": "wscript.exe", "arguments": '//B "%s"' % vbs,
+                "state": "Ready", "triggers": 1, "trigger_enabled": True}
+        task.update(over)
+        Path(self.log, "task.json").write_text(json.dumps(task), encoding="utf-8")
 
     def make_tool(self, editable: str, python_ok: bool = True) -> None:
         shutil.rmtree(self.tooldir, ignore_errors=True)
@@ -293,7 +314,7 @@ class Box:
         wrapper = self.tmp / "wrapper.ps1"
         wrapper.write_text(_WRAPPER, encoding="utf-8")
         env = {"PATH": f"/usr/bin:/bin:{self.fakebin}", "FAKE_LOG": self.log, "FAKE_TOOLDIR": self.tooldir,
-               "LANG": "C.UTF-8", "TERM": "dumb", "NO_COLOR": "1"}
+               "LANG": "C.UTF-8", "TERM": "dumb", "NO_COLOR": "1", **self.extra_env}
         args = {"Port": 18999, "NoBrowser": True, **switches}
         r = subprocess.run([_pwsh(), "-NoProfile", "-NonInteractive", "-File", str(wrapper),
                             "-Script", pj(self.repo, "install.ps1"), "-Sandbox", self.sb, "-ArgsJson", json.dumps(args)],
@@ -388,6 +409,7 @@ def test_repair_rebuilds_dangling_venv_and_foreign_checkout_and_keeps_user_data(
 
 
 def test_rerunning_install_on_a_healthy_install_is_convergent(box: Box) -> None:
+    os.remove(pj(box.log, "task.json"))   # a fresh install: nothing registered yet
     code, out = box.run(NoStart=True)
     assert code == 0, out
     first = Path(box.log, "task.registrations").read_text(encoding="utf-8").split()
@@ -402,6 +424,7 @@ def test_rerunning_install_on_a_healthy_install_is_convergent(box: Box) -> None:
 
 
 def test_a_stale_autostart_task_is_reregistered_and_repair_backs_the_old_launcher_up(box: Box) -> None:
+    os.remove(pj(box.log, "task.json"))   # a fresh install: nothing registered yet
     code, out = box.run(NoStart=True)
     assert code == 0, out
     # the checkout moved: the registered task still points at the old launcher
@@ -458,3 +481,79 @@ def test_check_output_follows_the_same_contract_as_install_sh_check(box: Box) ->
         if ln.startswith(("[PASS]", "[WARN]", "[FAIL]")):
             assert re.match(r"^\[(PASS|WARN|FAIL)\] [a-z]+\.[a-z_]+: ", ln), f"not a group.id check line: {ln!r}"
     assert not re.search(r"^\s*\[(ok|warn)\]", out, re.M), "the old Windows-only format must be gone"
+
+
+# --------------------------------------------------------------------------- autostart (ADR-2349)
+def _startup_launcher(box: Box) -> Path:
+    return Path(pj(box.appdata, "Microsoft\\Windows\\Start Menu\\Programs\\Startup\\CorvinOS-Autostart.vbs"))
+
+
+def test_check_on_an_armed_task_says_it_starts_at_logon(box: Box) -> None:
+    code, out = box.run(Check=True)
+    assert code == 0 and _status(out, "svc.autostart") == "PASS" and "starts at logon" in out, out
+
+
+def test_check_fails_when_no_autostart_exists_at_all(box: Box) -> None:
+    os.remove(pj(box.log, "task.json"))
+    code, out = box.run(Check=True)
+    assert code == 1 and _status(out, "svc.autostart") == "FAIL", out
+    assert "no autostart task and no Startup-folder launcher" in out and "repair" not in out.split("svc.autostart")[0]
+
+
+def test_check_fails_for_a_disabled_task_and_for_one_without_a_trigger(box: Box) -> None:
+    box.make_task(state="Disabled")
+    code, out = box.run(Check=True)
+    assert code == 1 and _status(out, "svc.autostart") == "FAIL" and "disabled" in out, out
+    box.make_task(triggers=0)
+    code, out = box.run(Check=True)
+    assert code == 1 and _status(out, "svc.autostart") == "FAIL" and "no trigger" in out, out
+    box.make_task(trigger_enabled=False)
+    code, out = box.run(Check=True)
+    assert code == 1 and _status(out, "svc.autostart") == "FAIL" and "every trigger" in out, out
+
+
+def test_repair_arms_a_disabled_task_again_and_backs_the_launcher_up(box: Box) -> None:
+    box.make_task(state="Disabled")
+    code, out = box.run(Repair=True, NoStart=True)
+    assert code == 0, out
+    assert "will not start at logon (the task is disabled) -- re-registering it" in out
+    assert Path(box.log, "task.registrations").read_text(encoding="utf-8").split() == ["CorvinOS-AutoRestart"]
+    assert list(Path(box.home, "backups").glob("install-repair-*/CorvinOS-AutoRestart.vbs"))
+    code, out = box.run(Check=True)
+    assert code == 0 and _status(out, "svc.autostart") == "PASS", out
+
+
+def test_a_plain_install_also_arms_a_disabled_task(box: Box) -> None:
+    box.make_task(state="Disabled")
+    code, out = box.run(NoStart=True)
+    assert code == 0, out
+    assert Path(box.log, "task.registrations").exists(), "the convergent run re-registered the task"
+
+
+def test_when_policy_blocks_the_task_the_startup_folder_launcher_is_the_fallback(box: Box) -> None:
+    os.remove(pj(box.log, "task.json"))
+    box.extra_env["FAKE_REGISTER_FAILS"] = "1"
+    code, out = box.run(NoStart=True)
+    assert code == 0, out
+    launcher = _startup_launcher(box)
+    assert launcher.is_file() and "CORVIN_HOME" in launcher.read_text(encoding="utf-16"), out
+    assert "Autostart registered through the Startup folder instead" in out
+    # -Check: a working fallback is a warning, not a failure ...
+    code, out = box.run(Check=True)
+    assert code == 0 and _status(out, "svc.autostart") == "WARN" and "Startup-folder launcher" in out, out
+    # ... and once the task CAN be registered the redundant launcher goes (two consoles would race for the port)
+    del box.extra_env["FAKE_REGISTER_FAILS"]
+    code, out = box.run(NoStart=True)
+    assert code == 0 and not launcher.exists() and "Removed the redundant Startup-folder launcher" in out, out
+    code, out = box.run(Check=True)
+    assert code == 0 and _status(out, "svc.autostart") == "PASS", out
+
+
+def test_neither_task_nor_fallback_is_named_in_the_summary(box: Box) -> None:
+    os.remove(pj(box.log, "task.json"))
+    box.extra_env["FAKE_REGISTER_FAILS"] = "1"
+    shutil.rmtree(pj(box.appdata), ignore_errors=True)
+    Path(box.appdata).write_text("not a directory", encoding="utf-8")      # the Startup folder cannot be created either
+    code, out = box.run(NoStart=True)
+    assert code == 0, out
+    assert "Could not register the Startup-folder launcher either" in out

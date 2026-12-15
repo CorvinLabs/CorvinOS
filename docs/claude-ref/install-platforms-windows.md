@@ -48,7 +48,23 @@ Mirrors the POSIX contract (`install.sh --check`, `--repair`); the Linux agent's
 | exit | 0 healthy (warnings allowed), 1 a check FAILs, 2 the diagnosis could not run | 0 / 1 / 2 / 3 / 4 as documented in the script header | 1 if a FAIL remains after the repair |
 | user data | untouched | untouched | untouched: audit chain, session ledger, tenants, knowledge base, config are never read or written; files it replaces are copied to `<CORVIN_HOME>\backups\install-repair-<timestamp>\` first |
 
-Checks (`PASS` / `WARN` / `FAIL`; only FAIL is repaired; the ids use the same groups as `install.sh --check`, see `install-robustness.md`): `home.dir`, `uv.binary`, `tool.env` (tool Python starts; a dangling venv fails), `tool.editable` (receipt points at THIS checkout), `tool.entrypoints`, `node.runtime` (starts, matches `.nvmrc`), `spa.dist` (index.html and every referenced asset exist), `svc.autostart` (task runs this install's launcher, the launcher exists, its exe and `CORVIN_HOME` match), `env.lock`, `shell.path` (uv bin on the user PATH, listed once), `http.healthz`, `env.execution_policy` (Group Policy scopes), `env.long_paths`.
+Checks (`PASS` / `WARN` / `FAIL`; only FAIL is repaired; the ids use the same groups as `install.sh --check`, see `install-robustness.md`): `home.dir`, `uv.binary`, `tool.env` (tool Python starts; a dangling venv fails), `tool.editable` (receipt points at THIS checkout), `tool.entrypoints`, `node.runtime` (starts, matches `.nvmrc`), `spa.dist` (index.html and every referenced asset exist), `svc.autostart` (the task exists, is not Disabled, has an enabled trigger, runs this install's launcher, the launcher exists, its exe and `CORVIN_HOME` match; no task is a FAIL unless the Startup-folder launcher below is valid, then a WARN), `env.lock`, `shell.path` (uv bin on the user PATH, listed once), `http.healthz`, `env.execution_policy` (Group Policy scopes), `env.long_paths`.
+
+## Autostart (ADR-2349)
+
+The console is always registered to start at logon: the Scheduled Task `\CorvinOS\CorvinOS-AutoRestart` (At log on of
+this user, hidden `wscript` launcher, no admin rights). If Task Scheduler refuses the registration (group policy) the
+installer writes the same launcher to `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\CorvinOS-Autostart.vbs`;
+once the task can be registered, that launcher is removed again (two consoles would race for the port). A task that is
+Disabled or has lost its trigger is a FAIL in `-Check` and is re-registered by the install / `-Repair` (the old launcher is
+backed up). `uninstall.ps1` removes the task and the Startup-folder launcher. Autostart is at LOGON, not at boot: a
+boot without any logon starts nothing (that needs an elevated service; `corvin-service`). A crash after logon is not
+restarted by the install (the 5-minute watchdog is added by `update.ps1`).
+Evidence: `tests/test_windows_install_pwsh_stubbed.py` (stubbed Task Scheduler cmdlets with state and triggers: armed,
+none, disabled, no trigger, disabled trigger, repair arms again, policy blocks the task, nothing possible).
+NOT verified: a real Task Scheduler honouring the registration at a real logon, a real Group Policy refusal, that a
+`.vbs` in the Startup folder runs at logon on every Windows build (WSH disabled by policy would stop both launchers),
+Windows PowerShell 5.1 behaviour of the new code (parsed by pwsh 7 and the static 5.1 scan only).
 
 ## Tested here but only against stubs
 
