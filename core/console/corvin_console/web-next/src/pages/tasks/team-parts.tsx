@@ -6,10 +6,11 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { BadgeCheck, ChevronLeft, ChevronRight, Loader2, ShieldCheck, Trash2, UserPlus } from "lucide-react";
+import { Markdown } from "@/components/markdown";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import {
-  addTeamMember, changeTeamMember, getKbHistory, getKbWeek, getTeamMembers, kbAssign, verifyTeamMember,
+  addTeamMember, changeTeamMember, getKbBody, getKbHistory, getKbWeek, getTeamMembers, kbAssign, verifyTeamMember,
   type Item, type TeamMember,
 } from "@/lib/api/task-tracking";
 import { formatUtc } from "./format";
@@ -68,6 +69,24 @@ function otherLabel(all: TeamMember[], assignee: string | null): string {
   if (assignee === "former member" || m?.erased) return "former member";
   if (m && !m.active) return `${m.github_login} (inactive)`;
   return assignee ?? "";
+}
+
+/** The full description of a KB card, read from its knowledge-base file and shown as Markdown. */
+export function KbBodySection({ itemId }: { itemId: string }) {
+  const q = useQuery({ queryKey: ["task-tracking", "kb-body", itemId], queryFn: ({ signal }) => getKbBody(itemId, signal),
+    refetchInterval: 15_000 });
+  return (
+    <section className="space-y-1.5" data-testid="kb-body">
+      <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Full description</h3>
+      {q.isLoading && <p className="flex items-center gap-1 text-xs text-muted-foreground"><Loader2 className="h-3 w-3 animate-spin" />Loading…</p>}
+      {q.isError && <p className="text-xs text-destructive">Could not read the description from the knowledge base: {errText(q.error)}</p>}
+      {q.data && (q.data.body.trim()
+        ? <div className="max-h-[60vh] overflow-auto rounded-md border bg-muted/20 p-3 text-sm"><Markdown text={q.data.body} blockRemoteImages /></div>
+        : <p className="text-xs text-muted-foreground">This item has no description in the knowledge base yet.</p>)}
+      {q.data?.truncated && <p className="text-xs text-muted-foreground">The description is longer than the display limit; open <code>{q.data.path}</code> for the rest.</p>}
+      {q.data && <p className="text-[11px] text-muted-foreground">Source: <code>{q.data.path}</code></p>}
+    </section>
+  );
 }
 
 /** Who changed what on a KB card, read from the knowledge base's own audit log. */

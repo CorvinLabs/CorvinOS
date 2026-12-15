@@ -334,6 +334,17 @@ export function kbAssign(id: string, body: { assignee?: string; collaborators?: 
   return api<Item>(`${BASE}/items/${encodeURIComponent(id)}/kb-assign`, { method: "POST", body, csrf });
 }
 
+export interface KbBody {
+  id: string | null; type: string | null; title: string | null; status: string | null; path: string;
+  body: string; truncated: boolean;
+  links: { rel: string; to: string }[]; backlinks: string[]; children: string[];
+}
+
+/** The full description of a KB card (initiative, epic or task): the Markdown body of its knowledge-base file. */
+export function getKbBody(id: string, signal?: AbortSignal): Promise<KbBody> {
+  return api<KbBody>(`${BASE}/items/${encodeURIComponent(id)}/kb-body`, { signal, timeoutMs: POLL_TIMEOUT_MS });
+}
+
 export function getKbHistory(id: string, signal?: AbortSignal): Promise<{ history: KbHistoryEntry[] }> {
   return api<{ history: KbHistoryEntry[] }>(`${BASE}/items/${encodeURIComponent(id)}/kb-history`, { signal, timeoutMs: POLL_TIMEOUT_MS });
 }
