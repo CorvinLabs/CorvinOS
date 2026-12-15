@@ -21,7 +21,7 @@ needed.
     gitignore: [".corvin/local/"]
     mcp: {server: {command: "{{paths.python}}", args: ["-m", "x"], env: {A: "{{paths.corvin_home}}"}}}
     kb: {initiative: "{{project.title}}", epic: "Setup"}     # (kb fragment) scaffold + seed
-    seed_tasks: [{title: "...", dod: "..."}]                  # tasks of the epic, only with kb active
+    seed_tasks: [{title: "...", dod: "...", body: "..."}]     # tasks of the epic, only with kb active; body optional (a full ticket is generated when absent)
     actions: [git_init]
 
 Plan first (no writes), then apply; apply twice is a no-op; repair is the same plan against an
@@ -40,6 +40,7 @@ from typing import Any, Callable, Optional
 
 import yaml
 
+from . import ticket_body
 from .fsutil import atomic_write, ensure_inside, is_link, passes_link, read_bytes_limited, MAX_READ_BYTES
 
 log = logging.getLogger(__name__)
@@ -208,7 +209,9 @@ def load_catalogue(src: Path) -> Catalogue:
         for t in _tup(raw.get("seed_tasks"), f"{fid}.seed_tasks"):
             if not isinstance(t, dict) or not isinstance(t.get("title"), str) or not isinstance(t.get("dod"), str):
                 raise FragmentError(f"{fid}: a seed task needs a title and a dod")
-            tasks.append({"title": t["title"], "dod": t["dod"]})
+            if "body" in t and not isinstance(t["body"], str):
+                raise FragmentError(f"{fid}: a seed task body must be text")
+            tasks.append({"title": t["title"], "dod": t["dod"], **({"body": t["body"]} if t.get("body") else {})})
         mcp = raw.get("mcp") or {}
         if not isinstance(mcp, dict):
             raise FragmentError(f"{fid}.mcp must be a mapping")
@@ -651,7 +654,10 @@ def build_plan(cat: Catalogue, root: Path, selected: Any, ctx: dict[str, str], *
                            args={"initiative": substitute(str(kbspec.get("initiative", "{{project.title}}")), ctx, "kb.initiative"),
                                  "epic": substitute(str(kbspec.get("epic", "Setup")), ctx, "kb.epic"),
                                  "tasks": [{"title": substitute(t["title"], ctx, "seed task"),
-                                            "dod": substitute(t["dod"], ctx, "seed task")} for t in tasks]},
+                                            "dod": substitute(t["dod"], ctx, "seed task"),
+                                            "body": substitute(t["body"], ctx, "seed task") if t.get("body") else
+                                            ticket_body.render(substitute(t["title"], ctx, "seed task"),
+                                                               substitute(t["dod"], ctx, "seed task"))} for t in tasks]},
                            reason="already seeded" if seeded else ""))
     scaffold_new = any(o.action == "kb_scaffold" and o.status == "new" for o in plan.ops if o.kind == "action")
     if kb_on and docs_mode == "nested" and (scaffold_new or any(o.kind == "write" and o.path.startswith("docs/")

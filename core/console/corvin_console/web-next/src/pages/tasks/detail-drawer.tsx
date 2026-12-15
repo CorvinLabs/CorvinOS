@@ -17,7 +17,7 @@ import { PRIORITY_ORDER, PRIORITY_META, STATUS_META, STATUS_ORDER, canMove, disp
 import { evidenceText, formatAgo, formatUtc } from "./format";
 import { LIVE_QUERY } from "./live";
 import { ApprovalTag, Deadline, EvidenceBadge, KindTag, ProgressBar, StatusBadge, StatusIcon } from "./parts";
-import { KbAssigneeField, KbHistorySection } from "./team-parts";
+import { KbAssigneeField, KbBodySection, KbHistorySection } from "./team-parts";
 import { kbScopeOf } from "./team-logic";
 
 const inputCls = "h-8 w-full rounded-md border bg-background px-2 text-sm disabled:opacity-60";
@@ -306,6 +306,8 @@ export function DetailDrawer({ id, csrf, items, onClose, onSelect, onAddChild, o
               commit={(raw) => { const v = num(raw); if (v !== it.work_actual) patch.mutate({ work_actual: v }); }} />
           </Field>
         </div>
+
+        {kb && !kbGone && <KbBodySection itemId={it.id} />}
 
         <Field label="Description">
           <EditField multiline aria-label="Description" className="w-full rounded-md border bg-background px-2 py-1.5 text-sm"

@@ -410,6 +410,31 @@ def assign(tenant_id: str, item_id: str, who: Optional[str], *, collaborators: O
     return {**item, "assignee_id": res.get("assignee"), "collaborator_ids": res.get("collaborators") or []}
 
 
+_BODY_CAP = 256 * 1024
+
+
+def body(tenant_id: str, item_id: str) -> dict[str, Any]:
+    """The full description of a KB card: the Markdown body of its entity file (``kb export`` carries no body, so the board card
+    has none). Read-only; the file is the one ``kb show`` names, resolved inside the knowledge base, never a symlink."""
+    _cur, uid, scope = _card(tenant_id, item_id)
+    shown = _read(tenant_id, scope, "show", uid)
+    repo, _engine = _target(tenant_id, scope)
+    rel = str(shown.get("path") or "")
+    root = repo.resolve()
+    f = (root / rel)
+    if not rel or f.is_symlink() or not f.is_file() or root not in f.resolve().parents:
+        raise TeamRefused("the knowledge-base file of this item cannot be read")
+    with f.open("rb") as fh:
+        raw = fh.read(_BODY_CAP + 1)
+    text = raw[:_BODY_CAP].decode("utf-8", "replace")
+    if text.startswith("---\n") and "\n---\n" in text[4:]:
+        text = text.split("\n---\n", 1)[1]            # drop the frontmatter: the card already shows those fields
+    text = text.strip("\n")
+    return {"id": shown.get("id"), "type": shown.get("type"), "title": shown.get("title"), "status": shown.get("status"),
+            "path": rel, "body": text, "truncated": len(raw) > _BODY_CAP,
+            "links": shown.get("links") or [], "backlinks": shown.get("backlinks") or [], "children": shown.get("children") or []}
+
+
 def history(tenant_id: str, item_id: str) -> dict[str, Any]:
     _cur, uid, scope = _card(tenant_id, item_id)
     return _read(tenant_id, scope, "history", uid)

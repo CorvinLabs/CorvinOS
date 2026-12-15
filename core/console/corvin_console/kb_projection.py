@@ -1437,6 +1437,11 @@ def create_item(tenant_id: str, *, kind: str, title: str, parent_id: Optional[st
         repo, engine = _write_target(tenant_id, scope)
     if dod and kind == "task":
         args.append(f"--dod={dod}")
+    if not description:   # a task, epic or initiative is a full description (CONCEPT-0136), never a one-liner
+        from core.projects import ticket_body  # noqa: PLC0415
+        description = (ticket_body.render(title, dod) if kind == "task" else
+                       ticket_body.render_epic(title, initiative=pid) if kind == "epic" else
+                       ticket_body.render_initiative(title))
     if description:
         args.append(f"--body={description}")
     if assignee:   # ADR-2337: a KB card's assignee is a member of that KB, set by `kb new --assignee` atomically

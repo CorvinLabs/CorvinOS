@@ -34,7 +34,7 @@ from typing import Any, Optional
 
 from core.paths.tenant import corvin_home
 from core.projects import fragments as F
-from core.projects import kb_layout, manifest, registry
+from core.projects import kb_layout, manifest, registry, ticket_body
 from core.projects.fsutil import UnsafePath, dirent_is_junction, is_link, passes_link
 from core.task_tracking import service as _tt
 
@@ -926,10 +926,13 @@ def _runner(tenant_id: str, root: Path):
                 if rc != 0 or not isinstance(out, dict):
                     raise ProjectsError(f"kb {a[0]} {a[1] if len(a) > 1 else ''} failed: {str(out)[:200]}")
                 return out
-            ini = kb("new", "initiative", f"--title={op.args['initiative']}")
-            epic = kb("new", "epic", f"--title={op.args['epic']}", f"--initiative={ini['id']}")
+            ini = kb("new", "initiative", f"--title={op.args['initiative']}",
+                     f"--body={ticket_body.render_initiative(op.args['initiative'])}")
+            epic = kb("new", "epic", f"--title={op.args['epic']}", f"--initiative={ini['id']}",
+                      f"--body={ticket_body.render_epic(op.args['epic'], initiative=str(ini['id']))}")
             for t in op.args.get("tasks", []):
-                kb("new", "task", f"--title={t['title']}", f"--epic={epic['id']}", f"--dod={t['dod']}")
+                kb("new", "task", f"--title={t['title']}", f"--epic={epic['id']}", f"--dod={t['dod']}",
+                   *([f"--body={t['body']}"] if t.get("body") else []))
         else:  # pragma: no cover - the engine only emits the closed set
             raise ProjectsError(f"unknown action {op.action!r}")
     return run

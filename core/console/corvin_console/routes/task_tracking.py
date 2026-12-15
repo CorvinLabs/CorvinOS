@@ -459,6 +459,14 @@ def post_kb_assign(item_id: str, body: KbAssignBody,
                  actor=_ACTOR, sid_fingerprint=rec.sid_fingerprint)
 
 
+@router.get("/items/{item_id}/kb-body")
+def get_kb_body(item_id: str, rec: Annotated[session_auth.SessionRecord, Depends(require_session)]) -> dict:
+    """The full description (Markdown body) of a KB card - initiative, epic or task - read from its knowledge-base file."""
+    from .. import kb_team  # noqa: PLC0415
+
+    return _call(kb_team.body, rec.tenant_id, item_id)
+
+
 @router.get("/items/{item_id}/kb-history")
 def get_kb_history(item_id: str, rec: Annotated[session_auth.SessionRecord, Depends(require_session)]) -> dict:
     """Who changed what and when on a KB card (its audited KB records; logins resolved at read time)."""

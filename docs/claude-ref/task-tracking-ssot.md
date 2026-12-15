@@ -334,6 +334,13 @@ are `I-02..I-04`), `POST …/import` answers **410**, and the 37 board items it 
 were archived "moved into the knowledge base: <id>". Work items are authored only with
 `kb new` and moved only with `kb task` / a board drag (`/kb-transition`).
 
+**Full descriptions, not one-liners (2026-12-15):** a task, epic or initiative is a ticket a human can read:
+summary, context, scope, definition of done, acceptance criteria (Given/When/Then with proof), links and open
+questions, in English. `core/projects/ticket_body.py` builds that body for every item created without one -
+console `create_item` and the project templates' `kb_seed` (a fragment seed task may carry its own `body:`).
+Nothing is invented: unknowns are listed under "Open questions". Existing Corvin-Knowledge items were enriched
+from their frontmatter, epics, linked ADRs and commits.
+
 ## Hardening (adversarial review 2026-10-03)
 
 - **Projector states:** `ok` · `blocked` (red KB — the last good projection stays; ONE

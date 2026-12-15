@@ -235,6 +235,38 @@ class KbTeamMembersE2E(unittest.TestCase):
             ok, problems = se.verify_chain(home / "tenants" / "_default" / "global" / "forge" / "audit.jsonl")
             self.assertTrue(ok, problems)
 
+    def test_a_card_opens_with_its_full_description_from_the_kb_file(self):
+        """The task board's detail view reads the item's whole Markdown body (initiative, epic and task) through
+        ``GET /items/{id}/kb-body`` - ``kb export`` carries no body, so this is the only path that shows it."""
+        with _sandbox(self.tmp) as (client, csrf, home, _):
+            h = {"X-CSRF-Token": csrf}
+            self.assertEqual(client.post(f"{_URL}/kb/sync", headers=h).json()["state"], "ok")
+            # a task made through the console without a description gets a full ticket, not a one-liner
+            epic_card = self._card(client, self.epic["uid"])
+            r = client.post(f"{_URL}/items", json={"kind": "task", "title": "Console made", "parent_id": epic_card["id"]},
+                            headers=h)
+            self.assertEqual(r.status_code, 201, r.text)
+            made = r.json()["id"]
+            r = client.post(f"{_URL}/items", json={"kind": "initiative", "title": "Console initiative"}, headers=h)
+            self.assertEqual(r.status_code, 201, r.text)
+            made_ini = r.json()["id"]
+            r = client.post(f"{_URL}/items", json={"kind": "epic", "title": "Console epic", "parent_id": made_ini}, headers=h)
+            self.assertEqual(r.status_code, 201, r.text)
+            made_epic = r.json()["id"]
+            for card_id, must in ((made, ("## Summary", "## Definition of Done", "## Acceptance criteria", "## Open questions")),
+                                  (made_epic, ("## Goal", "## Definition of Done", "## Acceptance criteria")),
+                                  (made_ini, ("## Goal", "## Definition of Done", "## Success criteria")),
+                                  (epic_card["id"], ("## Goal",)),               # made outside the console: its own body
+                                  (self._card(client, self.ini["uid"])["id"], ("# I-01",))):
+                r = client.get(f"{_URL}/items/{card_id}/kb-body")
+                self.assertEqual(r.status_code, 200, r.text)
+                body = r.json()
+                for section in must:
+                    self.assertIn(section, body["body"])
+                self.assertFalse(body["body"].startswith("---"), "frontmatter must not be part of the shown description")
+                self.assertTrue(body["path"].startswith("kb/") and not body["truncated"], body)
+            self.assertEqual(client.get(f"{_URL}/items/does-not-exist/kb-body").status_code, 404)
+
     def test_a_non_loopback_api_override_is_refused(self):
         with _sandbox(self.tmp) as (client, csrf, _home, _):
             h = {"X-CSRF-Token": csrf}

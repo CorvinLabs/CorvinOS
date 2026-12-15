@@ -370,6 +370,39 @@ describe("Tasks page", () => {
     expect(await within(drawer).findByText(/changed elsewhere/)).toBeTruthy();
   });
 
+  it("opens an initiative, an epic and a task with their full knowledge-base description", async () => {
+    const kbItems: Item[] = [
+      item("kini", { kind: "initiative", title: "KB initiative", external_ref: "kb:01INI", child_ids: ["kepic"] }),
+      item("kepic", { kind: "epic", parent_id: "kini", title: "KB epic", external_ref: "kb:01EPIC", child_ids: ["ktask"] }),
+      item("ktask", { parent_id: "kepic", title: "KB task", external_ref: "kb:01TASK" }),
+    ];
+    const asked: string[] = [];
+    const BODY: Record<string, string> = {
+      kini: "## Goal\nShip the initiative.\n\n## Success criteria\n1. It is shipped.",
+      kepic: "## Goal\nShip the epic.\n\n## Acceptance criteria\n1. Given x, then y.",
+      ktask: "## Summary\nDo the task.\n\n## Definition of Done\n- [ ] it is done",
+    };
+    server.use(
+      http.get("/v1/console/task-tracking/items", () => HttpResponse.json({ ...LIST, items: kbItems })),
+      http.get("/v1/console/task-tracking/items/:id", ({ params }) => HttpResponse.json(DETAIL(kbItems.find((x) => x.id === params.id)!))),
+      http.get("/v1/console/task-tracking/items/:id/kb-body", ({ params }) => {
+        asked.push(String(params.id));
+        return HttpResponse.json({ id: "X-1", type: "task", title: "t", status: "open", path: `kb/${params.id}.md`, truncated: false,
+          body: BODY[String(params.id)], links: [], backlinks: [], children: [] });
+      }),
+      http.get("/v1/console/task-tracking/items/:id/kb-history", () => HttpResponse.json({ history: [] })),
+    );
+    const want: [string, string][] = [["kini", "Ship the initiative."], ["kepic", "Ship the epic."], ["ktask", "Do the task."]];
+    for (const [id, text] of want) {
+      const { unmount } = renderIt(`/app/initiatives?item=${id}`);
+      const drawer = await screen.findByTestId("detail-drawer", {}, { timeout: 5000 });
+      const section = await within(drawer).findByTestId("kb-body", {}, { timeout: 5000 });
+      expect(await within(section).findByText(text, {}, { timeout: 5000 })).toBeTruthy();
+      unmount();
+    }
+    expect(asked).toEqual(["kini", "kepic", "ktask"]);   // the detail view really calls the endpoint, once per opened item
+  });
+
   it("offers the import on an empty store instead of sample data", async () => {
     let imported = 0;
     server.use(
