@@ -252,6 +252,10 @@ exit 1
 """,
     )
     os.symlink(fakebin / "uv", fakehome / ".local" / "bin" / "uv")
+    # install.sh asks systemd/logind about the user manager and linger: these runs must never reach the
+    # real ones (a test once restarted a live console and switched linger on). A machine without systemd:
+    _write_stub(fakebin / "systemctl", "exit 1")
+    _write_stub(fakebin / "loginctl", "exit 1")
 
     editable_dir = tmp_path / "editable-target"
     editable_dir.mkdir()

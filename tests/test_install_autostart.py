@@ -48,7 +48,7 @@ echo "systemctl $*" >> "$S/calls.log"
 cmd="$1"; [ $# -gt 0 ] && shift
 U="$HOME/.config/systemd/user"
 case "$cmd" in
-  show-environment) exit 0 ;;
+  show-environment) if [ -e "$S/user_manager_needs_linger" ] && [ "$(cat "$S/linger" 2>/dev/null)" != yes ]; then echo "Failed to connect to bus" >&2; exit 1; fi; exit 0 ;;
   cat) [ -f "$U/$1" ] && { cat "$U/$1"; exit 0; }; exit 1 ;;
   is-enabled) if [ -e "$S/enabled/$1" ]; then cat "$S/enabled/$1"; exit 0; else echo disabled; exit 1; fi ;;
   is-active) if [ -e "$S/active/$1" ]; then echo active; exit 0; else echo inactive; exit 3; fi ;;
@@ -60,11 +60,13 @@ esac
 
 LOGINCTL = r'''
 S="$HOME/sysd"; mkdir -p "$S"
-echo "loginctl $*" >> "$S/calls.log"
+echo "loginctl $*${SUDO_STUB:+ (sudo)}" >> "$S/calls.log"
 case "$1" in
   list-users) exit 0 ;;
   show-user) echo "Linger=$(cat "$S/linger" 2>/dev/null || echo no)"; exit 0 ;;
-  enable-linger) echo yes > "$S/linger"; exit 0 ;;
+  enable-linger)
+    if [ -e "$S/refuse_linger" ] && [ -z "$SUDO_STUB" ]; then echo "Failed to enable linger: Access denied" >&2; exit 1; fi
+    echo yes > "$S/linger"; exit 0 ;;
 esac
 exit 0
 '''
@@ -103,11 +105,18 @@ class Box:
         _stub(self.fakebin / "curl", 'for a in "$@"; do case "$a" in *healthz*) exit 0;; */console/) printf 200; exit 0;; esac; done\nexit 1')
         _stub(self.fakebin / "corvinos-serve", "exit 0")
         _stub(self.fakebin / "corvin-install", CORVIN_INSTALL)
-        if systemd:
-            _stub(self.fakebin / "systemctl", SYSTEMCTL)
-            _stub(self.fakebin / "loginctl", LOGINCTL)
+        # systemctl/loginctl are ALWAYS stubs: the real ones would reach the operator's own user manager
+        # (2026-12-15: an unstubbed run restarted a live console and switched linger on). Without systemd
+        # they fail like a machine that has none.
+        _stub(self.fakebin / "systemctl", SYSTEMCTL if systemd else "echo 'systemctl: no systemd here (test stub)' >&2; exit 1")
+        _stub(self.fakebin / "loginctl", LOGINCTL if systemd else "exit 1")
+        # sudo -n: passwordless here; the stub marks the call so a refused loginctl is allowed through
+        _stub(self.fakebin / "sudo", '[ "$1" = -n ] && shift; SUDO_STUB=1 exec "$@"')
         self.unitdir = self.home / ".config" / "systemd" / "user"
         self.sysd = self.home / "sysd"
+        for tool in ("systemctl", "loginctl", "launchctl"):
+            hit = shutil.which(tool, path=self.env()["PATH"])
+            assert hit is None or hit.startswith(str(self.fakebin)), f"{tool} would resolve to the real {hit}"
 
     # -- state ------------------------------------------------------------------------------
     def unit(self, name: str = "corvin-webui.service", *, install: bool = True, enabled: str | None = "enabled") -> Path:
@@ -134,7 +143,7 @@ class Box:
     # -- running ----------------------------------------------------------------------------
     def env(self) -> dict:
         return {"PATH": f"{self.fakebin}:/usr/bin:/bin", "HOME": str(self.home), "NO_COLOR": "1",
-                "XDG_STATE_HOME": str(self.state), "TMPDIR": str(self.tmp)}
+                "XDG_STATE_HOME": str(self.state), "TMPDIR": str(self.tmp), "XDG_RUNTIME_DIR": str(self.tmp / "run")}
 
     def run(self, *args: str, timeout: int = 120) -> subprocess.CompletedProcess:
         return subprocess.run(["/bin/sh", str(INSTALL_SH), *args, "--editable", str(self.ck)], cwd=REPO, env=self.env(),
@@ -235,6 +244,25 @@ def test_bridge_units_are_reported_never_forced_and_foreign_units_are_never_touc
     assert box.enabled_state("corvin-voice-bridge-adapter.service") == "disabled"
     assert box.enabled_state("somebody-else.service") == "disabled"
     assert not [x for x in box.calls() if "somebody-else" in x and "enable" in x]
+
+
+def test_a_user_manager_that_is_not_running_is_started_through_linger_before_units_are_registered(box: Box) -> None:
+    """su / cron / ssh without a session: `systemctl --user` has no bus until linger starts the manager
+    (the chaos scenario linger_off took the manager away exactly like this)."""
+    box.sysd.mkdir(parents=True, exist_ok=True)
+    (box.sysd / "user_manager_needs_linger").write_text("", encoding="utf-8")
+    box.linger(False)
+    rc, c, out = box.check()
+    assert c["svc.systemd"][0] == "SKIP", out                       # --check reports, it never starts anything
+    assert not [x for x in box.calls() if "enable-linger" in x]
+    p = box.run()
+    assert p.returncode == 0, p.stdout
+    calls = box.calls()
+    assert "systemd user manager (started through linger)" in p.stdout
+    assert any("enable-linger" in x for x in calls)
+    assert not (box.home / ".config" / "autostart" / "corvin-webui.desktop").exists(), "no XDG fallback beside systemd"
+    assert (box.unitdir / "corvin-webui.service").is_file() and box.enabled_state() == "enabled"
+    assert "systemd user unit, enabled, with linger" in p.stdout
 
 
 def test_a_healthy_install_is_left_exactly_as_it_is(box: Box) -> None:
@@ -348,3 +376,28 @@ def test_the_plist_corvin_install_generates_is_one_the_check_calls_autostart(box
     _, c, out = box.check()
     assert c["svc.launchd_plist"][0] == "PASS" and "RunAtLoad + KeepAlive" in c["svc.launchd_plist"][1], out
     assert c["svc.launchd_enabled"][0] == "PASS" and c["svc.launchd_loaded"][0] == "PASS", out
+
+
+def test_a_refused_linger_is_named_with_the_command_and_not_escalated_by_a_normal_run(box: Box) -> None:
+    """Polkit refuses linger for a user without a session on some hosts: the normal run must say what to
+    run (it does not escalate on its own), and the user manager stays down."""
+    box.sysd.mkdir(parents=True, exist_ok=True)
+    (box.sysd / "user_manager_needs_linger").write_text("", encoding="utf-8")
+    (box.sysd / "refuse_linger").write_text("", encoding="utf-8")
+    box.linger(False)
+    p = box.run()
+    assert "Linger is off and the systemd user manager is not running" in p.stdout, p.stdout
+    assert "sudo loginctl enable-linger" in p.stdout
+    assert not [x for x in box.calls() if "(sudo)" in x], box.calls()
+
+
+def test_repair_escalates_linger_through_sudo_n_only(box: Box) -> None:
+    box.sysd.mkdir(parents=True, exist_ok=True)
+    (box.sysd / "user_manager_needs_linger").write_text("", encoding="utf-8")
+    (box.sysd / "refuse_linger").write_text("", encoding="utf-8")
+    box.linger(False)
+    p = box.run("--repair")
+    assert p.returncode == 0, p.stdout
+    assert any("enable-linger" in x and x.endswith("(sudo)") for x in box.calls()), box.calls()
+    assert (box.sysd / "linger").read_text().strip() == "yes"
+    assert "systemd user manager (started through linger)" in p.stdout

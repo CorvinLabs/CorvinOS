@@ -297,7 +297,7 @@ SC = [
     Sc("unit_binary_missing", 'sed -i "s#^ExecStart=\\"[^\\"]*\\"#ExecStart=\\"/nonexistent/python\\"#" "$U/corvin-webui.service"; systemctl --user daemon-reload; systemctl --user restart corvin-webui.service; true', ["svc.webui_unit"], live=True),
     Sc("unit_wrong_corvin_home", 'sed -i "s#CORVIN_HOME=[^\\"]*#CORVIN_HOME=/tmp/wrong-home#" "$U/corvin-webui.service"; systemctl --user daemon-reload; true', ["svc.webui_unit"], live=True),
     Sc("webui_disabled", 'systemctl --user disable corvin-webui.service', ["svc.webui_enabled"], live=True),
-    Sc("linger_off", 'loginctl disable-linger "$(id -un)" 2>/dev/null || sudo -n loginctl disable-linger "$(id -un)"', ["svc.linger"], live=True),
+    Sc("linger_off", 'loginctl disable-linger "$(id -un)" 2>/dev/null || sudo -n loginctl disable-linger "$(id -un)"', ["svc.linger"], live=True, how="repair"),
     Sc("webui_unit_without_install_section", 'sed -i "/^\\[Install\\]/,\\$d" "$U/corvin-webui.service"; systemctl --user daemon-reload', ["svc.webui_enabled"], live=True),
     Sc("webui_stopped", 'systemctl --user stop corvin-watchdog.service corvin-webui.service', ["svc.webui_active", "http.console"]),
     Sc("tenant_yaml_mode_0664", 'mkdir -p "$CH/tenants/_default/global"; printf "spec:\\n  web_chat: {}\\n" > "$CH/tenants/_default/global/tenant.corvin.yaml"; chmod 664 "$CH/tenants/_default/global/tenant.corvin.yaml"', ["home.tenant_yaml"], live=True),

@@ -372,8 +372,39 @@ $_curl_hint"
 # ─────────────────────────────────────────────────────────────────────────────
 REPAIRED=""
 _repaired() { REPAIRED="${REPAIRED:+$REPAIRED, }$1"; }
+# Linger for the current user. Polkit refuses it for a user without a session on some hosts; only
+# --repair escalates, with `sudo -n` and only when that needs no password (the same rule as ownership).
+_linger_on_me() {
+    _ck_to 30 loginctl enable-linger "$(id -un)" >/dev/null 2>&1 && return 0
+    if [ "$MODE" = "repair" ] && command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null \
+        && sudo -n loginctl enable-linger "$(id -un)" >/dev/null 2>&1; then return 0; fi
+    return 1
+}
 if [ "$MODE" = "repair" ]; then echo "  Mode: --repair (rebuild whatever is unhealthy; configs are backed up first)"; fi
 _load_checks
+# A systemd machine whose user manager is NOT running (nobody holds a session: su, cron, a fresh
+# ssh without PAM) answers every `systemctl --user` with "no bus"; without it no unit can be
+# registered. Linger (which the console needs anyway) starts the manager - found with the
+# chaos scenario linger_off, where turning linger off took the manager away mid-install.
+# `systemctl --user` finds the bus through XDG_RUNTIME_DIR (/run/user/<uid>, which a running manager creates).
+if [ "$(uname -s 2>/dev/null)" = Linux ] && command -v systemctl >/dev/null 2>&1 \
+   && command -v loginctl >/dev/null 2>&1 && ! _ck_have_systemd && _ck_to 10 loginctl list-users >/dev/null 2>&1; then
+    [ -d "/run/user/$(id -u)" ] && export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+    if _linger_on_me; then
+        _um_i=0
+        while [ "$_um_i" -lt 15 ]; do
+            # the runtime dir is created by the manager itself, so it is looked for on every pass
+            [ -d "/run/user/$(id -u)" ] && export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+            _ck_have_systemd && break
+            _um_i=$((_um_i + 1)); sleep 1
+        done
+        if _ck_have_systemd; then _repaired "systemd user manager (started through linger)"
+        else printf '  %s Linger is on, but the systemd user manager did not start within 15 s - the units are registered at the next run.\n' "$(_yellow '⚠')"; fi
+    else
+        printf '  %s Linger is off and the systemd user manager is not running: units cannot be registered. Run: %s\n' \
+            "$(_yellow '⚠')" "$(_bold "sudo loginctl enable-linger $(id -un)")"
+    fi
+fi
 echo "  Checking the current state ..."
 CK_ONLY_PROBLEMS=1
 set +e
@@ -623,7 +654,7 @@ if [ "$NEED_PERMS" = 1 ]; then _fix_perms; fi
 # provisioning below, which rewrites the unit / LaunchAgent. Backups first.
 if [ "$NEED_LINGER" = 1 ]; then
     _lg_user="$(id -un 2>/dev/null)"
-    if _ck_to 30 loginctl enable-linger "$_lg_user" >/dev/null 2>&1; then
+    if _linger_on_me; then
         _repaired "linger (the console now starts at boot, before any login)"
     else
         printf '  %s Could not enable linger automatically - without it the console only starts after a login. Run: %s\n' \
