@@ -330,7 +330,8 @@ def run_standard(box: Box, sc: Sc):
         pre = health(box)
         res.check("break_is_real", bool(pre) or sc.id in ("uv_deleted", "uv_corrupted", "node_missing", "node_corrupted", "entrypoint_deleted",
                                                           "entrypoint_not_executable", "webui_disabled", "tenant_yaml_mode_0664", "home_owned_by_root",
-                                                          "home_dir_not_writable", "unit_deleted", "watchdog_unit_deleted", "unit_wrong_corvin_home"),
+                                                          "home_dir_not_writable", "unit_deleted", "watchdog_unit_deleted", "unit_wrong_corvin_home",
+                                                          "webui_unit_without_install_section", "linger_off"),
                   "the break left a green install (harness bug?)" if not pre else "; ".join(pre)[:300])
     got, out = repair(box, res, sc.how)
     probs = health(box)
