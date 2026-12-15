@@ -59,9 +59,36 @@ export function accessOf(p: { assistant_access?: Access }): Access {
   return p.assistant_access === "write" ? "write" : "read";
 }
 
+/** What the API says about one project's access; `builtin` and `write_withheld` are Corvin itself's (ADR-2348). */
+export interface AccessSubject { assistant_access?: Access; builtin?: boolean; write_withheld?: string | null }
+
+/** Corvin's own knowledge base with write access: the backend denies the file tools every typed entry (builtin.kb_control_rules), so
+ *  "may create and change files" would be false there - the same sentence as the API's attach note (builtin.attach_note). */
+export const KB_WRITE_SENTENCE =
+  "The assistant can create and change notes and files outside the knowledge base's typed folders; decisions, concepts, ideas, plans, "
+  + "reviews and tasks - and every status - change only through the knowledge base's own engine (kb.py), as an agent under its autonomy rules.";
+
+/** The knowledge base's engine owns the entries: true for Corvin itself while it has write access (driven by the API's `builtin`). */
+export function engineOwnsEntries(p: AccessSubject): boolean {
+  return !!p.builtin && accessOf(p) === "write";
+}
+
 /** What "Use in a chat" says the assistant may do there - from the project's own access, never a fixed sentence (REVIEW-0067 M3). */
-export function chatAccessSentence(p: { assistant_access?: Access }): string {
+export function chatAccessSentence(p: AccessSubject): string {
+  if (engineOwnsEntries(p)) return KB_WRITE_SENTENCE;
+  if (p.builtin && p.write_withheld) return `The assistant can read the knowledge base but not change its files: ${p.write_withheld}.`;
   return accessOf(p) === "write" ? "The assistant may create and change files in the project." : "The assistant can read the project but not change its files.";
+}
+
+/** The access badge's short label and hover text for this project. */
+export function accessMeta(p: AccessSubject): { label: string; short: string; hint: string } {
+  if (engineOwnsEntries(p)) {
+    return { label: "Assistant can edit notes", short: "Edits notes", hint: KB_WRITE_SENTENCE };
+  }
+  if (p.builtin && p.write_withheld) {
+    return { ...ACCESS_META.read, hint: `Corvin can read its knowledge base but not change its files: ${p.write_withheld}.` };
+  }
+  return ACCESS_META[accessOf(p)];
 }
 
 /** The backend rule (attachment.spawn_parts): a feature's MCP tools are handed to an attached chat only with write access. */
@@ -129,8 +156,8 @@ export function presentValues(list: ProjectSummary[]): { roles: Role[]; classes:
 }
 
 /** One line for a place with no room for badges (the chat button): "Internal · read only". */
-export function badgeLine(p: { classification?: DataClass; assistant_access?: Access }): string {
-  return `${CLASS_META[classOf(p)].label} · ${accessOf(p) === "read" ? "read only" : "can edit"}`;
+export function badgeLine(p: { classification?: DataClass } & AccessSubject): string {
+  return `${CLASS_META[classOf(p)].label} · ${accessOf(p) === "read" ? "read only" : engineOwnsEntries(p) ? "edits notes" : "can edit"}`;
 }
 
 /** The server answers 409 `confirmation_required` when a change lowers protection; that is a question, not an error. */

@@ -121,6 +121,11 @@ export function ProjectMenu({ sid, streaming }: { sid: string; streaming: boolea
               Attached, but not sent to the assistant right now: {att.data.withheld}
             </p>
           )}
+          {pid && att.data?.write_withheld && (
+            <p role="status" className="rounded border border-amber-600/40 p-2 text-xs" data-testid="project-menu-write-withheld">
+              The assistant reads only in this chat: {att.data.write_withheld}.
+            </p>
+          )}
           {pid && att.data?.tools_withheld && (
             <p role="status" className="rounded border border-amber-600/40 p-2 text-xs" data-testid="project-menu-tools">
               This project's tools are not given to this chat. They reach a chat only when the assistant may edit files.{" "}
@@ -147,7 +152,7 @@ export function ProjectMenu({ sid, streaming }: { sid: string; streaming: boolea
                 <span className="min-w-0 flex-1 space-y-1">
                   <span className="block truncate font-medium">{p.title ?? p.id}</span>
                   {(p.builtin || roleLabel(p.role)) && <span className="block text-xs text-muted-foreground">{p.builtin ? "Built in - Corvin's own knowledge" : roleLabel(p.role)}</span>}
-                  <span className="flex flex-wrap gap-1"><ClassBadge cls={classOf(p)} /><AccessBadge access={accessOf(p)} />
+                  <span className="flex flex-wrap gap-1"><ClassBadge cls={classOf(p)} /><AccessBadge access={accessOf(p)} subject={p} />
                     {(() => { const w = whereLabel(p, list.data ?? {}); return w.kind === "builtin" ? null : <StorageBadge kind={w.kind} title={p.display_path || p.path} />; })()}</span>
                 </span>
               </label>

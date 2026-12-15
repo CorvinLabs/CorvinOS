@@ -78,7 +78,7 @@ function ProjectCard({ p, where, selected, onSelect, templates }: { p: ProjectSu
           <div className="flex flex-wrap items-center gap-1.5" aria-label="Role and protection" data-testid="project-protection">
             {roleLabel(p.role) && <span className="text-xs font-medium" data-testid="project-role">{roleLabel(p.role)}</span>}
             <ClassBadge cls={classOf(p)} />
-            <AccessBadge access={accessOf(p)} />
+            <AccessBadge access={accessOf(p)} subject={p} />
           </div>
         )}
         {chips.length > 0 && (

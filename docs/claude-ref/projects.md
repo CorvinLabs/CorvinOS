@@ -1559,7 +1559,9 @@ concept, `--link inspired_by=CONCEPT-…`, or kb.py refuses it - A1_incomplete_d
 concept, idea or plan - that is done by a human or outside the chat; the chat's proposals and longer text go into notes.
 The chat's prompt block comes from `builtin.chat_guidance` (`chat_runtime._attached_project_block`); the "Use in a chat" note
 of `POST /corvin/attach` is `builtin.attach_note()` (notes and untyped files are editable, typed entries and every status only via kb.py)
-instead of the generic "Its file tools can create and change the project's files". **The commands are written so the L10 path
+instead of the generic "Its file tools can create and change the project's files"; the console says the same, driven by the API's
+`builtin` / `write_withheld` fields, never the id (`web-next/src/pages/projects/roles.ts`: `chatAccessSentence`, `accessMeta`,
+`badgeLine` "edits notes", the AccessBadge hover; the chat menu shows `write_withheld`; proof `tests/unit/projects-builtin-access.test.tsx`). **The commands are written so the L10 path
 gate's pin matches** (`builtin.kb_commands`): unquoted (the gate compares the named script to the pinned path as a plain string, a
 quote is part of it - `shlex.quote` made every command a refusal on Windows and for a path with a space) and with forward slashes on
 Windows (`C:/...`, which `_pin_key` maps to the pinned `C:\...`); the interpreter is `builtin.python_cmd()` - `python` on Windows

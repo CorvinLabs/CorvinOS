@@ -33,11 +33,18 @@ export interface ProjectSummary {
   active?: string[];
   /** docs/kb exists. */
   kb?: boolean;
-  /** Corvin itself: a built-in project that can only be looked at (CONCEPT-0129). */
+  /** Corvin itself: a built-in project (CONCEPT-0129). Its protection is fixed (internal, write - ADR-2348): the assistant may write
+   *  notes and untyped files; typed entries and every status change only through the knowledge base's engine (kb.py). */
   builtin?: boolean;
   role?: Role | "";
   classification?: DataClass;
   assistant_access?: Access;
+  /** Corvin itself only: why write access is withheld right now (its deny rules cannot be written exactly), else null. */
+  write_withheld?: string | null;
+  /** False when the project cannot be attached to a chat now; `reason` says why. */
+  attachable?: boolean;
+  /** Corvin itself, before its knowledge base exists: what is missing (install_plugin, enable_plugin, kb_creating ...). */
+  hint?: string;
   /** Where the folder lives: in the Corvin workspace, in a folder of the user's own, or Corvin itself. */
   storage?: Storage | "trashed";
   /** The path shortened for display (`Corvin workspace › alpha`, `~/code/alpha`, `D:\work\alpha`); `path` is the full one. */
@@ -311,6 +318,8 @@ export interface ChatAttachment {
   session_id: string; project_id: string | null; title: string | null; withheld?: string | null;
   /** A feature with tools is on, but the assistant reads only: the chat gets none of them. */
   tools_withheld?: boolean;
+  /** Corvin itself: why the chat reads only although its access is write. */
+  write_withheld?: string | null;
 }
 
 /** Which project (if any) one console chat is attached to. */

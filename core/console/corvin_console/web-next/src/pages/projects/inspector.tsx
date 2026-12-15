@@ -106,7 +106,7 @@ export default function ProjectInspectorPage() {
           {d.state === "ok" && (
             <div className="mt-1 flex flex-wrap items-center gap-1.5" data-testid="inspector-protection">
               {roleLabel(d.role) && <span className="text-xs font-medium">{roleLabel(d.role)}</span>}
-              <ClassBadge cls={classOf(d)} /><AccessBadge access={accessOf(d)} />
+              <ClassBadge cls={classOf(d)} /><AccessBadge access={accessOf(d)} subject={d} />
             </div>
           )}
         </div>

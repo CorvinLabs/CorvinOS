@@ -2,7 +2,7 @@
 import { Building2, Eye, Folder, FolderCog, FolderTree, Globe, Lock, Pencil, ShieldAlert } from "lucide-react";
 import type { Access, DataClass } from "@/lib/api/projects";
 import { WHERE_LABEL, type WhereKind } from "./encodings";
-import { ACCESS_META, CLASS_META } from "./roles";
+import { ACCESS_META, CLASS_META, accessMeta, type AccessSubject } from "./roles";
 
 const SHAPE = { globe: Globe, building: Building2, lock: Lock, shield: ShieldAlert } as const;
 const TONE = {
@@ -22,8 +22,9 @@ export function ClassBadge({ cls }: { cls: DataClass }) {
   );
 }
 
-export function AccessBadge({ access }: { access: Access }) {
-  const m = ACCESS_META[access];
+/** `subject` (the project as the API sent it) gives Corvin itself its accurate label; without it the generic one for `access`. */
+export function AccessBadge({ access, subject }: { access: Access; subject?: AccessSubject }) {
+  const m = subject ? accessMeta({ ...subject, assistant_access: access }) : ACCESS_META[access];
   const Icon = access === "read" ? Eye : Pencil;
   return (
     <span className="inline-flex items-center gap-1 whitespace-nowrap rounded-full border border-border px-2 py-0.5 text-[11px] text-muted-foreground"
