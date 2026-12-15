@@ -62,6 +62,7 @@ from fastapi import APIRouter, Body, Depends, HTTPException
 from .. import audit as console_audit
 from .. import auth as session_auth
 from .. import feature_flags as _feature_flags
+from .. import plugin_panel_surface as _plugin_panel_surface
 from ..deps import require_csrf, require_session
 from . import marketplace_resolve as _resolve
 
@@ -446,6 +447,7 @@ def _run_install(
     _phase(5)
     try:
         _lifecycle(rec.tenant_id).install(record, installed_by="console")
+        _plugin_panel_surface.publish(rec.tenant_id, record.plugin_id, plugin_dir)
     except LifecycleDisabled:
         return _fail(
             "runtime plugin changes are switched off — enable "
@@ -752,6 +754,7 @@ async def update_plugin(
     except Exception as exc:  # noqa: BLE001
         _audit(rec, "marketplace.update_failed", plugin_id)
         raise HTTPException(status_code=_mutation_status(exc), detail=_mutation_detail(exc)) from exc
+    _plugin_panel_surface.publish(rec.tenant_id, updated.plugin_id, plugin_dir)
     _audit(rec, "marketplace.update", plugin_id)
     return {"status": "completed", "plugin_id": plugin_id, "registry_id": updated.plugin_id,
             "enabled": updated.enabled, **outcome}
@@ -770,6 +773,7 @@ async def uninstall_plugin(
     registry_id = _registry_id_or_400(plugin_id)
     try:
         _lifecycle(rec.tenant_id).uninstall(registry_id)
+        _plugin_panel_surface.retract(rec.tenant_id, registry_id)
     except Exception as exc:  # noqa: BLE001
         raise HTTPException(status_code=_mutation_status(exc), detail=_mutation_detail(exc)) from exc
     _audit(rec, "marketplace.uninstall", plugin_id)

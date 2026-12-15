@@ -1151,8 +1151,16 @@ exists, so a clone next to CorvinOS makes the plugins available on that machine 
   stays. Proof: `tests/unit/manifest-plugin-panel.test.tsx`, `console-manifest-refresh.test.tsx`,
   `web-next/tests/e2e/plugin-panel-sidebar.spec.ts`.
 - a private plugin's `console_panel` reaches the sidebar exactly like a marketplace plugin's: on enable, in its
-  `group`, as the generic plugin inspector unless it declares another element kind. A custom panel UI waits for
-  the sandboxed mount of ADR-2189; do not declare `element_kind: iframe` before that.
+  `group`, as the generic plugin inspector unless it declares another element kind or ships its own page.
+- **A plugin's own panel page (2026-12-16).** A plugin that ships `panel/surface.yaml` (`entry:` = one HTML file inside
+  `panel/`, at most 256 KiB, no symlink, no path separator) gets that page published into the tenant's generated-panel
+  store as `plugin-<slug>` when it is installed or updated (`marketplace_install` install/update, `corvin_console/
+  plugin_panel_surface.py`), and its `console_panel` is declared `element_kind: iframe` with
+  `src: /v1/console/panels/plugin-<slug>/index.html` unless the manifest already names an element kind. The existing panel
+  route serves it with `Content-Security-Policy: sandbox allow-scripts` and the SPA mounts it in the same sandboxed
+  `PanelHost` as chat-built panels (never `allow-same-origin`). The copy has no `meta.json`, so `GET /panels` does not
+  list it a second time. Both uninstall routes remove it. A bad declaration costs the plugin its panel (the generic
+  inspector stays), never the install. Proof: `core/console/tests/test_plugin_panel_surface_e2e.py`.
 Private plugins do not appear in the browse list (the index is public); they are installed by index id
 (`POST /v1/console/api/v1/marketplace/plugins/plugin:<tier>-<category>-<name>/install`).
 Proof: `core/console/tests/test_adr_2331_private_plugin_sources_e2e.py`.

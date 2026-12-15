@@ -291,7 +291,7 @@ def record_from_manifest(manifest: dict, *, plugin_dir: Path) -> "PluginRecord":
         # on uninstall (state.PluginLifecycle._sync_console_panel). Was dropped
         # by this projection until 2026-09-20, so no marketplace-installed
         # plugin could ever put a panel in the sidebar.
-        console_panel=dict(manifest["console_panel"]) if isinstance(manifest.get("console_panel"), dict) else None,
+        console_panel=_declared_console_panel(manifest, plugin_dir),
         # Learning loops the plugin declares (ADR-0906): only entries that pass the schema reach the
         # registry, so a malformed declaration costs the plugin its loop, never the install.
         learning_loops=_declared_learning_loops(manifest),
@@ -299,6 +299,16 @@ def record_from_manifest(manifest: dict, *, plugin_dir: Path) -> "PluginRecord":
         # the plugin directory; an invalid declaration costs the channel, never the install.
         bridge_channel=_declared_bridge_channel(manifest, plugin_dir),
     )
+
+
+def _declared_console_panel(manifest: dict, plugin_dir: Path) -> dict | None:
+    """The manifest's ``console_panel``; an iframe onto the plugin's own page when it ships one (plugin_panel_surface)."""
+    panel = manifest.get("console_panel")
+    if not isinstance(panel, dict):
+        return None
+    from .. import plugin_panel_surface
+
+    return plugin_panel_surface.declare(dict(panel), str(manifest["plugin_id"]), plugin_dir)
 
 
 def _declared_bridge_channel(manifest: dict, plugin_dir: Path) -> dict | None:

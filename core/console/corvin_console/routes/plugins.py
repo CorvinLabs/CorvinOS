@@ -24,6 +24,7 @@ from pydantic import BaseModel, Field, field_validator
 
 from .. import audit as console_audit
 from .. import feature_flags as _feature_flags
+from .. import plugin_panel_surface as _plugin_panel_surface
 from ..deps import require_csrf, require_session
 
 log = logging.getLogger(__name__)
@@ -970,6 +971,7 @@ async def uninstall_plugin(
         _lifecycle(rec.tenant_id).uninstall(plugin_id)
     except Exception as exc:  # noqa: BLE001
         raise _mutation_error(exc) from exc
+    _plugin_panel_surface.retract(rec.tenant_id, plugin_id)
     # The audit trail outlives the plugin (GDPR Art. 30) — say so explicitly, so
     # nobody expects an uninstall to erase history.
     return {"uninstalled": plugin_id, "audit_retained": True}
