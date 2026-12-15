@@ -1537,27 +1537,33 @@ Every mutation (remove, rename, move, settings, features, repair, new video) ans
 and `attachment.spawn_parts` read it, never a registry record; `PUT /corvin/settings` stays 409 `builtin` (it can be neither raised nor
 lowered). Write access lifts the whole-folder deny for the knowledge base's CONTENT. `builtin.kb_control(root)` stays denied to
 Write/Edit/NotebookEdit next to the usual control files: the fixed `builtin.KB_CONTROL` (`scripts/**`, `kb/_meta/**`, `kb/audit.jsonl`,
-`kb/graph/**`, `kb/initiatives/**`, `kb/epics/**`, `kb/tasks/**`, `decisions/**`, `adversarial-reviews/**`, `reviews/**`) plus every
-directory the KB's own `kb/_meta/sources.yaml` maps to a decision, review, initiative, epic or task (lexically inside the KB). These are
-what kb.py alone writes - the engine, governance, audit trail, work items, and the A3 material its autonomy reads (a decision's
-`status`/`risk:` feed human_required, A2 and the human queue; a review's verdict feeds G4 and the human queue). A hand edit of
-`status: done`, `status: accepted`, `risk: []` or a dismissed verdict, committed with git, kept `kb check` green with no audit record and
-no gate (review rounds 1-2). **Trade-off:** the chat creates a decision only as a proposed draft with `kb new decision`; its BODY is
-written by a human or outside the chat, and the chat puts proposals and longer text into notes, ideas, concepts or plans, which stay
-writable (they carry no A3 input: G1/G2 links an agent may create with `kb new` anyway, G4 counts only an audited `kb review close`).
-The chat's prompt block comes from `builtin.chat_guidance` (`chat_runtime._attached_project_block`): create entries and change task
-status only with the KB's own `kb.py`, commit edits of notes/ideas/concepts/plans itself. **The commands are written so the L10 path
+`kb/graph/**`, and every typed directory of the template but notes: `kb/initiatives/**`, `kb/epics/**`, `kb/tasks/**`, `decisions/**`,
+`adversarial-reviews/**`, `reviews/**`, `concepts/**`, `ideas/**`, `implementation-plans/**`, `implementation/**`) plus every directory
+the KB's own `kb/_meta/sources.yaml` maps to ANY entity type but `note` (lexically inside the KB; a type mapped to the KB root denies its
+`*.md`). **What is writable, and why:** notes (`notes/` and any directory mapped to `note`) and untyped folders. A typed entity written
+by hand - `status: accepted`/`done`, `risk: []`, a dismissed verdict, a concept "promoted" from a note - committed with git, is given its
+id/uid by `kb heal` (the projector, actor kb-heal): an A3 promotion the engine refuses the agent, with the attribution laundered and the
+A1 WIP/duplicate checks skipped (review rounds 1-3). So typed entities are created and changed ONLY by kb.py. Measured with the real
+engine (`test_a_hand_written_note_carries_no_a3_effect_through_kb_heal`, and on a clone of Corvin-Knowledge): a hand-written note is healed
+(id/uid), but its `status`, `risk` and supersedes/implements/reviews links change nothing the autonomy reads - the decision keeps its
+status, readiness and realization, `kb check` keeps its count; a note that claims an id of another type (`id: ADR-…`) turns `kb check`
+red (E05, blocking: the board shows the red banner - visible, not a bypass), one that copies an existing note's id is renumbered by heal
+(E06). **Trade-off:** the chat creates every typed entity only as a `kb new` draft; it cannot write or revise the BODY of a decision,
+concept, idea or plan - that is done by a human or outside the chat; the chat's proposals and longer text go into notes.
+The chat's prompt block comes from `builtin.chat_guidance` (`chat_runtime._attached_project_block`). **The commands are written so the L10 path
 gate's pin matches** (`builtin.kb_commands`): unquoted (the gate compares the named script to the pinned path as a plain string, a
 quote is part of it - `shlex.quote` made every command a refusal on Windows and for a path with a space) and with forward slashes on
-Windows (`C:/...`, which `_pin_key` maps to the pinned `C:\...`). A path with whitespace or a shell special character cannot satisfy
-the gate: the prompt then names no kb command and says why (proof: `corvin_operator/voice/hooks/test_path_gate_builtin_chat_commands.py`,
+Windows (`C:/...`, which `_pin_key` maps to the pinned `C:\...`). `builtin._unquoted_ok` withholds only what the shell or the gate's
+`[^\s|;&]+\.py` pattern breaks on - whitespace, quotes, `` ` ``, `$`, `\` on POSIX, ``|;&<>()*?[]{}!#^``, control characters, a
+leading `~`; non-ASCII letters (`/home/jürgen`) and a `~` inside the path (`PROGRA~1`) keep their commands. A withheld path gets no kb
+command, and the prompt says why (proof: `corvin_operator/voice/hooks/test_path_gate_builtin_chat_commands.py`,
 the prompt's exact commands through `path_gate.check`). **The chat's kb commands run as an agent**: `spawn_parts` puts `KB_ACTOR=agent:console-chat`
 (`builtin.CHAT_KB_ACTOR`) into the spawn env and the prompt's commands carry `--actor agent:console-chat`, so autonomy.yaml (A1/A2/A3)
 and the circuit breakers apply - kb.py treats its default actor `kb` as a human. Attribution, not authentication: a command that names
 another actor is not stopped. **What the L10 path gate adds (measured, `test_the_docs_state_what_the_path_gate_protects_in_a_knowledge_base`):**
 in a tenant KB under CORVIN_HOME every `audit.jsonl` (so `kb/audit.jsonl`) and the pinned engine are gated; in the operator's bound KB
 outside CORVIN_HOME (`CORVIN_KB_REPO` / the sibling checkout) only the pinned engine (`scripts/kb.py` and the names that would shadow its
-modules) is gated - there `kb/audit.jsonl`, `kb/_meta/**`, the work items, decisions and reviews are protected only by the file-tool deny rules above, which
+modules) is gated - there `kb/audit.jsonl`, `kb/_meta/**` and every typed directory are protected only by the file-tool deny rules above, which
 do not bind a shell command (ADR-2317 boundary). Attaching it uses the same gates (L34 class + rules text) and per-turn judgement.
 **Before its knowledge base exists** (a fresh install: the Knowledge Graph plugin is provisioned by boot and the projector's first tick runs
 `kb_init.py`) the entry is state `pending`, `attachable: false`, with `reason` + `hint` from `builtin.pending()`: `install_plugin` /

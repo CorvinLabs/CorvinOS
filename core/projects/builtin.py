@@ -22,16 +22,17 @@ CLASSIFICATION = "internal"
 ACCESS = "write"
 #: Paths of the knowledge base (relative to its root) that the assistant's file tools never write, even with write access: the engine the
 #: console executes (scripts/), the governance and baseline files (kb/_meta: autonomy, members, sources, baseline), the KB's own audit
-#: trail, the derived graph, the work items (a hand edit of `status: done` + `completed_at` committed with git kept `kb check` green with
-#: no audit record and no evidence/autonomy gate - review round 1), and the A3 material kb.py's autonomy reads: decisions (status,
-#: `risk:` - human_required / A2 / human queue) and reviews (verdicts - G4, human queue) - review round 2. kb.py is their only writer.
-#: Concepts, ideas, plans and notes stay writable: they carry no A3 input (G1/G2 links an agent may create with `kb new` anyway, G4 counts
-#: only an audited `kb review close`).
+#: trail, the derived graph, and EVERY typed entity directory except notes - work items (review round 1), decisions and reviews (round 2),
+#: concepts, ideas and plans (round 3): a hand-written entity there with `status: accepted`/`done`, `risk: []` or a dismissed verdict,
+#: committed with git, is given its id/uid by `kb heal` (the projector, actor kb-heal) - an A3 promotion the engine refuses the agent,
+#: with the attribution laundered and the A1 WIP/duplicate checks skipped. Typed entities are created and changed by kb.py only; the chat
+#: writes free text in notes/ (measured: a note's status and links feed no gate, readiness, supersession or human queue) and in untyped
+#: folders.
 KB_CONTROL = ("scripts/**", "kb/_meta/**", "kb/audit.jsonl", "kb/graph/**", "kb/initiatives/**", "kb/epics/**", "kb/tasks/**",
-              "decisions/**", "adversarial-reviews/**", "reviews/**")
-#: Entity types whose directories are kb.py's alone wherever the KB's own ``kb/_meta/sources.yaml`` puts them (an operator's KB may map a
-#: type to more or other directories than the template does).
-KB_CONTROL_TYPES = frozenset({"decision", "review", "initiative", "epic", "task"})
+              "decisions/**", "adversarial-reviews/**", "reviews/**", "concepts/**", "ideas/**", "implementation-plans/**",
+              "implementation/**")
+#: The one entity type whose directories stay writable to the chat's file tools.
+KB_WRITABLE_TYPES = frozenset({"note"})
 #: The actor a chat's kb.py commands run as (``KB_ACTOR`` in the spawn env, ``--actor`` in the commands the prompt names). kb.py treats
 #: its default actor ``kb`` as a HUMAN; ``agent:*`` makes autonomy.yaml (A1/A2/A3) and the circuit breakers apply to the chat.
 #: Attribution, not authentication: a command that names another actor is not stopped by this (kb.py's own boundary).
@@ -41,8 +42,9 @@ ATTACH_WAIT_S = 10.0
 
 
 def kb_control(root: Path) -> list[str]:
-    """``KB_CONTROL`` plus every directory the KB's own sources.yaml maps to a ``KB_CONTROL_TYPES`` type (relative to ``root``, only
-    lexically inside it). An unreadable sources.yaml adds nothing: the fixed list already covers the template layout."""
+    """``KB_CONTROL`` plus every directory the KB's own sources.yaml maps to any entity type but ``note`` (relative to ``root``, only
+    lexically inside it; a type mapped to the KB root itself denies the root's ``*.md``). An unreadable sources.yaml adds nothing: the
+    fixed list already covers the template layout."""
     out = list(KB_CONTROL)
     try:
         import posixpath  # noqa: PLC0415
@@ -51,17 +53,30 @@ def kb_control(root: Path) -> list[str]:
         for src in data.get("sources") or []:
             base = str((src or {}).get("root") or ".").replace("\\", "/")
             for d, typ in ((src or {}).get("dirs") or {}).items():
-                if str(typ) not in KB_CONTROL_TYPES:
+                if str(typ) in KB_WRITABLE_TYPES:
                     continue
                 rel = posixpath.normpath(posixpath.join(base, str(d).replace("\\", "/")))
-                if rel in (".", "") or rel.startswith("..") or posixpath.isabs(rel) or any(c in rel for c in "[]*?"):
+                if rel.startswith("..") or posixpath.isabs(rel) or any(c in rel for c in "[]*?"):
                     continue
-                pat = f"{rel}/**"
+                pat = "*.md" if rel in (".", "") else f"{rel}/**"
                 if pat not in out:
                     out.append(pat)
     except Exception:  # noqa: BLE001 - the fixed list stays
         pass
     return out
+
+
+#: what the shell or the path gate's script pattern (``[^\s|;&]+\.py``) breaks on when a path is written unquoted. Non-ASCII letters and a
+#: ``~`` inside the path (Windows 8.3 short names ``PROGRA~1``, a folder ``~kb``) are fine; only a ``~`` that STARTS the word is expanded.
+_SHELL_UNSAFE = frozenset(" \t\n\r\v\f'\"`$|;&<>()*?[]{}!#^")
+
+
+def _unquoted_ok(path: str, posix: bool) -> bool:
+    if not path or any(c in _SHELL_UNSAFE or c.isspace() or ord(c) < 32 or ord(c) == 127 for c in path):
+        return False
+    if posix and "\\" in path:
+        return False
+    return not path.startswith("~")             # bash expands a tilde only at the start of a word; inside an absolute path it is a letter
 
 
 def kb_commands(root: str, windows: Optional[bool] = None) -> Optional[tuple[str, str]]:
@@ -70,12 +85,11 @@ def kb_commands(root: str, windows: Optional[bool] = None) -> Optional[tuple[str
     gate's ``_pin_key`` maps to the pinned ``C:\\...``). None when the path cannot be written unquoted (whitespace or a shell special
     character): the gate then cannot be satisfied, and the caller says so instead of naming a command that is always refused."""
     import os  # noqa: PLC0415
-    import shlex  # noqa: PLC0415
     win = (os.name == "nt") if windows is None else windows
     rp = str(root).replace("\\", "/") if win else str(root)
     rp = rp.rstrip("/") or rp
     kb = f"{rp}/scripts/kb.py"
-    if shlex.quote(kb) != kb or shlex.quote(rp) != rp:
+    if not _unquoted_ok(kb, posix=not win):
         return None
     return kb, rp
 
@@ -83,13 +97,16 @@ def kb_commands(root: str, windows: Optional[bool] = None) -> Optional[tuple[str
 def chat_guidance(root: str, windows: Optional[bool] = None) -> str:
     """What the chat's prompt says about working in Corvin's own knowledge base (``chat_runtime._attached_project_block``)."""
     act = CHAT_KB_ACTOR
-    rules = ("Decisions (ADRs), reviews, initiatives, epics and tasks are the knowledge base's engine's alone: never edit their files. "
-             "Put proposals, drafts and longer text into notes, ideas, concepts or plans, which you may edit; a decision BODY is written by "
-             "a human (or outside this chat). Never edit scripts/, kb/_meta/, kb/graph/ or kb/audit.jsonl, and never push.")
+    rules = ("Every typed entry - decisions (ADRs), concepts, ideas, plans, reviews, initiatives, epics and tasks - is the knowledge "
+             "base's engine's alone: it is created and changed only by the engine (kb.py), never by writing or editing its file. Put "
+             "proposals, drafts and longer text into notes/, which you may write and edit (never set an `id:` or `uid:` there - the "
+             "engine assigns them); the body of a "
+             "decision, concept or plan is written by a human (or outside this chat). Never edit scripts/, kb/_meta/, kb/graph/ or "
+             "kb/audit.jsonl, and never push.")
     cmds = kb_commands(root, windows)
     if cmds is None:
-        return ("This is Corvin's own knowledge base and you may edit its notes, ideas, concepts and plans. Its engine (kb.py) cannot be "
-                "run from this chat: the folder's path contains a space or a shell special character, and the safety gate runs kb.py "
+        return ("This is Corvin's own knowledge base and you may write notes in it (notes/). Its engine (kb.py) cannot be "
+                "run from this chat: the folder's path contains a space, a quote or a shell special character, and the safety gate runs kb.py "
                 "only when its path is written exactly and unquoted. So do not create entries or change task status here - tell the user "
                 "to do that in the Corvin console. " + rules)
     kb, rp = cmds
@@ -97,7 +114,7 @@ def chat_guidance(root: str, windows: Optional[bool] = None) -> str:
             f"`python3 {kb} --repo {rp} new <type> --title \"...\" --actor {act}` (a decision is created as a proposed draft) and change "
             f"a task's status only with `python3 {kb} --repo {rp} task <T-id> <state> --actor {act}` - both commit by themselves; the "
             f"knowledge base's autonomy rules decide what you may do on your own. Write each path exactly as shown, never quoted. "
-            f"After editing a note, idea, concept or plan, commit exactly the files you changed (`git -C {rp} add -- <files>`, then "
+            f"After writing a note, commit exactly the files you changed (`git -C {rp} add -- <files>`, then "
             f"`commit -m \"...\" -- <files>`) and run `python3 {kb} --repo {rp} check`. " + rules)
 
 

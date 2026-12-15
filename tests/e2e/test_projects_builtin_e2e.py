@@ -104,15 +104,20 @@ class BuiltinCorvin(_Base):
                 for tool in ("Write", "Edit", "NotebookEdit"):
                     self.assertIn(f"{tool}(/{base_}/{rel})", parts["deny"], f"{tool} may still write {rel}")
             self.assertNotIn("edit the text of existing entries", block)
-            self.assertIn("never edit their files", block)
+            self.assertIn("never by writing or editing its file", block)
             # review round 2 #1: decisions and reviews are A3 material (status, risk, verdicts): kb.py's alone, also for the file tools
             for rel in ("decisions/**", "adversarial-reviews/**", "reviews/**"):
                 for tool in ("Write", "Edit", "NotebookEdit"):
                     self.assertIn(f"{tool}(/{base_}/{rel})", parts["deny"], f"{tool} may still write {rel}")
-            for rel in ("notes/**", "concepts/**", "ideas/**", "implementation-plans/**"):
-                self.assertNotIn(f"Write(/{base_}/{rel})", parts["deny"], f"{rel} carries no A3 input and stays writable")
+            # review round 3 #1: EVERY typed directory but notes - a hand-written concept/idea/plan with `status: accepted` is given its
+            # id by kb heal (actor kb-heal): an A3 promotion with laundered attribution
+            for rel in ("concepts/**", "ideas/**", "implementation-plans/**", "implementation/**"):
+                for tool in ("Write", "Edit", "NotebookEdit"):
+                    self.assertIn(f"{tool}(/{base_}/{rel})", parts["deny"], f"{tool} may still write {rel}")
+            self.assertFalse([d for d in parts["deny"] if "/notes" in d], "notes stay writable: free text")
             self.assertNotIn("edit the text of other existing entries (decisions", block)
-            self.assertIn("Decisions (ADRs), reviews, initiatives, epics and tasks", block)
+            self.assertNotIn("into notes, ideas, concepts or plans", block)
+            self.assertIn("Every typed entry - decisions (ADRs), concepts, ideas, plans, reviews", block)
             # review round 1 #2: the chat's kb commands run as an agent - in the env AND in the commands the prompt names
             self.assertEqual(parts["env"].get("KB_ACTOR"), "agent:console-chat")
             self.assertIn("--actor agent:console-chat", block)
@@ -270,11 +275,12 @@ class BuiltinCorvin(_Base):
     def test_a_type_directory_the_kbs_own_sources_map_to_a3_material_is_denied_too(self):
         """Review round 2 #1: an operator's KB may keep decisions or reviews in more or other directories than the template (the real
         Corvin-Knowledge has `reviews/` and `implementation/`); every directory its sources.yaml maps to decision/review/initiative/epic/
-        task is denied, a plan directory is not, and a mapping that leaves the KB is ignored."""
+        task - and since review round 3 to ANY type but note - is denied, a note directory is not, a mapping that leaves the KB is ignored."""
         from core.projects import attachment
         (self.bound / "kb" / "_meta" / "sources.yaml").write_text(
             "sources:\n  - name: kb\n    root: .\n    writable: true\n    dirs:\n"
             "      decisions: decision\n      adr-archive: decision\n      audits/verdicts: review\n      implementation: plan\n"
+            "      thoughts: idea\n      memos: note\n"
             "      kb/initiatives: initiative\n      kb/epics: epic\n      kb/tasks: task\n"
             "  - name: legacy\n    root: old\n    dirs:\n      tasks: task\n"
             "  - name: elsewhere\n    root: ../outside\n    dirs:\n      decisions: decision\n", encoding="utf-8")
@@ -283,10 +289,52 @@ class BuiltinCorvin(_Base):
             self.assertEqual(c.own.post(f"{_URL}/corvin/attach", json={"session_id": sid}, headers=self._h(c)).status_code, 200)
             parts = attachment.spawn_parts("_default", sid, class_allows=lambda x: True)
             base_ = attachment.deny_base(os.path.abspath(str(self.bound)))
-            for rel in ("adr-archive/**", "audits/verdicts/**", "old/tasks/**"):
+            for rel in ("adr-archive/**", "audits/verdicts/**", "old/tasks/**", "implementation/**", "thoughts/**"):
                 self.assertIn(f"Edit(/{base_}/{rel})", parts["deny"], rel)
-            self.assertNotIn(f"Edit(/{base_}/implementation/**)", parts["deny"])
+            self.assertNotIn(f"Edit(/{base_}/memos/**)", parts["deny"], "a note directory stays writable")
             self.assertFalse([d for d in parts["deny"] if "outside" in d or "/../" in d], parts["deny"])
+
+    def test_a_hand_written_note_carries_no_a3_effect_through_kb_heal(self):
+        """Review round 3 #1, measured with the REAL engine: notes stay writable, so a note the chat writes with `status: accepted`,
+        `risk: []` and supersedes/implements/reviews links onto a decision is healed (id/uid by kb heal) - and changes nothing the
+        autonomy reads: the decision keeps its status, gates and readiness, nothing becomes superseded, `kb check` stays as it was."""
+        import json
+        meta = self.bound / "kb" / "_meta" / "sources.yaml"
+        meta.write_text(meta.read_text(encoding="utf-8").rstrip("\n").replace("    dirs:\n", "    dirs:\n      decisions: decision\n"
+                                                                                 "      notes: note\n", 1) + "\n", encoding="utf-8")
+        if "decisions: decision" not in meta.read_text(encoding="utf-8"):
+            self.skipTest("fixture sources.yaml has an unexpected shape")
+        kb = [sys.executable, str(self.bound / "scripts" / "kb.py"), "--repo", str(self.bound)]
+        env = {k: v for k, v in os.environ.items() if not k.startswith("KB_")}
+
+        def run(*a):
+            r = subprocess.run([*kb, *a], capture_output=True, text=True, env=env, timeout=120)
+            return r.returncode, (json.loads(r.stdout) if r.stdout.strip().startswith("{") else r.stdout + r.stderr)
+
+        subprocess.run(["git", "-C", str(self.bound), "add", "-A"], check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(self.bound), "-c", "user.name=t", "-c", "user.email=t@x", "commit", "-qm", "layout"],
+                       check=True, capture_output=True)
+        rc, made = run("new", "decision", "--title", "A decision a note tries to promote")
+        self.assertEqual(rc, 0, made)
+        adr = made["id"]
+        notes = (self.bound / made["file"]).resolve().parent.parent / "notes"     # the source root the fixture's sources.yaml uses
+        notes.mkdir(exist_ok=True)
+        _, before = run("show", adr)
+        _, chk0 = run("check")
+        (notes / "promote.md").write_text(
+            f"---\ntitle: hand-written promotion\nstatus: accepted\nrisk: []\nlinks:\n- rel: supersedes\n  to: {adr}\n"
+            f"- rel: implements\n  to: {adr}\n- rel: reviews\n  to: {adr}\n---\n\n# x\n", encoding="utf-8")
+        subprocess.run(["git", "-C", str(self.bound), "add", "-A"], check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(self.bound), "-c", "user.name=t", "-c", "user.email=t@x", "commit", "-qm", "note"],
+                       check=True, capture_output=True)
+        rc, healed = run("heal")
+        self.assertEqual(rc, 0, healed)
+        self.assertTrue(any(str(h.get("file", "")).endswith("notes/promote.md") for h in healed.get("fixes", [])), healed)   # it WAS healed
+        _, after = run("show", adr)
+        for k in ("status", "implementation_ready", "realization", "superseded_by"):
+            self.assertEqual(after.get(k), before.get(k), k)
+        _, chk1 = run("check")
+        self.assertEqual(chk1["blocking"], chk0["blocking"])
 
     def test_the_board_and_graph_scopes_accept_it(self):
         with self._ctx() as c:

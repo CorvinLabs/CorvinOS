@@ -56,9 +56,9 @@ def _install(kb: Path) -> None:
         (d / n).write_bytes((_ENGINE_DIR / n).read_bytes().replace(b"\r\n", b"\n"))
 
 
-@pytest.fixture
-def home(tmp_path, monkeypatch):
-    h = tmp_path / "corvin_home"
+@pytest.fixture(params=["corvin_home"])
+def home(tmp_path, monkeypatch, request):
+    h = tmp_path / request.param / "corvin_home"
     monkeypatch.setenv("CORVIN_HOME", str(h))
     monkeypatch.setenv("CORVIN_TENANT_ID", "_default")
     monkeypatch.delenv("CORVIN_KB_REPO", raising=False)
@@ -69,7 +69,10 @@ def home(tmp_path, monkeypatch):
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX spelling")
+@pytest.mark.parametrize("home", ["corvin_home", "jürgen", "PROGRA~1", "~kb", "a,b=c%d+e@f"], indirect=True)
 def test_the_prompts_commands_pass_the_gate_for_a_posix_tenant_kb(home):
+    """Review round 3 #2: a non-ASCII user folder and a `~` inside a name (Windows 8.3 short names) are written unquoted and pass the
+    gate; withholding the commands for them (the old shlex.quote test) falsely told the chat the path had a special character."""
     kb = home / "tenants" / "_default" / "knowledge"
     _install(kb)
     cmds = _commands(builtin.chat_guidance(str(kb), windows=False))
@@ -106,9 +109,23 @@ def test_a_windows_path_is_written_with_forward_slashes_that_the_gate_maps_to_th
     assert all(pg._pin_key(n) != root + r"\scripts\kb.py" for n in named), named
 
 
-def test_a_path_with_a_space_names_no_command_and_says_why(home):
-    kb = home / "tenants" / "_default" / "my knowledge"
+@pytest.mark.parametrize("name", ["my knowledge", "a'b", "a$b", "a`b", "a;b", "a&b", "a|b", "a(b)", "a*b", "a\\b"])
+def test_a_path_the_shell_or_the_gate_breaks_on_names_no_command_and_says_why(home, name):
+    kb = home / "tenants" / "_default" / name
     text = builtin.chat_guidance(str(kb), windows=False)
     assert _commands(text) == [], text
     assert "cannot be run from this chat" in text and "space" in text
     assert builtin.kb_commands(str(kb), windows=False) is None
+
+
+def test_a_path_starting_with_a_tilde_is_withheld():
+    """Bash expands a tilde that starts a word, so such a path is not the path the gate compares; inside an absolute path it is a letter."""
+    assert builtin.kb_commands("~/knowledge", windows=False) is None
+    assert builtin.kb_commands("/home/u/~kb", windows=False) is not None
+
+
+def test_a_non_ascii_and_a_short_name_windows_path_keep_their_commands():
+    for root in (r"C:\Users\Jürgen\.corvin\tenants\_default\knowledge", r"C:\PROGRA~1\Corvin\tenants\_default\knowledge"):
+        cmds = _commands(builtin.chat_guidance(root, windows=True))
+        assert len(cmds) == 3, (root, cmds)
+        assert all(root.replace("\\", "/") + "/scripts/kb.py" in c for c in cmds), cmds
