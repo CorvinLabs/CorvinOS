@@ -22,15 +22,83 @@ CLASSIFICATION = "internal"
 ACCESS = "write"
 #: Paths of the knowledge base (relative to its root) that the assistant's file tools never write, even with write access: the engine the
 #: console executes (scripts/), the governance and baseline files (kb/_meta: autonomy, members, sources, baseline), the KB's own audit
-#: trail, the derived graph, and the work items (initiatives, epics, tasks): a hand edit of `status: done` + `completed_at` committed with
-#: git kept `kb check` green with no audit record and no evidence/autonomy gate (review round 1). kb.py is their only writer.
-KB_CONTROL = ("scripts/**", "kb/_meta/**", "kb/audit.jsonl", "kb/graph/**", "kb/initiatives/**", "kb/epics/**", "kb/tasks/**")
+#: trail, the derived graph, the work items (a hand edit of `status: done` + `completed_at` committed with git kept `kb check` green with
+#: no audit record and no evidence/autonomy gate - review round 1), and the A3 material kb.py's autonomy reads: decisions (status,
+#: `risk:` - human_required / A2 / human queue) and reviews (verdicts - G4, human queue) - review round 2. kb.py is their only writer.
+#: Concepts, ideas, plans and notes stay writable: they carry no A3 input (G1/G2 links an agent may create with `kb new` anyway, G4 counts
+#: only an audited `kb review close`).
+KB_CONTROL = ("scripts/**", "kb/_meta/**", "kb/audit.jsonl", "kb/graph/**", "kb/initiatives/**", "kb/epics/**", "kb/tasks/**",
+              "decisions/**", "adversarial-reviews/**", "reviews/**")
+#: Entity types whose directories are kb.py's alone wherever the KB's own ``kb/_meta/sources.yaml`` puts them (an operator's KB may map a
+#: type to more or other directories than the template does).
+KB_CONTROL_TYPES = frozenset({"decision", "review", "initiative", "epic", "task"})
 #: The actor a chat's kb.py commands run as (``KB_ACTOR`` in the spawn env, ``--actor`` in the commands the prompt names). kb.py treats
 #: its default actor ``kb`` as a HUMAN; ``agent:*`` makes autonomy.yaml (A1/A2/A3) and the circuit breakers apply to the chat.
 #: Attribution, not authentication: a command that names another actor is not stopped by this (kb.py's own boundary).
 CHAT_KB_ACTOR = "agent:console-chat"
 #: how long attaching waits for a knowledge base the projector is creating right now (the plugin is enabled, no failure recorded)
 ATTACH_WAIT_S = 10.0
+
+
+def kb_control(root: Path) -> list[str]:
+    """``KB_CONTROL`` plus every directory the KB's own sources.yaml maps to a ``KB_CONTROL_TYPES`` type (relative to ``root``, only
+    lexically inside it). An unreadable sources.yaml adds nothing: the fixed list already covers the template layout."""
+    out = list(KB_CONTROL)
+    try:
+        import posixpath  # noqa: PLC0415
+        import yaml  # noqa: PLC0415
+        data = yaml.safe_load((root / "kb" / "_meta" / "sources.yaml").read_text(encoding="utf-8")) or {}
+        for src in data.get("sources") or []:
+            base = str((src or {}).get("root") or ".").replace("\\", "/")
+            for d, typ in ((src or {}).get("dirs") or {}).items():
+                if str(typ) not in KB_CONTROL_TYPES:
+                    continue
+                rel = posixpath.normpath(posixpath.join(base, str(d).replace("\\", "/")))
+                if rel in (".", "") or rel.startswith("..") or posixpath.isabs(rel) or any(c in rel for c in "[]*?"):
+                    continue
+                pat = f"{rel}/**"
+                if pat not in out:
+                    out.append(pat)
+    except Exception:  # noqa: BLE001 - the fixed list stays
+        pass
+    return out
+
+
+def kb_commands(root: str, windows: Optional[bool] = None) -> Optional[tuple[str, str]]:
+    """``(kb.py path, repo path)`` as the chat must write them so the L10 path gate's pin matches: unquoted (the gate compares the named
+    script to the pinned path as a plain string; a quote is part of the string), forward slashes on Windows (``C:/...``, which the
+    gate's ``_pin_key`` maps to the pinned ``C:\\...``). None when the path cannot be written unquoted (whitespace or a shell special
+    character): the gate then cannot be satisfied, and the caller says so instead of naming a command that is always refused."""
+    import os  # noqa: PLC0415
+    import shlex  # noqa: PLC0415
+    win = (os.name == "nt") if windows is None else windows
+    rp = str(root).replace("\\", "/") if win else str(root)
+    rp = rp.rstrip("/") or rp
+    kb = f"{rp}/scripts/kb.py"
+    if shlex.quote(kb) != kb or shlex.quote(rp) != rp:
+        return None
+    return kb, rp
+
+
+def chat_guidance(root: str, windows: Optional[bool] = None) -> str:
+    """What the chat's prompt says about working in Corvin's own knowledge base (``chat_runtime._attached_project_block``)."""
+    act = CHAT_KB_ACTOR
+    rules = ("Decisions (ADRs), reviews, initiatives, epics and tasks are the knowledge base's engine's alone: never edit their files. "
+             "Put proposals, drafts and longer text into notes, ideas, concepts or plans, which you may edit; a decision BODY is written by "
+             "a human (or outside this chat). Never edit scripts/, kb/_meta/, kb/graph/ or kb/audit.jsonl, and never push.")
+    cmds = kb_commands(root, windows)
+    if cmds is None:
+        return ("This is Corvin's own knowledge base and you may edit its notes, ideas, concepts and plans. Its engine (kb.py) cannot be "
+                "run from this chat: the folder's path contains a space or a shell special character, and the safety gate runs kb.py "
+                "only when its path is written exactly and unquoted. So do not create entries or change task status here - tell the user "
+                "to do that in the Corvin console. " + rules)
+    kb, rp = cmds
+    return (f"This is Corvin's own knowledge base and you may work in it. Create a new entry only with "
+            f"`python3 {kb} --repo {rp} new <type> --title \"...\" --actor {act}` (a decision is created as a proposed draft) and change "
+            f"a task's status only with `python3 {kb} --repo {rp} task <T-id> <state> --actor {act}` - both commit by themselves; the "
+            f"knowledge base's autonomy rules decide what you may do on your own. Write each path exactly as shown, never quoted. "
+            f"After editing a note, idea, concept or plan, commit exactly the files you changed (`git -C {rp} add -- <files>`, then "
+            f"`commit -m \"...\" -- <files>`) and run `python3 {kb} --repo {rp} check`. " + rules)
 
 
 def is_builtin(project_id: Optional[str]) -> bool:

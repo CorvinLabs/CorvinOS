@@ -323,7 +323,7 @@ def spawn_parts(tenant_id: str, sid: str, *, l34_allows=None, class_allows=None)
                for rel in ("project.yaml", ".mcp.json", ".corvin/**", ".git/**", ".gitattributes")]
     if builtin.is_builtin(pid):
         # Corvin's knowledge base: its engine, governance and audit files are written by kb.py only, also with write access
-        control += [f"{tool}(/{base}/{rel})" for tool in ("Write", "Edit", "NotebookEdit") for rel in builtin.KB_CONTROL]
+        control += [f"{tool}(/{base}/{rel})" for tool in ("Write", "Edit", "NotebookEdit") for rel in builtin.kb_control(root)]
     deny = control + ([] if access == "write" else [f"{tool}(/{base}/**)" for tool in ("Write", "Edit", "NotebookEdit")])
     mcp = root / ".corvin" / "local" / "mcp.json"      # the ENGINE's copy only - an adopted repo's own .mcp.json never runs (review R6)
     want = registry.mcp_sha(tenant_id=tenant_id, project_id=pid)   # set only while an MCP feature is on and the engine wrote the file

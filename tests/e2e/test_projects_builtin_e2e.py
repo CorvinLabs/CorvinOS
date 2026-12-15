@@ -104,7 +104,15 @@ class BuiltinCorvin(_Base):
                 for tool in ("Write", "Edit", "NotebookEdit"):
                     self.assertIn(f"{tool}(/{base_}/{rel})", parts["deny"], f"{tool} may still write {rel}")
             self.assertNotIn("edit the text of existing entries", block)
-            self.assertIn("never by editing their files", block)
+            self.assertIn("never edit their files", block)
+            # review round 2 #1: decisions and reviews are A3 material (status, risk, verdicts): kb.py's alone, also for the file tools
+            for rel in ("decisions/**", "adversarial-reviews/**", "reviews/**"):
+                for tool in ("Write", "Edit", "NotebookEdit"):
+                    self.assertIn(f"{tool}(/{base_}/{rel})", parts["deny"], f"{tool} may still write {rel}")
+            for rel in ("notes/**", "concepts/**", "ideas/**", "implementation-plans/**"):
+                self.assertNotIn(f"Write(/{base_}/{rel})", parts["deny"], f"{rel} carries no A3 input and stays writable")
+            self.assertNotIn("edit the text of other existing entries (decisions", block)
+            self.assertIn("Decisions (ADRs), reviews, initiatives, epics and tasks", block)
             # review round 1 #2: the chat's kb commands run as an agent - in the env AND in the commands the prompt names
             self.assertEqual(parts["env"].get("KB_ACTOR"), "agent:console-chat")
             self.assertIn("--actor agent:console-chat", block)
@@ -258,6 +266,27 @@ class BuiltinCorvin(_Base):
         section = doc[doc.index("## Corvin itself as a built-in project"):]
         self.assertNotIn("every audit path", section, "the docs claim the path gate protects every audit path of the KB")
         self.assertIn("outside CORVIN_HOME", section)
+
+    def test_a_type_directory_the_kbs_own_sources_map_to_a3_material_is_denied_too(self):
+        """Review round 2 #1: an operator's KB may keep decisions or reviews in more or other directories than the template (the real
+        Corvin-Knowledge has `reviews/` and `implementation/`); every directory its sources.yaml maps to decision/review/initiative/epic/
+        task is denied, a plan directory is not, and a mapping that leaves the KB is ignored."""
+        from core.projects import attachment
+        (self.bound / "kb" / "_meta" / "sources.yaml").write_text(
+            "sources:\n  - name: kb\n    root: .\n    writable: true\n    dirs:\n"
+            "      decisions: decision\n      adr-archive: decision\n      audits/verdicts: review\n      implementation: plan\n"
+            "      kb/initiatives: initiative\n      kb/epics: epic\n      kb/tasks: task\n"
+            "  - name: legacy\n    root: old\n    dirs:\n      tasks: task\n"
+            "  - name: elsewhere\n    root: ../outside\n    dirs:\n      decisions: decision\n", encoding="utf-8")
+        with self._ctx() as c:
+            sid = self._chat(c)
+            self.assertEqual(c.own.post(f"{_URL}/corvin/attach", json={"session_id": sid}, headers=self._h(c)).status_code, 200)
+            parts = attachment.spawn_parts("_default", sid, class_allows=lambda x: True)
+            base_ = attachment.deny_base(os.path.abspath(str(self.bound)))
+            for rel in ("adr-archive/**", "audits/verdicts/**", "old/tasks/**"):
+                self.assertIn(f"Edit(/{base_}/{rel})", parts["deny"], rel)
+            self.assertNotIn(f"Edit(/{base_}/implementation/**)", parts["deny"])
+            self.assertFalse([d for d in parts["deny"] if "outside" in d or "/../" in d], parts["deny"])
 
     def test_the_board_and_graph_scopes_accept_it(self):
         with self._ctx() as c:
