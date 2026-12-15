@@ -1301,9 +1301,10 @@ def _summary(tenant_id: str, e: dict[str, Any]) -> dict[str, Any]:
             why = builtin.pending(tenant_id)     # what is happening and what to do; the IDE and the console show `reason` as is
             return {**base, "state": "pending", "title": builtin.TITLE, "docs_mode": "plain", "features": {}, "active": [], "role": "",
                     **builtin.protection(), "kb": False, "attachable": False, "reason": why["reason"], "hint": why["hint"]}
+        prot, withheld = builtin.effective_protection(root)   # read, with the reason, when its deny rules cannot be written exactly
         return {**base, "state": "ok", "title": builtin.TITLE, "docs_mode": "plain", "features": dict(man["features"]),
-                "active": [f for f, on in man["features"].items() if on], "role": "", **builtin.protection(), "kb": True,
-                "attachable": True}
+                "active": [f for f, on in man["features"].items() if on], "role": "", **prot, "kb": True,
+                "attachable": True, "write_withheld": withheld}
     root = Path(str(e.get("path")))
     out: dict[str, Any] = {"id": e["id"], "path": str(root), "template": e.get("template") or "", "added_at": e.get("added_at"),
                            "storage": e.get("storage") or "own", "display_path": _display(tenant_id, root)}
@@ -1340,7 +1341,7 @@ def _protection_of(tenant_id: str, project_id: str, man: dict[str, Any]) -> dict
     fixed protection (``builtin.protection()``: internal, write) that no record overrides."""
     from core.projects import builtin  # noqa: PLC0415
     if builtin.is_builtin(project_id):
-        return builtin.protection()
+        return builtin.effective_protection(builtin.repo(tenant_id))[0]
     prot = registry.protection(tenant_id, project_id) or {}
     return {"classification": prot.get("classification") or manifest.legacy_class(man),     # only ever raised by project.yaml
             "assistant_access": prot.get("assistant_access") or manifest.DEFAULT_ACCESS}
@@ -2884,7 +2885,7 @@ def chat_attachment(tenant_id: str, session_id: str) -> dict[str, Any]:
                 elif txt and not chat_runtime.project_rules_allowed(tenant_id, txt):
                     withheld = "the project's CLAUDE.md may not go to the assistant's engine (data-flow rule)"
     return {"session_id": session_id, "project_id": pid, "title": summ.get("title"), "withheld": withheld,
-            "tools_withheld": tools_withheld}
+            "tools_withheld": tools_withheld, "write_withheld": summ.get("write_withheld")}
 
 
 def _class_refusal(tenant_id: str, classification: str) -> Optional[str]:

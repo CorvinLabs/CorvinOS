@@ -275,7 +275,7 @@ class BuiltinCorvin(_Base):
     def test_a_type_directory_the_kbs_own_sources_map_to_a3_material_is_denied_too(self):
         """Review round 2 #1: an operator's KB may keep decisions or reviews in more or other directories than the template (the real
         Corvin-Knowledge has `reviews/` and `implementation/`); every directory its sources.yaml maps to decision/review/initiative/epic/
-        task - and since review round 3 to ANY type but note - is denied, a note directory is not, a mapping that leaves the KB is ignored."""
+        task - and since review round 3 to ANY type but note - is denied, a note directory is not, a source outside the KB gets an absolute rule."""
         from core.projects import attachment
         (self.bound / "kb" / "_meta" / "sources.yaml").write_text(
             "sources:\n  - name: kb\n    root: .\n    writable: true\n    dirs:\n"
@@ -292,7 +292,59 @@ class BuiltinCorvin(_Base):
             for rel in ("adr-archive/**", "audits/verdicts/**", "old/tasks/**", "implementation/**", "thoughts/**"):
                 self.assertIn(f"Edit(/{base_}/{rel})", parts["deny"], rel)
             self.assertNotIn(f"Edit(/{base_}/memos/**)", parts["deny"], "a note directory stays writable")
-            self.assertFalse([d for d in parts["deny"] if "outside" in d or "/../" in d], parts["deny"])
+            # review round 4: a source outside the KB is where the engine reads its entities, so it gets its own ABSOLUTE rule
+            outside = attachment.deny_base(os.path.abspath(str((self.bound / ".." / "outside").resolve() / "decisions")))
+            self.assertIn(f"Edit(/{outside}/**)", parts["deny"])
+            self.assertFalse([d for d in parts["deny"] if "/../" in d], parts["deny"])
+
+    def _sources(self, body: str) -> None:
+        (self.bound / "kb" / "_meta" / "sources.yaml").write_text(body, encoding="utf-8")
+
+    def test_sources_are_resolved_like_the_engine_and_anything_inexact_fails_closed(self):
+        """Review round 4: kb_control parsed sources.yaml lexically and failed OPEN where the pinned engine (kb_model.load_sources /
+        discover) resolves differently. Now: a `ref:` source's entities (the engine's .kb-cache/<name>/ worktree inside the KB) and `dirs`
+        as a list of pairs are denied like the engine reads them; a directory the rule syntax cannot express, a backslash name on POSIX
+        and an unreadable sources.yaml withhold WRITE access (read, with the reason) - over the real HTTP route and in the spawn parts."""
+        from core.projects import attachment
+        head = "sources:\n  - name: kb\n    root: .\n    writable: true\n"
+        cases_ok = {
+            "ref": (head + "    dirs:\n      notes: note\n      kb/tasks: task\n"
+                    "  - name: legacy\n    root: .\n    ref: HEAD\n    dirs:\n      decisions: decision\n", ".kb-cache/legacy/decisions/**"),
+            "pairs": (head + "    dirs: [[notes, note], [kb/tasks, task], [adr-archive, decision], [later, concept]]\n", "later/**"),
+        }
+        cases_withheld = {
+            "glob": head + '    dirs:\n      kb/tasks: task\n      "decisions [old]": decision\n',
+            "backslash": head + '    dirs:\n      kb/tasks: task\n      "adr\\\\archive": decision\n',
+            "unparseable": head + "    dirs: {kb/tasks: task\n",
+            "bad_shape": head + "    dirs: [decisions]\n",
+        }
+        with self._ctx() as c:
+            sid = self._chat(c)
+            self.assertEqual(c.own.post(f"{_URL}/corvin/attach", json={"session_id": sid}, headers=self._h(c)).status_code, 200)
+            base_ = attachment.deny_base(os.path.abspath(str(self.bound)))
+            for name, (body, want) in cases_ok.items():
+                with self.subTest(case=name):
+                    self._sources(body)
+                    parts = attachment.spawn_parts("_default", sid, class_allows=lambda x: True)
+                    self.assertEqual((parts["access"], parts.get("write_withheld")), ("write", None))
+                    self.assertIn(f"Edit(/{base_}/{want})", parts["deny"])
+                    if name == "pairs":
+                        self.assertIn(f"Edit(/{base_}/adr-archive/**)", parts["deny"], "a list of pairs is read like the engine reads it")
+            for name, body in cases_withheld.items():
+                with self.subTest(case=name):
+                    self._sources(body)
+                    parts = attachment.spawn_parts("_default", sid, class_allows=lambda x: True)
+                    self.assertEqual(parts["access"], "read", "write must be withheld")
+                    self.assertIn(f"Edit(/{base_}/**)", parts["deny"], "the whole folder must be denied")
+                    self.assertIn("write access is withheld", parts.get("write_withheld") or "")
+                    b = c.own.get(_URL).json()["projects"][0]
+                    self.assertEqual((b["assistant_access"], bool(b.get("write_withheld"))), ("read", True), b)
+                    att = c.own.get(f"{_URL}/chat-attachment", params={"session_id": sid}).json()
+                    self.assertIn("write access is withheld", att.get("write_withheld") or "")
+                    from corvin_console import chat_runtime
+                    block = chat_runtime._attached_project_block(chat_runtime.get_session("_default", sid))
+                    self.assertIn("read-only for you in this chat", block)
+                    self.assertNotIn("you may work in it", block)
 
     def test_a_hand_written_note_carries_no_a3_effect_through_kb_heal(self):
         """Review round 3 #1, measured with the REAL engine: notes stay writable, so a note the chat writes with `status: accepted`,

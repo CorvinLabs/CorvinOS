@@ -3309,7 +3309,10 @@ def _attached_project_block(sess: "WebChatSession") -> str:
                f"does that with 'Sync with team' on the project's page." if att.get("access") == "write"
                else "It is read-only for you: read it, but do not try to change its files.")
         from core.projects import builtin as _builtin  # noqa: PLC0415
-        if _builtin.is_builtin(att.get("project_id")) and att.get("access") == "write":
+        if _builtin.is_builtin(att.get("project_id")) and att.get("write_withheld"):
+            can = (f"It is read-only for you in this chat ({att['write_withheld']}); read it, but do not try to change its files. "
+                   "Tell the user, so they can fix the knowledge base's kb/_meta/sources.yaml or its folder names.")
+        elif _builtin.is_builtin(att.get("project_id")) and att.get("access") == "write":
             # Corvin's own knowledge base (ADR-2348): content is writable, identity/status/A3 material is kb.py's, the commands run as an
             # agent, and the kb.py path is written so the L10 path gate's pin matches (unquoted, forward slashes on Windows)
             can = _builtin.chat_guidance(str(att["add_dir"]))

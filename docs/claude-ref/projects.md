@@ -1539,8 +1539,14 @@ lowered). Write access lifts the whole-folder deny for the knowledge base's CONT
 Write/Edit/NotebookEdit next to the usual control files: the fixed `builtin.KB_CONTROL` (`scripts/**`, `kb/_meta/**`, `kb/audit.jsonl`,
 `kb/graph/**`, and every typed directory of the template but notes: `kb/initiatives/**`, `kb/epics/**`, `kb/tasks/**`, `decisions/**`,
 `adversarial-reviews/**`, `reviews/**`, `concepts/**`, `ideas/**`, `implementation-plans/**`, `implementation/**`) plus every directory
-the KB's own `kb/_meta/sources.yaml` maps to ANY entity type but `note` (lexically inside the KB; a type mapped to the KB root denies its
-`*.md`). **What is writable, and why:** notes (`notes/` and any directory mapped to `note`) and untyped folders. A typed entity written
+the KB's own `kb/_meta/sources.yaml` maps to ANY entity type but `note`, resolved the way the pinned engine resolves it
+(`builtin.kb_control_rules` mirrors `kb_model.load_sources`/`discover` without importing KB code: a source root is `(kb / root).resolve()`,
+a `ref:` source is the engine's `.kb-cache/<name>/` worktree inside the KB, `dirs` is anything `dict()` accepts - a mapping or a list of
+pairs; a root outside the KB gets its own absolute rule). **Fail closed:** an unreadable or unexpected sources.yaml, or a directory the
+permission-rule syntax cannot express (a name with `[ ] * ?`, a backslash on POSIX, a network folder), raises `KbControlUnavailable`;
+`builtin.effective_protection` then gives the chat READ access (the whole folder denied) and the list, the detail page,
+`GET /projects/chat-attachment` (`write_withheld`) and the chat's prompt say why - before review round 4 such a mapping was silently
+skipped and its entities stayed writable. **What is writable, and why:** notes (`notes/` and any directory mapped to `note`) and untyped folders. A typed entity written
 by hand - `status: accepted`/`done`, `risk: []`, a dismissed verdict, a concept "promoted" from a note - committed with git, is given its
 id/uid by `kb heal` (the projector, actor kb-heal): an A3 promotion the engine refuses the agent, with the attribution laundered and the
 A1 WIP/duplicate checks skipped (review rounds 1-3). So typed entities are created and changed ONLY by kb.py. Measured with the real

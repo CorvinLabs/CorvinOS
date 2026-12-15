@@ -20,7 +20,7 @@ TITLE = "Corvin"
 FEATURES = {"core": True, "kb": True, "tasks": True, "graph": True}
 CLASSIFICATION = "internal"
 ACCESS = "write"
-#: Paths of the knowledge base (relative to its root) that the assistant's file tools never write, even with write access: the engine the
+#: Paths of the knowledge base (relative to its root; ``kb_control_rules`` adds what sources.yaml maps) that the assistant's file tools never write, even with write access: the engine the
 #: console executes (scripts/), the governance and baseline files (kb/_meta: autonomy, members, sources, baseline), the KB's own audit
 #: trail, the derived graph, and EVERY typed entity directory except notes - work items (review round 1), decisions and reviews (round 2),
 #: concepts, ideas and plans (round 3): a hand-written entity there with `status: accepted`/`done`, `risk: []` or a dismissed verdict,
@@ -41,29 +41,81 @@ CHAT_KB_ACTOR = "agent:console-chat"
 ATTACH_WAIT_S = 10.0
 
 
-def kb_control(root: Path) -> list[str]:
-    """``KB_CONTROL`` plus every directory the KB's own sources.yaml maps to any entity type but ``note`` (relative to ``root``, only
-    lexically inside it; a type mapped to the KB root itself denies the root's ``*.md``). An unreadable sources.yaml adds nothing: the
-    fixed list already covers the template layout."""
-    out = list(KB_CONTROL)
+class KbControlUnavailable(Exception):
+    """The deny rules for Corvin's knowledge base cannot be written exactly (unreadable or unexpected sources.yaml, a directory the
+    permission-rule syntax cannot express). The chat then gets READ access to it - fail closed - and the message says why."""
+
+
+def kb_control_rules(root: Path) -> list[str]:
+    """The absolute rule paths (``//<path>/**``, the form ``attachment.deny_base`` writes) that the file tools never write in Corvin's
+    knowledge base: ``KB_CONTROL`` below ``root`` plus every directory the KB's ``kb/_meta/sources.yaml`` maps to any type but ``note``.
+
+    The directories are resolved the way the pinned engine resolves them (kb_model.load_sources + discover, mirrored - the console never
+    imports code from the KB): a source's root is ``(root / s["root"]).resolve()``; a ``ref:`` source lives in the KB's own
+    ``.kb-cache/<name>/`` worktree; ``dirs`` is anything ``dict()`` accepts (a mapping or a list of pairs); a directory is
+    ``source_root / d`` - the entities are its ``*.md``, so the whole tree is denied. A root outside the KB gets its own absolute rule.
+    Raises ``KbControlUnavailable`` on anything it cannot express exactly (fail closed): a parse error, a source or ``dirs`` the engine
+    would not accept, a path ``deny_base`` refuses (``[ ] * ?``, a network folder), a backslash in a POSIX path."""
+    import os  # noqa: PLC0415
+    from .attachment import deny_base  # noqa: PLC0415
+
+    def rule(p: Path, tail: str) -> str:
+        if os.name != "nt" and "\\" in str(p):
+            raise KbControlUnavailable(f"the knowledge-base folder {p.name!r} has a backslash in its name")
+        b = deny_base(os.path.abspath(p))
+        if b is None:
+            raise KbControlUnavailable(f"the knowledge-base folder {p.name!r} cannot be written as a permission rule "
+                                       "(a name containing [ ] * ?, or a network folder)")
+        return f"/{b}/{tail}"
+
+    out: list[str] = []
+
+    def add(r: str) -> None:
+        if r not in out:
+            out.append(r)
+
+    for rel in KB_CONTROL:
+        head, _, tail = rel.rpartition("/") if rel.endswith("/**") else ("", "", rel)
+        add(rule(root / head, tail) if head else rule(root, rel))
     try:
-        import posixpath  # noqa: PLC0415
         import yaml  # noqa: PLC0415
-        data = yaml.safe_load((root / "kb" / "_meta" / "sources.yaml").read_text(encoding="utf-8")) or {}
-        for src in data.get("sources") or []:
-            base = str((src or {}).get("root") or ".").replace("\\", "/")
-            for d, typ in ((src or {}).get("dirs") or {}).items():
+        cfg = yaml.safe_load((root / "kb" / "_meta" / "sources.yaml").read_text(encoding="utf-8"))
+        srcs = cfg["sources"]
+        if not isinstance(srcs, list):
+            raise TypeError("sources is not a list")
+        for s in srcs:
+            src_root = (root / s["root"]).resolve()                           # the engine reads `root` for every source, ref or not
+            if s.get("ref"):
+                src_root = root / ".kb-cache" / str(s.get("name", "src"))     # the engine's private worktree (kb_model._pinned_root)
+            dirs = dict(s["dirs"])
+            for d, typ in dirs.items():
                 if str(typ) in KB_WRITABLE_TYPES:
                     continue
-                rel = posixpath.normpath(posixpath.join(base, str(d).replace("\\", "/")))
-                if rel.startswith("..") or posixpath.isabs(rel) or any(c in rel for c in "[]*?"):
-                    continue
-                pat = "*.md" if rel in (".", "") else f"{rel}/**"
-                if pat not in out:
-                    out.append(pat)
-    except Exception:  # noqa: BLE001 - the fixed list stays
-        pass
+                base = src_root / str(d)
+                for b in dict.fromkeys((Path(os.path.abspath(base)), base.resolve())):    # as written, and with links resolved
+                    add(rule(b, "**"))
+    except KbControlUnavailable:
+        raise
+    except Exception as exc:  # noqa: BLE001 - parse errors and shapes the engine would not accept: fail closed
+        raise KbControlUnavailable(f"the knowledge base's kb/_meta/sources.yaml cannot be read exactly ({type(exc).__name__})") from None
     return out
+
+
+def kb_control(root: Path) -> list[str]:
+    """``kb_control_rules`` as rule paths (kept for readers that only need the list); raises ``KbControlUnavailable`` like it."""
+    return kb_control_rules(root)
+
+
+def effective_protection(root: Optional[Path]) -> tuple[dict[str, str], Optional[str]]:
+    """The protection a chat actually gets and, when write is withheld, why: write only while every engine-owned path can be denied
+    exactly (``kb_control_rules``); otherwise read (the whole folder denied) - fail closed."""
+    if root is None:
+        return protection(), None
+    try:
+        kb_control_rules(root)
+    except KbControlUnavailable as exc:
+        return {"classification": CLASSIFICATION, "assistant_access": "read"}, f"write access is withheld: {exc}"
+    return protection(), None
 
 
 #: what the shell or the path gate's script pattern (``[^\s|;&]+\.py``) breaks on when a path is written unquoted. Non-ASCII letters and a

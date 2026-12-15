@@ -285,7 +285,11 @@ def spawn_parts(tenant_id: str, sid: str, *, l34_allows=None, class_allows=None)
             return None
         # the protection is TENANT state (the registry), not only project.yaml: the assistant can edit files in the project (review R5)
         # Corvin itself has a fixed protection (internal, write - ADR-2348); no registry record decides it
-        prot = (builtin.protection() if builtin.is_builtin(pid) else registry.protection(tenant_id, pid)) or {}
+        write_withheld = None
+        if builtin.is_builtin(pid):
+            prot, write_withheld = builtin.effective_protection(root)    # read, with the reason, when its deny rules cannot be exact
+        else:
+            prot = registry.protection(tenant_id, pid) or {}
         cls = prot.get("classification") or manifest.legacy_class(man)
         access = prot.get("assistant_access") or manifest.DEFAULT_ACCESS
         if class_allows is not None:
@@ -321,9 +325,14 @@ def spawn_parts(tenant_id: str, sid: str, *, l34_allows=None, class_allows=None)
     # always: the project's own control files (its grants live there too) - even with write access (release review R5)
     control = [f"{tool}(/{base}/{rel})" for tool in ("Write", "Edit", "NotebookEdit")
                for rel in ("project.yaml", ".mcp.json", ".corvin/**", ".git/**", ".gitattributes")]
-    if builtin.is_builtin(pid):
-        # Corvin's knowledge base: its engine, governance and audit files are written by kb.py only, also with write access
-        control += [f"{tool}(/{base}/{rel})" for tool in ("Write", "Edit", "NotebookEdit") for rel in builtin.kb_control(root)]
+    if builtin.is_builtin(pid) and access == "write":
+        # Corvin's knowledge base: every engine-owned path (engine, governance, audit, every typed entity directory - resolved like the
+        # engine resolves sources.yaml) is written by kb.py only, also with write access. A rule that cannot be written exactly has
+        # already turned access into read above (fail closed); with read the whole folder is denied anyway.
+        try:
+            control += [f"{tool}({r})" for tool in ("Write", "Edit", "NotebookEdit") for r in builtin.kb_control_rules(root)]
+        except builtin.KbControlUnavailable as exc:      # sources.yaml changed between the two reads: fail closed
+            access, write_withheld = "read", f"write access is withheld: {exc}"
     deny = control + ([] if access == "write" else [f"{tool}(/{base}/**)" for tool in ("Write", "Edit", "NotebookEdit")])
     mcp = root / ".corvin" / "local" / "mcp.json"      # the ENGINE's copy only - an adopted repo's own .mcp.json never runs (review R6)
     want = registry.mcp_sha(tenant_id=tenant_id, project_id=pid)   # set only while an MCP feature is on and the engine wrote the file
@@ -344,4 +353,5 @@ def spawn_parts(tenant_id: str, sid: str, *, l34_allows=None, class_allows=None)
         "deny": deny,
         "classification": cls,
         "access": access,
+        "write_withheld": write_withheld,
     }
