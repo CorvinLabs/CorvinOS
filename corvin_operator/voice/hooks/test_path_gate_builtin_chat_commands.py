@@ -40,7 +40,7 @@ def _check(cmd: str) -> tuple[bool, str]:
 
 def _commands(text: str) -> list[str]:
     out = []
-    for c in re.findall(r"`(python3 [^`]+)`", text):
+    for c in re.findall(r"`(python3? [^`]+)`", text):
         for k, v in _FILL.items():
             c = c.replace(k, v)
         out.append(c)
@@ -77,10 +77,14 @@ def test_the_prompts_commands_pass_the_gate_for_a_posix_tenant_kb(home):
     _install(kb)
     cmds = _commands(builtin.chat_guidance(str(kb), windows=False))
     assert len(cmds) == 3, cmds                             # new, task, check
+    assert all(c.startswith("python3 ") for c in cmds), cmds
     for cmd in cmds:
         assert "'" not in cmd.split(" --title")[0], cmd     # the paths are never quoted
         ok, reason = _check(cmd)
         assert ok, (cmd, reason)
+        # review round 5 #1: Windows names the interpreter `python`; the real gate treats it exactly like python3
+        ok, reason = _check("python " + cmd[len("python3 "):])
+        assert ok, ("python " + cmd[len("python3 "):], reason)
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX spelling")
@@ -98,6 +102,8 @@ def test_a_windows_path_is_written_with_forward_slashes_that_the_gate_maps_to_th
     root = r"C:\Users\me\.corvin\tenants\_default\knowledge"
     cmds = _commands(builtin.chat_guidance(root, windows=True))
     assert len(cmds) == 3, cmds
+    # review round 5 #1: there is no python3 on Windows (kb_locator.python_cmd); the commands name `python`
+    assert all(c.startswith("python ") for c in cmds), cmds
     monkeypatch.setattr(pg, "_IS_WIN", True)
     for cmd in cmds:
         named = [m.group(1) for m in pg._PY_FILE_RE.finditer(cmd)]
@@ -128,4 +134,15 @@ def test_a_non_ascii_and_a_short_name_windows_path_keep_their_commands():
     for root in (r"C:\Users\Jürgen\.corvin\tenants\_default\knowledge", r"C:\PROGRA~1\Corvin\tenants\_default\knowledge"):
         cmds = _commands(builtin.chat_guidance(root, windows=True))
         assert len(cmds) == 3, (root, cmds)
-        assert all(root.replace("\\", "/") + "/scripts/kb.py" in c for c in cmds), cmds
+        assert all(c.startswith("python " + root.replace("\\", "/") + "/scripts/kb.py") for c in cmds), cmds
+
+
+def test_the_interpreter_follows_the_same_rule_as_kb_locator():
+    """One rule for the interpreter name: builtin.python_cmd and the bridges' kb_locator.python_cmd agree on this host."""
+    sys.path.insert(0, str(_REPO / "corvin_operator" / "bridges" / "shared"))
+    try:
+        import kb_locator  # noqa: PLC0415
+        assert builtin.python_cmd() == kb_locator.python_cmd()
+    finally:
+        sys.path.remove(str(_REPO / "corvin_operator" / "bridges" / "shared"))
+    assert (builtin.python_cmd(True), builtin.python_cmd(False)) == ("python", "python3")

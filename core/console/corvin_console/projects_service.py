@@ -2820,8 +2820,9 @@ def attach_chat(tenant_id: str, project_id: str, session_id: str) -> dict[str, A
     _audit(tenant_id, "project.attached", project_id=project_id)
     attachment.attach(tenant_id, session_id, project_id, str(root_))
     has_tools = not e.get("builtin") and registry.mcp_sha(tenant_id=tenant_id, project_id=project_id) is not None
-    return {"project_id": project_id, "session_id": session_id, "attached": True,
-            "note": attach_note(prot["assistant_access"] == "write", has_tools)}
+    note = (builtin.attach_note() if e.get("builtin") and prot["assistant_access"] == "write"
+            else attach_note(prot["assistant_access"] == "write", has_tools))
+    return {"project_id": project_id, "session_id": session_id, "attached": True, "note": note}
 
 
 def attach_note(write: bool, has_tools: bool) -> str:

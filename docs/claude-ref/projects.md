@@ -1554,12 +1554,16 @@ engine (`test_a_hand_written_note_carries_no_a3_effect_through_kb_heal`, and on 
 (id/uid), but its `status`, `risk` and supersedes/implements/reviews links change nothing the autonomy reads - the decision keeps its
 status, readiness and realization, `kb check` keeps its count; a note that claims an id of another type (`id: ADR-…`) turns `kb check`
 red (E05, blocking: the board shows the red banner - visible, not a bypass), one that copies an existing note's id is renumbered by heal
-(E06). **Trade-off:** the chat creates every typed entity only as a `kb new` draft; it cannot write or revise the BODY of a decision,
+(E06). **Trade-off:** the chat creates every typed entity only as a `kb new` draft (a decision draft of an agent must link its
+concept, `--link inspired_by=CONCEPT-…`, or kb.py refuses it - A1_incomplete_draft; the prompt says so); it cannot write or revise the BODY of a decision,
 concept, idea or plan - that is done by a human or outside the chat; the chat's proposals and longer text go into notes.
-The chat's prompt block comes from `builtin.chat_guidance` (`chat_runtime._attached_project_block`). **The commands are written so the L10 path
+The chat's prompt block comes from `builtin.chat_guidance` (`chat_runtime._attached_project_block`); the "Use in a chat" note
+of `POST /corvin/attach` is `builtin.attach_note()` (notes and untyped files are editable, typed entries and every status only via kb.py)
+instead of the generic "Its file tools can create and change the project's files". **The commands are written so the L10 path
 gate's pin matches** (`builtin.kb_commands`): unquoted (the gate compares the named script to the pinned path as a plain string, a
 quote is part of it - `shlex.quote` made every command a refusal on Windows and for a path with a space) and with forward slashes on
-Windows (`C:/...`, which `_pin_key` maps to the pinned `C:\...`). `builtin._unquoted_ok` withholds only what the shell or the gate's
+Windows (`C:/...`, which `_pin_key` maps to the pinned `C:\...`); the interpreter is `builtin.python_cmd()` - `python` on Windows
+(there is no python3), else `python3`, the rule of `kb_locator.python_cmd`; the gate's pattern accepts both. `builtin._unquoted_ok` withholds only what the shell or the gate's
 `[^\s|;&]+\.py` pattern breaks on - whitespace, quotes, `` ` ``, `$`, `\` on POSIX, ``|;&<>()*?[]{}!#^``, control characters, a
 leading `~`; non-ASCII letters (`/home/jürgen`) and a `~` inside the path (`PROGRA~1`) keep their commands. A withheld path gets no kb
 command, and the prompt says why (proof: `corvin_operator/voice/hooks/test_path_gate_builtin_chat_commands.py`,

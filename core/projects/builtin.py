@@ -162,12 +162,28 @@ def chat_guidance(root: str, windows: Optional[bool] = None) -> str:
                 "only when its path is written exactly and unquoted. So do not create entries or change task status here - tell the user "
                 "to do that in the Corvin console. " + rules)
     kb, rp = cmds
+    py = python_cmd(windows)
     return (f"This is Corvin's own knowledge base and you may work in it. Create a new entry only with "
-            f"`python3 {kb} --repo {rp} new <type> --title \"...\" --actor {act}` (a decision is created as a proposed draft) and change "
-            f"a task's status only with `python3 {kb} --repo {rp} task <T-id> <state> --actor {act}` - both commit by themselves; the "
-            f"knowledge base's autonomy rules decide what you may do on your own. Write each path exactly as shown, never quoted. "
-            f"After writing a note, commit exactly the files you changed (`git -C {rp} add -- <files>`, then "
-            f"`commit -m \"...\" -- <files>`) and run `python3 {kb} --repo {rp} check`. " + rules)
+            f"`{py} {kb} --repo {rp} new <type> --title \"...\" --actor {act}` and change a task's status only with "
+            f"`{py} {kb} --repo {rp} task <T-id> <state> --actor {act}` - both commit by themselves; the knowledge base's autonomy rules "
+            f"decide what you may do on your own. A decision you create is a proposed draft and MUST name its concept: add "
+            f"`--link inspired_by=CONCEPT-NNNN` (create the concept first with `new concept`), otherwise the engine refuses it. "
+            f"Write each path exactly as shown, never quoted. After writing a note, commit exactly the files you changed "
+            f"(`git -C {rp} add -- <files>`, then `commit -m \"...\" -- <files>`) and run `{py} {kb} --repo {rp} check`. " + rules)
+
+
+def python_cmd(windows: Optional[bool] = None) -> str:
+    """How a Bash command names the interpreter - the rule of ``kb_locator.python_cmd``: ``python`` on Windows (there is no python3
+    there), else ``python3``. Both match the path gate's pinned-tool pattern."""
+    import os  # noqa: PLC0415
+    return "python" if ((os.name == "nt") if windows is None else windows) else "python3"
+
+
+def attach_note() -> str:
+    """The sentence "Use in a chat" shows for Corvin itself: what the assistant may really do there (not the generic project note)."""
+    return ("Applies from the chat's next message. The assistant can create and change notes and files outside the knowledge base's "
+            "typed folders; decisions, concepts, ideas, plans, reviews and tasks - and every status - change only through the knowledge "
+            "base's own engine (kb.py), as an agent under its autonomy rules.")
 
 
 def is_builtin(project_id: Optional[str]) -> bool:

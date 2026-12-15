@@ -81,7 +81,11 @@ class BuiltinCorvin(_Base):
             sid = self._chat(c)
             r = c.own.post(f"{_URL}/corvin/attach", json={"session_id": sid}, headers=h)
             self.assertEqual(r.status_code, 200, r.text)
-            self.assertIn("can create and change", r.json()["note"])
+            # review round 5 #2: Corvin's own note - the generic "Its file tools can create and change the project's files" was false here
+            note = r.json()["note"]
+            self.assertNotIn("Its file tools can create and change the project's files", note)
+            self.assertIn("change only through the knowledge base's own engine (kb.py)", note)
+            self.assertIn("notes", note)
             self.assertEqual(c.own.get(f"{_URL}/corvin").json()["assistant_access"], "write")
             parts = attachment.spawn_parts("_default", sid, class_allows=lambda x: True)
             self.assertEqual((parts["project_id"], parts["access"], parts["classification"]), ("corvin", "write", "internal"))
@@ -121,6 +125,9 @@ class BuiltinCorvin(_Base):
             # review round 1 #2: the chat's kb commands run as an agent - in the env AND in the commands the prompt names
             self.assertEqual(parts["env"].get("KB_ACTOR"), "agent:console-chat")
             self.assertIn("--actor agent:console-chat", block)
+            # review round 5 #2: an agent's decision draft is refused without its concept link - the prompt says so
+            self.assertIn("--link inspired_by=CONCEPT-NNNN", block)
+            self.assertNotIn("(a decision is created as a proposed draft)", block)
             self.assertIsNone(attachment.spawn_parts("_default", sid, class_allows=lambda x: False), "the data-flow gate still decides")
             # its protection cannot be changed - not even lowered back to read
             r = c.own.put(f"{_URL}/corvin/settings", json={"assistant_access": "read"}, headers=h)
@@ -227,6 +234,41 @@ class BuiltinCorvin(_Base):
             self.assertEqual(r.returncode, 0, r.stderr or r.stdout)
             last = json.loads((root / "kb" / "audit.jsonl").read_text(encoding="utf-8").splitlines()[-1])
             self.assertEqual((last["op"], last["actor"]), ("new", "kb"), last)
+
+    def test_the_decision_command_the_prompt_names_is_accepted_by_the_engine_for_the_chats_agent(self):
+        """Review round 5 #2, with the REAL engine and the chat's spawn env: `kb new decision` as the chat's agent is refused without a
+        concept link (A1_incomplete_draft) and accepted with the `--link inspired_by=CONCEPT-...` the prompt now names."""
+        import json
+        from core.projects import attachment
+        meta = self.bound / "kb" / "_meta" / "sources.yaml"
+        meta.write_text(meta.read_text(encoding="utf-8").replace("    dirs:\n", "    dirs:\n      decisions: decision\n"
+                                                                 "      concepts: concept\n", 1), encoding="utf-8")
+        tpl = base._MARKET.parent / "kb_template" / "kb" / "_meta" / "autonomy.yaml"
+        (self.bound / "kb" / "_meta" / "autonomy.yaml").write_text(tpl.read_text(encoding="utf-8"), encoding="utf-8")
+        subprocess.run(["git", "-C", str(self.bound), "add", "-A"], check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(self.bound), "-c", "user.name=t", "-c", "user.email=t@x", "commit", "-qm", "layout"],
+                       check=True, capture_output=True)
+        with self._ctx() as c:
+            sid = self._chat(c)
+            self.assertEqual(c.own.post(f"{_URL}/corvin/attach", json={"session_id": sid}, headers=self._h(c)).status_code, 200)
+            parts = attachment.spawn_parts("_default", sid, class_allows=lambda x: True)
+            env = {k: v for k, v in os.environ.items() if not k.startswith("KB_")}
+            env.update(parts["env"])
+            kb = [sys.executable, str(self.bound / "scripts" / "kb.py"), "--repo", str(self.bound)]
+
+            def run(*a):
+                r = subprocess.run([*kb, *a], capture_output=True, text=True, env=env, timeout=120)
+                return r.returncode, r.stdout + r.stderr
+
+            rc, out = run("new", "decision", "--title", "without a concept", "--actor", "agent:console-chat")
+            self.assertNotEqual(rc, 0, out)
+            self.assertIn("must name its concept", out)
+            rc, out = run("new", "concept", "--title", "the idea behind it", "--actor", "agent:console-chat")
+            self.assertEqual(rc, 0, out)
+            concept = json.loads(out)["id"]
+            rc, out = run("new", "decision", "--title", "with its concept", "--actor", "agent:console-chat",
+                          "--link", f"inspired_by={concept}")
+            self.assertEqual(rc, 0, out)
 
     def test_a_knowledge_base_that_vanished_after_creation_is_kb_missing_and_attach_does_not_wait(self):
         """Review round 1 #4: once this process created the tenant's KB it never runs kb_init again, so a KB that is gone later is not
