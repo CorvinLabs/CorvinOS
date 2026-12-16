@@ -2763,7 +2763,9 @@ oracle for host paths, no UNC host contacted. Before ANY filesystem call a store
 or `:`, or a part Windows reads as a drive or anchor (`\\host\share`, `C:`), is refused (`outside_kb`), and every
 candidate must stay lexically under the root it was joined to — on a Windows host `root.joinpath("\\evil\share\x")`
 would otherwise BE the SMB path. The time budget is checked per row and per suffix candidate, so rows that match no
-file cannot run past it. `kb.anchors` (and the audit field
+file cannot run past it. A part with an embedded NUL is refused the same way, every filesystem call on a path
+built from row data treats `ValueError`/`TypeError` like a missing file, and a row of untrusted shape (a uid that is
+not text, any error while reading it) is skipped as `unreadable` — one bad row never fails the build. `kb.anchors` (and the audit field
 `anchors`) counts what is SERVED: `paths` + `docs` + `commits` + evidence call site/e2e test/commit — 0 when truncated. `project` is required (422 without; `corvin` = the tenant's own
 KB); a project this tenant does not have is 404 `no such project`; the KB path comes from the tenant's registry only.
 A project KB is indexed under its graph lock first, like `/graph`. Without a usable graph: 200 with `entities: []` and
@@ -2782,7 +2784,9 @@ differs from the cached one — never on a timer — under one lock per (tenant,
 that finds the lock taken never waits on it (no parked worker thread): it gets the earlier cached index with its own
 ETag when that cache was written by the CURRENT builder version, else 503 with `Retry-After: 5`. The cache is
 `<tenant_home>/global/ide_nav/<kb_key>/anchors.json` (`mkstemp` + `os.replace`, `0o600`; a linked `ide_nav` or
-`<kb_key>` folder is refused and the build is served uncached). Derived and deletable; L36 erasure removes it with the
+`<kb_key>` folder is refused and the build is served uncached). When the cache cannot be written (read-only or full
+disk, a linked folder) the payload is kept in memory for its ETag — per (tenant, KB), at most 16 entries and 64 MiB — so
+repeated requests neither rebuild nor record again (one record per ETag). Derived and deletable; L36 erasure removes it with the
 tenant home. Measured 2026-12-16 on a copy of the operator KB (2 153 entities, 7 828 anchors): build 1.18–1.26 s,
 1 066 645 response bytes, cached 200 ≈ 22 ms, 304 ≈ 10–20 ms.
 

@@ -534,6 +534,34 @@ class BuildBudgetExceeded(RuntimeError):
         self.kind = kind
 
 
+#: When the cache file cannot be written (read-only or full disk, a linked ide_nav), the built payload is kept here per
+#: (tenant, kb key) for its ETag, so repeated requests neither rebuild nor record again. Bounded by entries and bytes.
+_UNCACHED: "Dict[Tuple[str, str], Tuple[str, Dict[str, Any], int]]" = {}
+_UNCACHED_MAX_ENTRIES = 16
+_UNCACHED_MAX_BYTES = 64 * 1024 * 1024
+_UNCACHED_LOCK = threading.Lock()
+#: (tenant, kb key, ETag) whose build was recorded although its cache could not be written: one record per ETag
+_STORE_FAILED: "Dict[Tuple[str, str, str], None]" = {}
+
+
+def _remember_uncached(tenant_id: str, kb_key: str, etag_value: str, payload: Dict[str, Any]) -> None:
+    size = _size(payload)
+    with _UNCACHED_LOCK:
+        _UNCACHED.pop((tenant_id, kb_key), None)
+        if size > _UNCACHED_MAX_BYTES:
+            return
+        _UNCACHED[(tenant_id, kb_key)] = (etag_value, payload, size)
+        while (len(_UNCACHED) > _UNCACHED_MAX_ENTRIES
+               or sum(v[2] for v in _UNCACHED.values()) > _UNCACHED_MAX_BYTES):
+            _UNCACHED.pop(next(iter(_UNCACHED)))
+
+
+def _uncached(tenant_id: str, kb_key: str, etag_value: str) -> Optional[Dict[str, Any]]:
+    with _UNCACHED_LOCK:
+        hit = _UNCACHED.get((tenant_id, kb_key))
+    return hit[1] if hit is not None and hit[0] == etag_value else None
+
+
 #: (tenant, kb key, ETag) whose time overrun was already recorded: at most one record per ETag (bounded memory)
 _TIME_OVERRUNS: "Dict[Tuple[str, str, str], None]" = {}
 _TIME_OVERRUNS_MAX = 256
@@ -557,6 +585,10 @@ def _path_parts(raw: str) -> Tuple[bool, Tuple[str, ...]]:
     return pp.is_absolute(), tuple(pp.parts[1:] if pp.is_absolute() else pp.parts)
 
 
+#: what a filesystem call on a path built from row data may raise: one bad row is skipped, never fails the build
+_FS_ERRORS = (OSError, RuntimeError, ValueError, TypeError)
+
+
 def _safe_parts(parts: Tuple[str, ...]) -> bool:
     """Whether every part is a plain name on BOTH path flavours. A part carrying ``\\`` or ``:``, or one Windows reads
     as a drive or an anchor (``\\\\host\\share``, ``C:``), would make ``root.joinpath(*parts)`` on a Windows host jump
@@ -564,7 +596,7 @@ def _safe_parts(parts: Tuple[str, ...]) -> bool:
     from pathlib import PureWindowsPath  # noqa: PLC0415
 
     for part in parts:
-        if not part or "\\" in part or ":" in part:
+        if not part or "\\" in part or ":" in part or "\x00" in part:
             return False
         w = PureWindowsPath(part)
         if w.drive or w.anchor:
@@ -669,7 +701,11 @@ class _Locator:
             cand = self.root.joinpath(*rest)
             if not _under(self.root, cand):
                 continue
-            if os.path.lexists(cand):
+            try:
+                exists = os.path.lexists(cand)
+            except _FS_ERRORS:
+                exists = False
+            if exists:
                 yield cand, "suffix", parts[:i]
 
 
@@ -737,15 +773,26 @@ class _Build:
 def _read_file(ctx: "_Build", target: Path) -> Tuple[Optional[Dict[str, Any]], Optional[str], Optional[Path]]:
     """``(frontmatter, None, resolved)`` of *target* under ``load_document``'s rules, or ``(None, reason, resolved)``.
     A resolved file is parsed at most once per build (memo)."""
-    from .routes import plugins_corvin_knowledge_api as kg  # noqa: PLC0415 - shared reader rules
-
     try:
         resolved = target.resolve(strict=True)
-    except (OSError, RuntimeError):
+    except _FS_ERRORS:                  # ValueError: an embedded NUL; TypeError: never from data, kept for safety
         return None, "not_found", None
     if resolved in ctx.memo:
         meta, why = ctx.memo[resolved]
         return meta, why, resolved
+    try:
+        out = _read_resolved(ctx, resolved)
+    except BuildBudgetExceeded:          # a RuntimeError too: the budget stop must reach the build, never a skip
+        raise
+    except _FS_ERRORS:
+        out = (None, "unreadable")
+    ctx.memo[resolved] = out
+    return out[0], out[1], resolved
+
+
+def _read_resolved(ctx: "_Build", resolved: Path) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+    from .routes import plugins_corvin_knowledge_api as kg  # noqa: PLC0415 - shared reader rules
+
     if not resolved.is_relative_to(ctx.root):
         out: Tuple[Optional[Dict[str, Any]], Optional[str]] = (None, "outside_kb")
     elif resolved.suffix != ".md" or not resolved.is_file():
@@ -762,8 +809,7 @@ def _read_file(ctx: "_Build", target: Path) -> Tuple[Optional[Dict[str, Any]], O
                 out = (None, "frontmatter") if err else (meta, None)
         except (OSError, UnicodeDecodeError):
             out = (None, "unreadable")
-    ctx.memo[resolved] = out
-    return out[0], out[1], resolved
+    return out
 
 
 #: _read_meta's answer for a legacy row (no uid, no frontmatter id) found only by the free suffix search: it is retried
@@ -786,7 +832,7 @@ def _read_meta(ctx: "_Build", row: Dict[str, Any], *, retry: bool = False
         if kind == "direct":
             try:
                 res = target.resolve(strict=True)
-            except (OSError, RuntimeError):
+            except _FS_ERRORS:
                 res = None
             if res is not None and res in ctx.used:
                 return None, "duplicate", None         # one entity per file: never parsed again
@@ -816,6 +862,26 @@ def _read_meta(ctx: "_Build", row: Dict[str, Any], *, retry: bool = False
     return None, reason if reason in ("too_large", "unreadable", "frontmatter", "not_markdown") else "not_found", None
 
 
+def _read_meta_guarded(ctx: "_Build", row: Dict[str, Any], *, retry: bool = False
+                       ) -> Tuple[Optional[Dict[str, Any]], Optional[str], Optional[Path]]:
+    """:func:`_read_meta` for a row of untrusted shape: a key that is not text skips the row, and an error of any
+    path or parse call on its data skips the row (``unreadable``) - one bad row never fails the build."""
+    for k in ("uid", "id"):
+        if row.get(k) is not None and not isinstance(row.get(k), str):
+            return None, "unreadable", None
+    try:
+        return _read_meta(ctx, row, retry=retry)
+    except BuildBudgetExceeded:
+        raise
+    except Exception as exc:  # noqa: BLE001 - one row's data must never fail the whole index
+        log.warning("anchor index: a graph row was skipped (%s)", type(exc).__name__)
+        return None, "unreadable", None
+
+
+def _text(value: Any) -> str:
+    return value if isinstance(value, str) else ""
+
+
 def _payload(repo: Path, kb_key: str, anchor_repo: Optional[str], graph_state: str,
              etag_value: str) -> Tuple[Dict[str, Any], Dict[str, int]]:
     from .routes import plugins_corvin_knowledge_api as kg  # noqa: PLC0415
@@ -836,7 +902,7 @@ def _payload(repo: Path, kb_key: str, anchor_repo: Optional[str], graph_state: s
     try:
         for row in rows:
             ctx.tick()
-            meta, why, resolved = _read_meta(ctx, row)
+            meta, why, resolved = _read_meta_guarded(ctx, row)
             if why == _DEFER:
                 deferred.append(row)
                 continue
@@ -848,7 +914,7 @@ def _payload(repo: Path, kb_key: str, anchor_repo: Optional[str], graph_state: s
             found.append((row, meta))
         for row in deferred:
             ctx.tick()
-            meta, why, resolved = _read_meta(ctx, row, retry=True)
+            meta, why, resolved = _read_meta_guarded(ctx, row, retry=True)
             if meta is None:
                 skipped += 1
                 reasons[why or "outside_kb"] += 1
@@ -863,10 +929,10 @@ def _payload(repo: Path, kb_key: str, anchor_repo: Optional[str], graph_state: s
         ent = {
             "key": row.get("uid") or row.get("id"),
             "id": row.get("id") or None,
-            "type": row.get("type") or "",
-            "status": row.get("status") or "",
-            "title": row.get("title") or "",
-            "realization": row.get("realization") or None,
+            "type": _text(row.get("type")),
+            "status": _text(row.get("status")),
+            "title": _text(row.get("title")),
+            "realization": _text(row.get("realization")) or None,
             "former_ids": _strings(meta.get("renumbered_from"), cap=cap),
             "paths": _strings(meta.get("paths"), cap=cap),
             "docs": _strings(meta.get("docs"), cap=cap),
@@ -983,11 +1049,18 @@ def _build_and_store(tenant_id: str, kb_key: str, repo: Path, graph_state: str, 
             _record_build(tenant_id, kb_key, counts, duration_ms, "error")
         payload["etag"] = None             # no validator: a client must not revalidate a transient error
         return payload
+    outcome = "error" if counts.get("all_skipped") else ("truncated" if payload["truncated"] else "ok")
     try:
         _store(tenant_id, kb_key, etag_value, payload)
-    except (OSError, ValueError) as exc:   # the cache is derived: serve the build anyway
+    except (OSError, ValueError) as exc:   # the cache is derived: serve the build anyway, from memory next time
         log.warning("anchor index of %s/%s not cached: %s", tenant_id, kb_key, type(exc).__name__)
-    outcome = "error" if counts.get("all_skipped") else ("truncated" if payload["truncated"] else "ok")
+        _remember_uncached(tenant_id, kb_key, etag_value, payload)
+        key = (tenant_id, kb_key, etag_value)
+        if key in _STORE_FAILED:
+            return payload                 # rebuilt after the memory entry was evicted: recorded already
+        _STORE_FAILED[key] = None
+        while len(_STORE_FAILED) > _TIME_OVERRUNS_MAX:
+            _STORE_FAILED.pop(next(iter(_STORE_FAILED)))
     _record_build(tenant_id, kb_key, counts, duration_ms, outcome)
     return payload
 
@@ -1051,6 +1124,9 @@ def serve(tenant_id: str, project: str, if_none_match: Optional[str] = None) -> 
                     raise GraphTooLargeForNav("the knowledge graph of this knowledge base is too large to read")
                 raise PayloadTooLarge("the anchor index of this knowledge base is too large to serve")
             return 200, tag, c["payload"]
+        mem = _uncached(tenant_id, project, tag)
+        if mem is not None:
+            return 200, tag, mem
         payload = _build_and_store(tenant_id, project, repo, state, tag, map_bytes)
         return 200, payload.get("etag"), payload
     finally:

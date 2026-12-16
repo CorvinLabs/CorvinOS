@@ -150,6 +150,91 @@ class AnchorsRoute(NavCase):
         self.assertEqual(codes, [413] * 5)
         self.assertEqual([x["details"]["outcome"] for x in recs], ["error"])
 
+    def test_crafted_rows_never_fail_the_build(self):
+        """An embedded NUL (absolute and relative), a uid that is not text, and a row whose read raises: each is skipped,
+        the index is served (never a 500), and repeated requests record nothing more."""
+        kb = fx.Kb(self.tmp / f"bound-nul-{os.getpid()}", self.bound.engine)
+        shutil.copytree(self.bound.repo, kb.repo, symlinks=True)
+        kb.index()
+        bad = [{"uid": "01EEEEEEEEEEEEEEEEEEEEEE01", "id": "ADR-9201", "path": str(kb.repo) + "/decisions/x\u0000.md"},
+               {"uid": "01EEEEEEEEEEEEEEEEEEEEEE02", "id": "ADR-9202", "path": "decisions/x\u0000.md"},
+               {"uid": {"not": "text"}, "id": "ADR-9203", "path": "decisions/y.md"},
+               {"uid": "01EEEEEEEEEEEEEEEEEEEEEE04", "id": "ADR-9204", "path": "decisions/raises.md"}]
+        with (kb.repo / "kb" / "graph" / "entities.jsonl").open("a", encoding="utf-8") as fh:
+            for row in bad:
+                fh.write(json.dumps({"type": "decision", "title": "bad", "status": "accepted", **row}) + "\n")
+        with self.sandbox() as (clients, home), mock.patch.dict(os.environ, {"CORVIN_KB_REPO": str(kb.repo)}):
+            from corvin_console import kb_nav_index  # noqa: PLC0415 - the sandbox's module
+
+            real = kb_nav_index._read_meta
+
+            def flaky(ctx, row, **k):
+                if row.get("id") == "ADR-9204":
+                    raise ValueError("a crafted row that makes a path call fail")
+                return real(ctx, row, **k)
+
+            with mock.patch.object(kb_nav_index, "_read_meta", side_effect=flaky):
+                rs = [self.anchors(clients[TENANT_A][0]) for _ in range(3)]
+            recs = fx.chain_records(home, TENANT_A, "kb.nav_index_built")
+        for r in rs:
+            self.assertEqual(r.status_code, 200, r.text[:200])
+        body = rs[0].json()
+        assert_contract(self, body)
+        self.assertEqual(body["kb"]["entities"], 6)
+        self.assertEqual(body["kb"]["skipped"], 4)
+        self.assertEqual(body["kb"]["skipped_reasons"]["outside_kb"], 2, body["kb"])    # NUL: refused lexically
+        self.assertEqual(body["kb"]["skipped_reasons"]["unreadable"], 2, body["kb"])
+        self.assertEqual([x["details"]["outcome"] for x in recs], ["ok"])
+
+    def _count_builds(self, kb_nav_index):
+        calls = []
+        real = kb_nav_index._payload
+
+        def counting(*a, **k):
+            calls.append(1)
+            return real(*a, **k)
+
+        patcher = mock.patch.object(kb_nav_index, "_payload", side_effect=counting)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return calls
+
+    def test_an_unwritable_cache_folder_means_one_build_and_one_record(self):
+        if os.name != "posix" or os.geteuid() == 0:
+            self.skipTest("needs POSIX permissions and a non-root user")
+        with self.sandbox() as (clients, home):
+            from corvin_console import kb_nav_index  # noqa: PLC0415 - the sandbox's module
+
+            nav = home / "tenants" / TENANT_A / "global" / "ide_nav"
+            nav.mkdir(parents=True)
+            nav.chmod(0o500)                               # read-only: the KB folder cannot be created in it
+            self.addCleanup(nav.chmod, 0o700)
+            builds = self._count_builds(kb_nav_index)
+            rs = [self.anchors(clients[TENANT_A][0]) for _ in range(4)]
+            recs = fx.chain_records(home, TENANT_A, "kb.nav_index_built")
+            self.assertFalse((nav / "corvin").exists())
+        self.assertEqual([r.status_code for r in rs], [200] * 4)
+        self.assertEqual({r.content for r in rs}, {rs[0].content})
+        self.assertEqual(len(builds), 1)
+        self.assertEqual(len(recs), 1)
+
+    def test_a_linked_cache_folder_means_one_build_and_one_record(self):
+        with self.sandbox() as (clients, home):
+            from corvin_console import kb_nav_index  # noqa: PLC0415 - the sandbox's module
+
+            nav = home / "tenants" / TENANT_A / "global" / "ide_nav"
+            elsewhere = home / "elsewhere"
+            elsewhere.mkdir()
+            nav.parent.mkdir(parents=True, exist_ok=True)
+            os.symlink(elsewhere, nav)
+            builds = self._count_builds(kb_nav_index)
+            rs = [self.anchors(clients[TENANT_A][0]) for _ in range(4)]
+            recs = fx.chain_records(home, TENANT_A, "kb.nav_index_built")
+            self.assertEqual(list(elsewhere.iterdir()), [])
+        self.assertEqual([r.status_code for r in rs], [200] * 4)
+        self.assertEqual(len(builds), 1)
+        self.assertEqual(len(recs), 1)
+
     def test_an_older_builders_cache_is_not_served_while_the_lock_is_held(self):
         """With a build running, only a cache of the CURRENT builder may stand in; an older one is 503, never served."""
         with self.sandbox() as (clients, home):
