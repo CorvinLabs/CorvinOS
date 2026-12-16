@@ -22,6 +22,7 @@ import fnmatch
 import hashlib
 import json
 import logging
+import math
 import os
 import re
 import tempfile
@@ -43,6 +44,9 @@ _CACHE_OVERHEAD_BYTES = 4096
 #: at most this many entries per frontmatter list (paths, docs, commits, former ids, each relation); the rest is
 #: dropped and counted in ``kb.capped``. Bounds the work of a crafted 512 KB list (55 000 entries).
 MAX_LIST_ITEMS = 1000
+#: a single served string (a path, a commit, a link target) longer than this is dropped and counted in ``kb.capped``
+MAX_STRING_CHARS = 2048
+_MAX_ABS_NUMBER = 10 ** 18
 #: the repo map is a small configuration file
 MAX_REPO_MAP_BYTES = 64 * 1024
 MAX_REPOS = 64
@@ -466,6 +470,21 @@ class _Capped:
         self.dropped = 0
 
 
+def _scalar_text(v: Any) -> Optional[str]:
+    """Frontmatter values are untrusted: only text, or a bounded finite number (an author's ``commits: [1234567]``),
+    becomes a string. Booleans, null, dates, lists, maps and huge integers (``str()`` of a 4 000-digit int raises) are
+    ignored - never converted, never an error."""
+    if isinstance(v, str):
+        return v
+    if isinstance(v, bool):
+        return None
+    if isinstance(v, int):
+        return str(v) if -_MAX_ABS_NUMBER < v < _MAX_ABS_NUMBER else None
+    if isinstance(v, float):
+        return repr(v) if math.isfinite(v) and abs(v) < _MAX_ABS_NUMBER else None
+    return None
+
+
 def _strings(value: Any, *, keep_abs: bool = False, cap: Optional[_Capped] = None,
              into: Optional[Dict[str, None]] = None) -> List[str]:
     """A frontmatter list (or a single scalar) as unique strings, in order, at most :data:`MAX_LIST_ITEMS` (the rest
@@ -476,9 +495,14 @@ def _strings(value: Any, *, keep_abs: bool = False, cap: Optional[_Capped] = Non
         return list(out)
     items = value if isinstance(value, list) else [value]
     for v in items:
-        if isinstance(v, (str, int, float)) and not isinstance(v, bool):
-            s = str(v).strip()
+        s = _scalar_text(v)
+        if s is not None:
+            s = s.strip()
             if not s or s in out or (not keep_abs and _ABS_RE.match(s)):
+                continue
+            if len(s) > MAX_STRING_CHARS:
+                if cap is not None:
+                    cap.dropped += 1
                 continue
             if len(out) >= MAX_LIST_ITEMS:
                 if cap is not None:
@@ -507,8 +531,9 @@ def _rels(meta: Dict[str, Any], cap: Optional[_Capped] = None) -> Dict[str, List
     rels: Dict[str, Dict[str, None]] = {k: {} for k in _REL_KEYS}
     links = meta.get("links")
     for link in links if isinstance(links, list) else []:
-        if isinstance(link, dict) and link.get("rel") in rels:
-            _strings(link.get("to"), cap=cap, into=rels[link["rel"]])
+        rel = link.get("rel") if isinstance(link, dict) else None
+        if isinstance(rel, str) and rel in rels and isinstance(link.get("to"), str):
+            _strings(link["to"], cap=cap, into=rels[rel])
     for k in ("depends_on", "supersedes"):       # the ADR-0264 top-level lists
         _strings(meta.get(k), cap=cap, into=rels[k])
     return {k: list(v) for k, v in rels.items()}
@@ -536,7 +561,7 @@ class BuildBudgetExceeded(RuntimeError):
 
 #: When the cache file cannot be written (read-only or full disk, a linked ide_nav), the built payload is kept here per
 #: (tenant, kb key) for its ETag, so repeated requests neither rebuild nor record again. Bounded by entries and bytes.
-_UNCACHED: "Dict[Tuple[str, str], Tuple[str, Dict[str, Any], int]]" = {}
+_UNCACHED: "Dict[Tuple[str, str], Tuple[str, Optional[Dict[str, Any]], int, Optional[str]]]" = {}
 _UNCACHED_MAX_ENTRIES = 16
 _UNCACHED_MAX_BYTES = 64 * 1024 * 1024
 _UNCACHED_LOCK = threading.Lock()
@@ -544,22 +569,46 @@ _UNCACHED_LOCK = threading.Lock()
 _STORE_FAILED: "Dict[Tuple[str, str, str], None]" = {}
 
 
-def _remember_uncached(tenant_id: str, kb_key: str, etag_value: str, payload: Dict[str, Any]) -> None:
-    size = _size(payload)
+def _remember_uncached(tenant_id: str, kb_key: str, etag_value: str, payload: Optional[Dict[str, Any]],
+                       too_large: Optional[str] = None) -> None:
+    """Keep a built payload - or the too-large verdict (``"graph"`` | ``"payload"``) - for its ETag."""
+    size = _size(payload) if payload is not None else 0
     with _UNCACHED_LOCK:
         _UNCACHED.pop((tenant_id, kb_key), None)
         if size > _UNCACHED_MAX_BYTES:
             return
-        _UNCACHED[(tenant_id, kb_key)] = (etag_value, payload, size)
+        _UNCACHED[(tenant_id, kb_key)] = (etag_value, payload, size, too_large)
         while (len(_UNCACHED) > _UNCACHED_MAX_ENTRIES
                or sum(v[2] for v in _UNCACHED.values()) > _UNCACHED_MAX_BYTES):
             _UNCACHED.pop(next(iter(_UNCACHED)))
 
 
 def _uncached(tenant_id: str, kb_key: str, etag_value: str) -> Optional[Dict[str, Any]]:
+    """The remembered payload for this ETag; raises the remembered too-large verdict; None when nothing matches."""
     with _UNCACHED_LOCK:
         hit = _UNCACHED.get((tenant_id, kb_key))
-    return hit[1] if hit is not None and hit[0] == etag_value else None
+    if hit is None or hit[0] != etag_value:
+        return None
+    _raise_too_large(hit[3])
+    return hit[1]
+
+
+def _raise_too_large(kind: Optional[str]) -> None:
+    if kind == "graph":
+        raise GraphTooLargeForNav("the knowledge graph of this knowledge base is too large to read")
+    if kind:
+        raise PayloadTooLarge("the anchor index of this knowledge base is too large to serve")
+
+
+def _record_once_per_etag(tenant_id: str, kb_key: str, etag_value: str) -> bool:
+    """True the first time (tenant, KB, ETag) is seen here (bounded): the caller records, later calls do not."""
+    key = (tenant_id, kb_key, etag_value)
+    if key in _STORE_FAILED:
+        return False
+    _STORE_FAILED[key] = None
+    while len(_STORE_FAILED) > _TIME_OVERRUNS_MAX:
+        _STORE_FAILED.pop(next(iter(_STORE_FAILED)))
+    return True
 
 
 #: (tenant, kb key, ETag) whose time overrun was already recorded: at most one record per ETag (bounded memory)
@@ -715,7 +764,9 @@ _ID_NUM_RE = re.compile(r"^([A-Z]+)-(\d+)$")
 
 
 def _id_key(value: Any) -> Optional[Tuple[str, int]]:
-    m = _ID_NUM_RE.match(str(value or ""))
+    if not isinstance(value, str) or len(value) > 64:
+        return None
+    m = _ID_NUM_RE.match(value)
     return (m.group(1), int(m.group(2))) if m else None
 
 
@@ -736,7 +787,8 @@ def _identity(meta: Dict[str, Any], row: Dict[str, Any], target: Path) -> Option
     uid - the frontmatter id), ``"name"`` (a legacy file without an id: only the id its file name gives, which every
     file of that name shares), or None (another entity)."""
     if row.get("uid"):
-        return "strong" if str(meta.get("uid") or "") == str(row["uid"]) else None
+        uid = meta.get("uid")
+        return "strong" if isinstance(uid, str) and uid == row["uid"] else None
     want = _id_key(row.get("id"))
     if want is None:
         return None
@@ -878,6 +930,27 @@ def _read_meta_guarded(ctx: "_Build", row: Dict[str, Any], *, retry: bool = Fals
         return None, "unreadable", None
 
 
+def _entry(row: Dict[str, Any], meta: Dict[str, Any], cap: "_Capped") -> Dict[str, Any]:
+    """The served entry of one entity: only anchor fields, every frontmatter value type-checked."""
+    ev = _evidence(meta)
+    ent = {
+        "key": row.get("uid") or row.get("id"),
+        "id": row.get("id") or None,
+        "type": _text(row.get("type")),
+        "status": _text(row.get("status")),
+        "title": _text(row.get("title")),
+        "realization": _text(row.get("realization")) or None,
+        "former_ids": _strings(meta.get("renumbered_from"), cap=cap),
+        "paths": _strings(meta.get("paths"), cap=cap),
+        "docs": _strings(meta.get("docs"), cap=cap),
+        "commits": _strings(meta.get("commits"), cap=cap),
+        "evidence": ev,
+        "parent": (_strings(meta.get("epic")) or _strings(meta.get("initiative")) or [None])[0],
+        "rels": _rels(meta, cap),
+    }
+    return ent
+
+
 def _text(value: Any) -> str:
     return value if isinstance(value, str) else ""
 
@@ -925,23 +998,14 @@ def _payload(repo: Path, kb_key: str, anchor_repo: Optional[str], graph_state: s
         budget_exceeded = exc.kind
         found = []
     for row, meta in found:
-        ev = _evidence(meta)
-        ent = {
-            "key": row.get("uid") or row.get("id"),
-            "id": row.get("id") or None,
-            "type": _text(row.get("type")),
-            "status": _text(row.get("status")),
-            "title": _text(row.get("title")),
-            "realization": _text(row.get("realization")) or None,
-            "former_ids": _strings(meta.get("renumbered_from"), cap=cap),
-            "paths": _strings(meta.get("paths"), cap=cap),
-            "docs": _strings(meta.get("docs"), cap=cap),
-            "commits": _strings(meta.get("commits"), cap=cap),
-            "evidence": ev,
-            "parent": (_strings(meta.get("epic")) or _strings(meta.get("initiative")) or [None])[0],
-            "rels": _rels(meta, cap),
-        }
-        entities.append(ent)
+        try:
+            entities.append(_entry(row, meta, cap))
+        except BuildBudgetExceeded:
+            raise
+        except Exception as exc:  # noqa: BLE001 - one entity's frontmatter must never fail the whole index
+            log.warning("anchor index: an entity was skipped while building its entry (%s)", type(exc).__name__)
+            skipped += 1
+            reasons["unreadable"] += 1
     error_reason: Optional[str] = None
     if budget_exceeded:
         state, error_reason = "error", "budget_exceeded"
@@ -1027,13 +1091,17 @@ def _build_and_store(tenant_id: str, kb_key: str, repo: Path, graph_state: str, 
     try:
         payload, counts = _payload(repo, kb_key, _anchor_repo(tenant_id, kb_key, map_bytes), graph_state, etag_value)
     except (PayloadTooLarge, GraphTooLargeForNav) as exc:
-        _record_build(tenant_id, kb_key, {}, int((time.monotonic() - started) * 1000), "error")
         kind = "graph" if isinstance(exc, GraphTooLargeForNav) else "payload"
+        record = True
         try:                       # remembered for this ETag: the next request answers 413 without a rebuild or a record
             _store(tenant_id, kb_key, etag_value, None, too_large=kind)
         except (OSError, ValueError) as store_exc:
             log.warning("anchor index of %s/%s: too-large marker not cached: %s", tenant_id, kb_key,
                         type(store_exc).__name__)
+            _remember_uncached(tenant_id, kb_key, etag_value, None, too_large=kind)
+            record = _record_once_per_etag(tenant_id, kb_key, etag_value)
+        if record:
+            _record_build(tenant_id, kb_key, {}, int((time.monotonic() - started) * 1000), "error")
         raise
     except BaseException:
         _record_build(tenant_id, kb_key, {}, int((time.monotonic() - started) * 1000), "error")
@@ -1055,12 +1123,8 @@ def _build_and_store(tenant_id: str, kb_key: str, repo: Path, graph_state: str, 
     except (OSError, ValueError) as exc:   # the cache is derived: serve the build anyway, from memory next time
         log.warning("anchor index of %s/%s not cached: %s", tenant_id, kb_key, type(exc).__name__)
         _remember_uncached(tenant_id, kb_key, etag_value, payload)
-        key = (tenant_id, kb_key, etag_value)
-        if key in _STORE_FAILED:
+        if not _record_once_per_etag(tenant_id, kb_key, etag_value):
             return payload                 # rebuilt after the memory entry was evicted: recorded already
-        _STORE_FAILED[key] = None
-        while len(_STORE_FAILED) > _TIME_OVERRUNS_MAX:
-            _STORE_FAILED.pop(next(iter(_STORE_FAILED)))
     _record_build(tenant_id, kb_key, counts, duration_ms, outcome)
     return payload
 

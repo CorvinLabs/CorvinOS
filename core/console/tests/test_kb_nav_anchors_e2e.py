@@ -235,6 +235,102 @@ class AnchorsRoute(NavCase):
         self.assertEqual(len(builds), 1)
         self.assertEqual(len(recs), 1)
 
+    _FIELDS = ("paths", "docs", "commits", "renumbered_from", "epic", "initiative", "done_evidence", "links",
+               "depends_on", "supersedes", "uid", "id")
+    _HOSTILE_YAML = ("[{a: 1}]", "{a: 1}", "0x" + "f" * 4000, "[0x" + "f" * 4000 + "]", "true", "[true, false]",
+                     "null", "[[nested, [deeper]]]", "'" + "x" * 20000 + "'", "2020-01-01", "[2020-01-01]",
+                     ".nan", "[.inf, -.inf, 123456789012345678901234567890]",
+                     "[{rel: [depends_on], to: X}]", "[{rel: depends_on, to: {a: 1}}]",
+                     "[{rel: depends_on, to: 0x" + "f" * 4000 + "}]", "[{rel: implements, to: [a, b]}]",
+                     "{call_site: [{a: 1}], e2e_test: 0x" + "f" * 4000 + ", commit: true, repo: [[x]]}")
+
+    @staticmethod
+    def _set_raw(path, key, raw_yaml):
+        """Replace (or add) one top-level frontmatter key with a RAW YAML value - what an author could type."""
+        text = path.read_text(encoding="utf-8")
+        head, rest = text[3:].split("\n---", 1)
+        out, skip = [], False
+        for line in head.strip("\n").split("\n"):
+            if line and not line[0].isspace() and ":" in line:
+                skip = line.split(":", 1)[0] == key
+            if not skip:
+                out.append(line)
+        out.append(f"{key}: {raw_yaml}")
+        path.write_text("---\n" + "\n".join(out) + "\n---" + rest, encoding="utf-8")
+
+    def _hostile_kb(self, name):
+        kb = fx.Kb(self.tmp / f"{name}-{os.getpid()}", self.bound.engine)
+        shutil.copytree(self.bound.repo, kb.repo, symlinks=True)
+        kb.index()
+        return kb
+
+    def test_hostile_frontmatter_values_never_fail_the_build(self):
+        """Every frontmatter field the builder reads x a table of hostile YAML values: the build never raises, the
+        payload is schema-valid and every entity is still served (the hostile value is ignored, never converted)."""
+        kb = self._hostile_kb("bound-fuzz")
+        f = kb.file_of(self.ids["base"]["id"])
+        original = f.read_text(encoding="utf-8")
+        failures = []
+        with self.sandbox() as (_c, _h), mock.patch.dict(os.environ, {"CORVIN_KB_REPO": str(kb.repo)}):
+            from corvin_console import kb_nav_index  # noqa: PLC0415 - the sandbox's module
+
+            n = 0
+            for field in self._FIELDS:
+                for raw in self._HOSTILE_YAML:
+                    f.write_text(original, encoding="utf-8")
+                    self._set_raw(f, field, raw)
+                    n += 1
+                    try:
+                        payload = kb_nav_index.build(TENANT_A, "corvin")
+                    except Exception as exc:  # noqa: BLE001 - collected, asserted below
+                        failures.append((field, raw[:40], type(exc).__name__))
+                        continue
+                    import jsonschema  # noqa: PLC0415
+
+                    errs = [e.message for e in jsonschema.Draft202012Validator(_SCHEMA).iter_errors(payload)]
+                    if errs or payload["kb"]["entities"] != 6:
+                        failures.append((field, raw[:40], errs[:1] or payload["kb"]))
+        f.write_text(original, encoding="utf-8")
+        self.assertEqual(n, len(self._FIELDS) * len(self._HOSTILE_YAML))
+        self.assertEqual(failures, [])
+
+    def test_hostile_frontmatter_over_http_is_200_with_one_record(self):
+        kb = self._hostile_kb("bound-fuzz-http")
+        f = kb.file_of(self.ids["base"]["id"])
+        self._set_raw(f, "links", "[{rel: [depends_on], to: X}]")
+        self._set_raw(f, "paths", "[0x" + "f" * 4000 + "]")
+        self._set_raw(f, "docs", "[{a: 1}, [x], true, null]")
+        self._set_raw(f, "commits", "0x" + "f" * 4000)
+        self._set_raw(f, "renumbered_from", "[2020-01-01, .nan]")
+        self._set_raw(f, "epic", "{a: 1}")
+        self._set_raw(f, "done_evidence", "{call_site: [{a: 1}], e2e_test: 0x" + "f" * 4000 + ", commit: true}")
+        kb.index()
+        with self.sandbox() as (clients, home), mock.patch.dict(os.environ, {"CORVIN_KB_REPO": str(kb.repo)}):
+            rs = [self.anchors(clients[TENANT_A][0]) for _ in range(3)]
+            recs = fx.chain_records(home, TENANT_A, "kb.nav_index_built")
+        self.assertEqual([r.status_code for r in rs], [200] * 3, rs[0].text[:200])
+        assert_contract(self, rs[0].json())
+        self.assertEqual(rs[0].json()["kb"]["entities"], 6)
+        self.assertEqual(len(recs), 1)
+
+    def test_a_too_large_index_with_an_unwritable_cache_builds_once(self):
+        if os.name != "posix" or os.geteuid() == 0:
+            self.skipTest("needs POSIX permissions and a non-root user")
+        with self.sandbox() as (clients, home):
+            from corvin_console import kb_nav_index  # noqa: PLC0415 - the sandbox's module
+
+            nav = home / "tenants" / TENANT_A / "global" / "ide_nav"
+            nav.mkdir(parents=True)
+            nav.chmod(0o500)
+            self.addCleanup(nav.chmod, 0o700)
+            builds = self._count_builds(kb_nav_index)
+            with mock.patch.object(kb_nav_index, "MAX_PAYLOAD_BYTES", 300):
+                codes = [self.anchors(clients[TENANT_A][0]).status_code for _ in range(4)]
+            recs = fx.chain_records(home, TENANT_A, "kb.nav_index_built")
+        self.assertEqual(codes, [413] * 4)
+        self.assertEqual(len(builds), 1)
+        self.assertEqual([x["details"]["outcome"] for x in recs], ["error"])
+
     def test_an_older_builders_cache_is_not_served_while_the_lock_is_held(self):
         """With a build running, only a cache of the CURRENT builder may stand in; an older one is 503, never served."""
         with self.sandbox() as (clients, home):
