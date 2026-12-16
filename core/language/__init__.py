@@ -24,7 +24,10 @@ from .language_resolver import (
     LanguageResolver,
     LanguageContext,
     LanguageSource,
+    Detection,
     detect_language,
+    detect_language_detail,
+    strip_code,
 )
 from .output_translator import (
     OutputTranslator,
@@ -38,6 +41,9 @@ __all__ = [
     "LanguageContext",
     "LanguageSource",
     "detect_language",
+    "detect_language_detail",
+    "Detection",
+    "strip_code",
     "OutputTranslator",
     "TranslationMethod",
     "TranslationRequest",
