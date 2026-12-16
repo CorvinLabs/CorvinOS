@@ -208,10 +208,15 @@ class PayloadTooLarge(ValueError):
     """Even without its anchor lists the index is above :data:`MAX_PAYLOAD_BYTES` (HTTP 413)."""
 
 
+class GraphTooLargeForNav(ValueError):
+    """``kb/graph/entities.jsonl`` is above the console's graph limit (HTTP 413; remembered for the ETag)."""
+
+
 def _store(tenant_id: str, kb_key: str, etag_value: str, payload: Optional[Dict[str, Any]], *,
-           too_large: bool = False) -> None:
+           too_large: Optional[str] = None) -> None:
     d = _kb_dir(tenant_id, kb_key, create=True)
-    doc: Dict[str, Any] = {"etag": etag_value, "too_large": True} if too_large else {"etag": etag_value, "payload": payload}
+    doc: Dict[str, Any] = ({"etag": etag_value, "too_large": True, "kind": too_large} if too_large
+                           else {"etag": etag_value, "payload": payload})
     data = json.dumps(doc, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
     if len(data) > MAX_PAYLOAD_BYTES + _CACHE_OVERHEAD_BYTES:     # never write what cached() would refuse to read
         raise ValueError("anchor index larger than the cache read limit")
@@ -520,7 +525,18 @@ BUILD_TIME_BUDGET_S = 30.0
 
 
 class BuildBudgetExceeded(RuntimeError):
-    """A build read more than :data:`BUILD_BYTES_BUDGET` bytes or ran longer than :data:`BUILD_TIME_BUDGET_S`."""
+    """A build read more than :data:`BUILD_BYTES_BUDGET` bytes (``kind="bytes"``: a property of the files, cached for
+    the ETag) or ran longer than :data:`BUILD_TIME_BUDGET_S` (``kind="time"``: a property of the host's load right now,
+    never cached - the next request builds again)."""
+
+    def __init__(self, kind: str) -> None:
+        super().__init__(f"the anchor index build exceeded its {kind} budget")
+        self.kind = kind
+
+
+#: (tenant, kb key, ETag) whose time overrun was already recorded: at most one record per ETag (bounded memory)
+_TIME_OVERRUNS: "Dict[Tuple[str, str, str], None]" = {}
+_TIME_OVERRUNS_MAX = 256
 
 
 class BuildInProgress(RuntimeError):
@@ -539,6 +555,19 @@ def _path_parts(raw: str) -> Tuple[bool, Tuple[str, ...]]:
         return True, tuple(pp.parts[1:])
     pp = PurePosixPath(raw.replace("\\", "/")) if "\\" in raw and not raw.startswith("/") else PurePosixPath(raw)
     return pp.is_absolute(), tuple(pp.parts[1:] if pp.is_absolute() else pp.parts)
+
+
+def _inside(parts: Tuple[str, ...]) -> bool:
+    """Whether relative *parts* stay below their base when ``..`` is applied lexically."""
+    depth = 0
+    for part in parts:
+        if part == "..":
+            depth -= 1
+            if depth < 0:
+                return False
+        elif part not in (".", ""):
+            depth += 1
+    return True
 
 
 class _Locator:
@@ -560,18 +589,36 @@ class _Locator:
         self.repo, self.root = repo, root
         self.old_root: Optional[Tuple[str, ...]] = None
 
+    def lexical_reason(self, raw: str) -> str:
+        """Why no file of this KB is the row's entity, decided from the stored STRING only - a path outside the served
+        root is never stat'ed (no host-filesystem existence oracle; no UNC host contacted): ``not_found`` for a path
+        inside the served root or under the verified index-time root, ``outside_kb`` for anything else."""
+        absolute, parts = _path_parts(raw)
+        if not absolute:
+            return "not_found" if parts and _inside(parts) else "outside_kb"
+        for base in (self.repo, self.root):
+            bparts = _path_parts(str(base))[1]
+            if parts[:len(bparts)] == bparts:
+                return "not_found" if _inside(parts[len(bparts):]) else "outside_kb"
+        if self.old_root is not None and parts[:len(self.old_root)] == self.old_root \
+                and _inside(parts[len(self.old_root):]):
+            return "not_found"
+        return "outside_kb"
+
     def candidates(self, raw: str):
         """Yields ``(path, kind, old_root_if_accepted)``; kind = ``direct`` | ``old_root`` | ``suffix``. ``old_root``
         is only ever set from a row whose uid or frontmatter id matched (see :func:`_read_meta`)."""
         absolute, parts = _path_parts(raw)
         if not absolute:
-            if parts:
-                yield (self.root if ".." in parts else self.repo).joinpath(*parts), "direct", None
+            if parts and _inside(parts):                   # a relative path that climbs out: no filesystem call
+                yield self.repo.joinpath(*parts), "direct", None
             return
         for base in (self.repo, self.root):                # already under the served KB
             bparts = _path_parts(str(base))[1]
             if parts[:len(bparts)] == bparts:
-                yield base.joinpath(*parts[len(bparts):]), "direct", None
+                rest = parts[len(bparts):]
+                if rest and _inside(rest):
+                    yield base.joinpath(*rest), "direct", None
                 return
         tried: set = set()
         if self.old_root is not None and parts[:len(self.old_root)] == self.old_root:
@@ -639,8 +686,10 @@ class _Build:
 
     def charge(self, n: int) -> None:
         self.bytes_left -= n
-        if self.bytes_left < 0 or time.monotonic() > self.deadline:
-            raise BuildBudgetExceeded("the anchor index build exceeded its work budget")
+        if self.bytes_left < 0:
+            raise BuildBudgetExceeded("bytes")
+        if time.monotonic() > self.deadline:
+            raise BuildBudgetExceeded("time")
 
 
 def _read_file(ctx: "_Build", target: Path) -> Tuple[Optional[Dict[str, Any]], Optional[str], Optional[Path]]:
@@ -718,12 +767,10 @@ def _read_meta(ctx: "_Build", row: Dict[str, Any], *, retry: bool = False
         return meta, None, resolved
     if deferred and not retry:
         return None, _DEFER, None
-    # nothing under the served root is this entity: a stored path that exists is a file OUTSIDE the KB
-    try:
-        if os.path.lexists(raw_path):
-            return None, "outside_kb", None
-    except (OSError, ValueError):
-        pass
+    # nothing under the served root is this entity - decided lexically, the stored path itself is never touched
+    lexical = loc.lexical_reason(raw_path)
+    if lexical == "outside_kb":
+        return None, "outside_kb", None
     return None, reason if reason in ("too_large", "unreadable", "frontmatter", "not_markdown") else "not_found", None
 
 
@@ -731,14 +778,17 @@ def _payload(repo: Path, kb_key: str, anchor_repo: Optional[str], graph_state: s
              etag_value: str) -> Tuple[Dict[str, Any], Dict[str, int]]:
     from .routes import plugins_corvin_knowledge_api as kg  # noqa: PLC0415
 
-    rows = [r for r in kg._read_jsonl(repo / "kb" / "graph" / "entities.jsonl") if (r.get("uid") or r.get("id"))]
+    try:
+        rows = [r for r in kg._read_jsonl(repo / "kb" / "graph" / "entities.jsonl") if (r.get("uid") or r.get("id"))]
+    except kg.GraphTooLarge as exc:
+        raise GraphTooLargeForNav(str(exc)) from None
     root = repo.resolve(strict=True)
     ctx = _Build(repo, root)
     entities: List[Dict[str, Any]] = []
     skipped = 0
     reasons = {k: 0 for k in SKIP_REASONS}
     cap = _Capped()
-    budget_exceeded = False
+    budget_exceeded: Optional[str] = None
     found: List[Tuple[Dict[str, Any], Dict[str, Any]]] = []
     deferred: List[Dict[str, Any]] = []
     try:
@@ -761,8 +811,8 @@ def _payload(repo: Path, kb_key: str, anchor_repo: Optional[str], graph_state: s
                 continue
             ctx.used.add(resolved)
             found.append((row, meta))
-    except BuildBudgetExceeded:
-        budget_exceeded = True
+    except BuildBudgetExceeded as exc:
+        budget_exceeded = exc.kind
         found = []
     for row, meta in found:
         ev = _evidence(meta)
@@ -813,7 +863,7 @@ def _payload(repo: Path, kb_key: str, anchor_repo: Optional[str], graph_state: s
         if _size(payload) > MAX_PAYLOAD_BYTES:
             raise PayloadTooLarge(f"the anchor index stays above {MAX_PAYLOAD_BYTES} bytes without its anchor lists")
     return payload, {"entities": len(entities), "anchors": payload["kb"]["anchors"], "skipped": skipped,
-                     "all_skipped": error_reason is not None}
+                     "all_skipped": error_reason is not None, "budget": budget_exceeded}
 
 
 def _served_anchors(entities: List[Dict[str, Any]]) -> int:
@@ -866,17 +916,29 @@ def _build_and_store(tenant_id: str, kb_key: str, repo: Path, graph_state: str, 
     started = time.monotonic()
     try:
         payload, counts = _payload(repo, kb_key, _anchor_repo(tenant_id, kb_key, map_bytes), graph_state, etag_value)
-    except PayloadTooLarge:
+    except (PayloadTooLarge, GraphTooLargeForNav) as exc:
         _record_build(tenant_id, kb_key, {}, int((time.monotonic() - started) * 1000), "error")
-        try:                       # remembered for this ETag: the next request answers 413 without a rebuild
-            _store(tenant_id, kb_key, etag_value, None, too_large=True)
-        except (OSError, ValueError) as exc:
-            log.warning("anchor index of %s/%s: too-large marker not cached: %s", tenant_id, kb_key, type(exc).__name__)
+        kind = "graph" if isinstance(exc, GraphTooLargeForNav) else "payload"
+        try:                       # remembered for this ETag: the next request answers 413 without a rebuild or a record
+            _store(tenant_id, kb_key, etag_value, None, too_large=kind)
+        except (OSError, ValueError) as store_exc:
+            log.warning("anchor index of %s/%s: too-large marker not cached: %s", tenant_id, kb_key,
+                        type(store_exc).__name__)
         raise
     except BaseException:
         _record_build(tenant_id, kb_key, {}, int((time.monotonic() - started) * 1000), "error")
         raise
     duration_ms = int((time.monotonic() - started) * 1000)
+    if counts.get("budget") == "time":
+        # host-dependent: never cached (the next request builds again), recorded at most once per ETag
+        key = (tenant_id, kb_key, etag_value)
+        if key not in _TIME_OVERRUNS:
+            _TIME_OVERRUNS[key] = None
+            while len(_TIME_OVERRUNS) > _TIME_OVERRUNS_MAX:
+                _TIME_OVERRUNS.pop(next(iter(_TIME_OVERRUNS)))
+            _record_build(tenant_id, kb_key, counts, duration_ms, "error")
+        payload["etag"] = None             # no validator: a client must not revalidate a transient error
+        return payload
     try:
         _store(tenant_id, kb_key, etag_value, payload)
     except (OSError, ValueError) as exc:   # the cache is derived: serve the build anyway
@@ -933,15 +995,19 @@ def serve(tenant_id: str, project: str, if_none_match: Optional[str] = None) -> 
         # another request is building: never park a worker thread on the lock - serve the earlier index (its own
         # ETag, so the client revalidates later) or ask the client to retry
         c = cached(tenant_id, project)
-        if c is not None and isinstance(c.get("payload"), dict):
+        if (c is not None and isinstance(c.get("payload"), dict)
+                and c["etag"].startswith(f'"{BUILDER_VERSION}-')):    # never an older builder's shape
             return 200, c["etag"], c["payload"]
         raise BuildInProgress("the anchor index of this knowledge base is being built")
     try:
         c = cached(tenant_id, project)
         if c is not None and c["etag"] == tag:
             if c.get("too_large"):
+                if c.get("kind") == "graph":
+                    raise GraphTooLargeForNav("the knowledge graph of this knowledge base is too large to read")
                 raise PayloadTooLarge("the anchor index of this knowledge base is too large to serve")
             return 200, tag, c["payload"]
-        return 200, tag, _build_and_store(tenant_id, project, repo, state, tag, map_bytes)
+        payload = _build_and_store(tenant_id, project, repo, state, tag, map_bytes)
+        return 200, payload.get("etag"), payload
     finally:
         lock.release()

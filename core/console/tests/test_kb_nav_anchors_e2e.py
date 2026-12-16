@@ -139,15 +139,37 @@ class AnchorsRoute(NavCase):
             r = self.anchors(client)
         self.assertIn(r.status_code, (401, 403))
 
-    def test_a_graph_above_the_limit_is_413_and_recorded_as_error(self):
+    def test_a_graph_above_the_limit_is_413_and_recorded_once(self):
+        """Five requests on a graph above the limit: five 413s, ONE record - the verdict is remembered for the ETag."""
         with self.sandbox() as (clients, home):
             from corvin_console.routes import plugins_corvin_knowledge_api as kg  # noqa: PLC0415 - the sandbox's module
 
             with mock.patch.object(kg, "_GRAPH_MAX_BYTES", 100):
-                r = self.anchors(clients[TENANT_A][0])
+                codes = [self.anchors(clients[TENANT_A][0]).status_code for _ in range(5)]
             recs = fx.chain_records(home, TENANT_A, "kb.nav_index_built")
-        self.assertEqual(r.status_code, 413, r.text)
+        self.assertEqual(codes, [413] * 5)
         self.assertEqual([x["details"]["outcome"] for x in recs], ["error"])
+
+    def test_an_older_builders_cache_is_not_served_while_the_lock_is_held(self):
+        """With a build running, only a cache of the CURRENT builder may stand in; an older one is 503, never served."""
+        with self.sandbox() as (clients, home):
+            from corvin_console import kb_nav_index  # noqa: PLC0415 - the sandbox's module
+
+            folder = home / "tenants" / TENANT_A / "global" / "ide_nav" / "corvin"
+            folder.mkdir(parents=True)
+            old_tag = '"nav1-0123456789abcdef"'
+            stale = {"kb": {"project": "corvin", "anchor_repo": None, "graph_state": "ok", "built_at": None,
+                            "entities": 0, "anchors": 0, "skipped": 0}, "etag": old_tag, "truncated": False,
+                     "entities": []}
+            (folder / "anchors.json").write_text(json.dumps({"etag": old_tag, "payload": stale}), encoding="utf-8")
+            lock = kb_nav_index._build_lock(TENANT_A, "corvin")
+            self.assertTrue(lock.acquire(blocking=False))
+            try:
+                r = self.anchors(clients[TENANT_A][0])
+            finally:
+                lock.release()
+        self.assertEqual(r.status_code, 503, r.text[:200])
+        self.assertEqual(r.headers.get("retry-after"), "5")
 
     def _big_rels_kb(self, name: str) -> "fx.Kb":
         """A copy of the bound KB whose dependent decision depends on 800 ids: its rels alone are ~10 KB."""

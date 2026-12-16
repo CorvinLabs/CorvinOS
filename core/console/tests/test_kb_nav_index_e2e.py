@@ -133,7 +133,8 @@ class AnchorIndexBuilder(NavCase):
         self.assertEqual(body["entities"], [])
         self.assertEqual(body["kb"]["graph_state"], "error")
         self.assertEqual(body["kb"]["skipped"], 6)
-        self.assertEqual(body["kb"]["skipped_reasons"]["not_found"], 6)
+        # absolute paths outside the served root: decided lexically (never stat'ed), so outside_kb
+        self.assertEqual(body["kb"]["skipped_reasons"]["outside_kb"], 6)
         self.assertEqual(recs[-1]["details"]["outcome"], "error")
 
     def test_a_row_outside_the_kb_is_never_served_with_an_in_kb_file_of_the_same_name(self):
@@ -214,6 +215,73 @@ class AnchorIndexBuilder(NavCase):
         self.assertEqual([(e["title"], e["paths"]) for e in legacy], [("in-KB", ["inkb/only.py"])])
         self.assertEqual(payload["kb"]["skipped_reasons"]["outside_kb"], 1, payload["kb"])
         self.assertNotIn("other source", json.dumps(payload))
+
+    def test_outside_kb_is_decided_without_touching_the_host_filesystem(self):
+        """A crafted row naming a host path outside the KB is outside_kb whether or not that path exists - no
+        existence oracle - and no filesystem call is made on it (absolute or ../ relative)."""
+        kb = fx.Kb(self.tmp / f"bound-oracle-{os.getpid()}", self.bound.engine)
+        shutil.copytree(self.bound.repo, kb.repo, symlinks=True)
+        kb.index()
+        secret_dir = self.tmp / f"host-secret-{os.getpid()}"
+        secret_dir.mkdir()
+        secret = secret_dir / "probe-secret.md"
+        secret.write_text("---\nuid: 01CCCCCCCCCCCCCCCCCCCCCCCC\n---\n", encoding="utf-8")
+        p = kb.repo / "kb" / "graph" / "entities.jsonl"
+        base = p.read_text(encoding="utf-8")
+        climb = "../" * 12
+        results = {}
+        touched = []
+        real_lexists, real_resolve = os.path.lexists, Path.resolve
+
+        def lexists(x):
+            touched.append(str(x))
+            return real_lexists(x)
+
+        def resolve(self_, *a, **k):
+            touched.append(str(self_))
+            return real_resolve(self_, *a, **k)
+
+        for label, path in (("abs_exists", str(secret)), ("abs_absent", str(secret) + ".nope"),
+                            ("rel_exists", climb + str(secret).lstrip("/")),
+                            ("rel_absent", climb + str(secret).lstrip("/") + ".nope")):
+            p.write_text(base + json.dumps({"uid": "01CCCCCCCCCCCCCCCCCCCCCCCC", "id": "ADR-9002", "type": "decision",
+                                            "title": "probe", "status": "accepted", "path": path}) + "\n",
+                         encoding="utf-8")
+            with self.sandbox() as (_c, _h), mock.patch.dict(os.environ, {"CORVIN_KB_REPO": str(kb.repo)}):
+                from corvin_console import kb_nav_index  # noqa: PLC0415 - the sandbox's module
+
+                with mock.patch("os.path.lexists", side_effect=lexists), \
+                        mock.patch.object(Path, "resolve", resolve):
+                    payload = kb_nav_index.build(TENANT_A, "corvin")
+            results[label] = {k: v for k, v in payload["kb"]["skipped_reasons"].items() if v}
+        p.write_text(base, encoding="utf-8")
+        self.assertEqual(results, {k: {"outside_kb": 1} for k in results}, results)
+        inside = (str(kb.repo), str(kb.repo.resolve()))
+        self.assertTrue(any("host-secret" in t for t in touched), "positive control: the probe reached the locator")
+        self.assertEqual([t for t in touched if "host-secret" in t and not t.startswith(inside)], [])
+
+    def test_a_time_overrun_is_served_uncached_and_recorded_once(self):
+        """A time overrun depends on the host's load: never cached, no ETag to revalidate, one record per ETag; once
+        the host recovers the next request builds the real index."""
+        kb = fx.Kb(self.tmp / f"bound-time-{os.getpid()}", self.bound.engine)
+        shutil.copytree(self.bound.repo, kb.repo, symlinks=True)
+        kb.index()
+        with self.sandbox() as (clients, home), mock.patch.dict(os.environ, {"CORVIN_KB_REPO": str(kb.repo)}):
+            from corvin_console import kb_nav_index  # noqa: PLC0415 - the sandbox's module
+
+            client = clients[TENANT_A][0]
+            with mock.patch.object(kb_nav_index, "BUILD_TIME_BUDGET_S", -1.0):
+                slow = [self.anchors(client) for _ in range(3)]
+            recovered = self.anchors(client)
+            recs = fx.chain_records(home, TENANT_A, "kb.nav_index_built")
+        for r in slow:
+            self.assertEqual(r.status_code, 200)
+            self.assertEqual((r.json()["kb"]["graph_state"], r.json()["kb"]["error_reason"]), ("error", "budget_exceeded"))
+            self.assertNotIn("etag", r.headers)
+            self.assertIsNone(r.json()["etag"])
+        self.assertEqual(recovered.json()["kb"]["graph_state"], "ok")
+        self.assertEqual(recovered.json()["kb"]["entities"], 6)
+        self.assertEqual([x["details"]["outcome"] for x in recs], ["error", "ok"])
 
     def test_one_file_named_by_many_rows_is_parsed_once(self):
         """Ten rows naming one ~480 KB file of 44 000 paths: parsed once, served once, the rest counted duplicate."""
