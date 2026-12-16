@@ -7,11 +7,13 @@ import { useEffect, useId, useRef, useState, type InputHTMLAttributes, type Reac
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChevronRight, Loader2, Plus, RotateCcw, Trash2, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { OpenInVsCode } from "@/components/open-in-vscode";
 import { ApiError } from "@/lib/api/client";
 import {
   addTaskDependency, decideTaskItem, deleteTaskItem, getTaskItem, kbTransition, patchTaskItem, removeTaskDependency,
   restoreTaskItem, unlinkTaskRun, type HistoryEntry, type Item, type ItemDetail, type ItemPatchBody,
 } from "@/lib/api/task-tracking";
+import { vscodeLinkForCard } from "@/lib/ide-link";
 import { cn } from "@/lib/utils";
 import { PRIORITY_ORDER, PRIORITY_META, STATUS_META, STATUS_ORDER, canMove, displayProgress, isKbItem, kbRefusal, kindMeta } from "./encodings";
 import { evidenceText, formatAgo, formatUtc } from "./format";
@@ -244,6 +246,8 @@ export function DetailDrawer({ id, csrf, items, onClose, onSelect, onAddChild, o
           <Deadline item={it} now={Date.parse(d.server_time)} />
           <ApprovalTag state={it.approval_state} />
           <EvidenceBadge evidence={it.evidence} conflict={it.claim_conflict} />
+          {/* a knowledge-base card only: built from its own kb:<uid>@<project> reference, never from the card's text */}
+          {kb && !kbGone && <OpenInVsCode href={vscodeLinkForCard(it.external_ref, it.labels)} />}
           {deleted && <span className="text-xs font-medium text-destructive">Deleted {formatUtc(it.deleted_at)}</span>}
         </div>
         {q.isError && (

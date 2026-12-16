@@ -4,6 +4,8 @@ import { AlertCircle, ArrowLeft, Loader2 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Markdown } from "@/components/markdown";
+import { OpenInVsCode } from "@/components/open-in-vscode";
+import { vscodeLinkForEntity } from "@/lib/ide-link";
 import { api, ApiError } from "@/lib/api/client";
 import { NODE_HREF_PREFIX, linkifyMarkdown, resolveKey, type LinkIndex } from "./link-resolver";
 
@@ -92,6 +94,8 @@ export function DocumentPane({ nodeKey, project = null, index, basePath, onOpen,
           <Badge variant="secondary">{d.entity.status}</Badge>
           {d.entity.realization && d.entity.realization !== "n/a" && <Badge variant="outline">{d.entity.realization}</Badge>}
           <span className="font-mono text-xs text-muted-foreground" data-testid="knowledge-doc-id">{d.entity.label}</span>
+          {/* built only from the entity's own uid (or id) and the shown project - never from the document's text */}
+          <OpenInVsCode href={vscodeLinkForEntity(d.entity.id, project)} className="ml-auto" />
         </div>
         <div data-testid="knowledge-doc-body">
           {body.trim() ? <Markdown text={body} internalHref={internal} /> : <p className="text-sm font-semibold">{d.entity.title}</p>}
