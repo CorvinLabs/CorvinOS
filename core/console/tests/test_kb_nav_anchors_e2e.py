@@ -1,0 +1,213 @@
+"""T-0599 / ADR-2352 decisions 2 and 3: ``GET /v1/console/plugins/corvin-knowledge/anchors?project=<id>``.
+
+Real console router, real sessions of two tenants, fixture KBs made with the real engine. Pinned here:
+tenant isolation (a foreign project is 404, another tenant gets nothing), 422 without ``project``, 304 on
+``If-None-Match``, a new ETag after ``kb index``, a project KB indexed under its lock first, 413 above the graph limit,
+``truncated`` above the payload limit, the event loop stays free during a build, and every 200 body validates against
+the shared contract ``fixtures/kb_nav/anchors.schema.json`` (the IDE plugin's tests can load the same file).
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import shutil
+import sys
+import threading
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _kb_nav_fixture as fx  # noqa: E402
+from _kb_nav_fixture import TENANT_A, TENANT_B, URL, NavCase  # noqa: E402
+
+_SCHEMA = json.loads((Path(__file__).resolve().parent / "fixtures" / "kb_nav" / "anchors.schema.json").read_text(encoding="utf-8"))
+
+
+def assert_contract(testcase: unittest.TestCase, body: dict) -> None:
+    """Reusable contract check: the body matches the anchors JSON Schema (draft 2020-12)."""
+    import jsonschema  # noqa: PLC0415
+
+    errors = sorted(jsonschema.Draft202012Validator(_SCHEMA).iter_errors(body), key=lambda e: list(e.path))
+    testcase.assertEqual([f"{list(e.path)}: {e.message}" for e in errors], [])
+
+
+class AnchorsRoute(NavCase):
+    def test_contract_and_etag_header(self):
+        with self.sandbox() as (clients, _home):
+            r = self.anchors(clients[TENANT_A][0])
+        self.assertEqual(r.status_code, 200, r.text)
+        body = r.json()
+        assert_contract(self, body)
+        self.assertEqual(r.headers["etag"], body["etag"])
+        self.assertRegex(body["etag"], r'^"nav1-[0-9a-f]{16}"$')
+        self.assertEqual(body["kb"]["project"], "corvin")
+        self.assertEqual(body["kb"]["graph_state"], "ok")
+        self.assertFalse(body["truncated"])
+        self.assertIn("no-cache", r.headers["cache-control"])
+
+    def test_contract_schema_has_reach(self):
+        """Positive control for the contract: a body with an absolute path or an unknown key FAILS the schema."""
+        import jsonschema  # noqa: PLC0415
+
+        with self.sandbox() as (clients, _home):
+            body = self.anchors(clients[TENANT_A][0]).json()
+        bad = json.loads(json.dumps(body))
+        bad["entities"][0]["paths"] = ["/home/someone/secret.py"]
+        self.assertFalse(jsonschema.Draft202012Validator(_SCHEMA).is_valid(bad))
+        bad = json.loads(json.dumps(body))
+        bad["entities"][0]["markdown"] = "body"
+        self.assertFalse(jsonschema.Draft202012Validator(_SCHEMA).is_valid(bad))
+        bad = json.loads(json.dumps(body))
+        bad["repo_path"] = "/x"
+        self.assertFalse(jsonschema.Draft202012Validator(_SCHEMA).is_valid(bad))
+
+    def test_tenant_isolation(self):
+        with self.sandbox() as (clients, _home):
+            a, b = clients[TENANT_A][0], clients[TENANT_B][0]
+            a_alpha, a_beta = self.anchors(a, "alpha"), self.anchors(a, "beta")
+            b_beta, b_alpha, b_corvin = self.anchors(b, "beta"), self.anchors(b, "alpha"), self.anchors(b, "corvin")
+        self.assertEqual(a_alpha.status_code, 200, a_alpha.text)
+        self.assertEqual([e["id"] for e in a_alpha.json()["entities"]], [self.alpha_ids["d"]["id"]])
+        self.assertEqual(a_alpha.json()["entities"][0]["paths"], ["src/alpha.py"])
+        self.assertEqual(b_beta.status_code, 200, b_beta.text)
+        self.assertEqual(b_beta.json()["entities"][0]["title"], "Beta tenant secret decision")
+        for r in (a_beta, b_alpha):                      # a project of the other tenant does not exist for this one
+            self.assertEqual(r.status_code, 404, r.text)
+            self.assertEqual(r.json()["detail"], "no such project")
+        self.assertNotIn("Beta tenant secret", a_beta.text + a_alpha.text)
+        self.assertNotIn("Alpha project", b_alpha.text + b_beta.text)
+        # tenant B has no own KB: it gets nothing - never tenant A's operator KB
+        self.assertEqual(b_corvin.status_code, 200, b_corvin.text)
+        self.assertEqual(b_corvin.json()["entities"], [])
+        self.assertEqual(b_corvin.json()["kb"]["graph_state"], "missing")
+        self.assertNotIn("Navigation", b_corvin.text)
+        for r in (a_alpha, b_beta, b_corvin):
+            assert_contract(self, r.json())
+
+    def test_a_project_graph_is_built_by_the_console_before_it_is_read(self):
+        """Without a graph, the route indexes alpha itself (tenant A's bound engine, under the graph lock)."""
+        shutil.rmtree(self.alpha.repo / "kb" / "graph", ignore_errors=True)
+        graph = self.alpha.repo / "kb" / "graph" / "entities.jsonl"
+        self.assertFalse(graph.exists())
+        with self.sandbox() as (clients, _home):
+            r = self.anchors(clients[TENANT_A][0], "alpha")
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertTrue(graph.is_file())
+        self.assertIsNone(r.json()["kb"]["anchor_repo"])
+
+    def test_304_and_a_new_etag_after_kb_index(self):
+        kb = fx.Kb(self.tmp / "bound-etag", self.bound.engine)
+        shutil.copytree(self.bound.repo, kb.repo, symlinks=True)
+        kb.index()
+        with self.sandbox() as (clients, _home), mock.patch.dict(os.environ, {"CORVIN_KB_REPO": str(kb.repo)}):
+            client = clients[TENANT_A][0]
+            first = self.anchors(client)
+            tag = first.headers["etag"]
+            again = self.anchors(client, **{"If-None-Match": tag})
+            self.assertEqual(again.status_code, 304)
+            self.assertEqual(again.content, b"")
+            self.assertEqual(again.headers["etag"], tag)
+            weak = self.anchors(client, **{"If-None-Match": f'"other", W/{tag}'})
+            self.assertEqual(weak.status_code, 304)
+            time.sleep(0.01)
+            kb.set_fields(self.ids["base"]["id"], paths=["core/edited_by_hand.py"])
+            stale = self.anchors(client, **{"If-None-Match": tag})
+            self.assertEqual(stale.status_code, 304, "no kb index yet: the ETag is the graph's, never the frontmatter's")
+            kb.index()
+            fresh = self.anchors(client, **{"If-None-Match": tag})
+        self.assertEqual(fresh.status_code, 200, fresh.text)
+        self.assertNotEqual(fresh.headers["etag"], tag)
+        base = next(e for e in fresh.json()["entities"] if e["id"] == self.ids["base"]["id"])
+        self.assertEqual(base["paths"], ["core/edited_by_hand.py"])
+
+    def test_project_is_required_and_validated(self):
+        with self.sandbox() as (clients, _home):
+            client = clients[TENANT_A][0]
+            self.assertEqual(client.get(f"{URL}/anchors").status_code, 422)
+            self.assertEqual(self.anchors(client, "../etc").status_code, 422)
+            self.assertEqual(self.anchors(client, "A" * 5).status_code, 422)
+            self.assertEqual(self.anchors(client, "x" * 29).status_code, 422)
+            self.assertEqual(self.anchors(client, "nope").status_code, 404)
+
+    def test_requires_a_session(self):
+        with self.sandbox() as (clients, _home):
+            client = clients[TENANT_A][0]
+            client.cookies.clear()
+            r = self.anchors(client)
+        self.assertIn(r.status_code, (401, 403))
+
+    def test_a_graph_above_the_limit_is_413_and_recorded_as_error(self):
+        with self.sandbox() as (clients, home):
+            from corvin_console.routes import plugins_corvin_knowledge_api as kg  # noqa: PLC0415 - the sandbox's module
+
+            with mock.patch.object(kg, "_GRAPH_MAX_BYTES", 100):
+                r = self.anchors(clients[TENANT_A][0])
+            recs = fx.chain_records(home, TENANT_A, "kb.nav_index_built")
+        self.assertEqual(r.status_code, 413, r.text)
+        self.assertEqual([x["details"]["outcome"] for x in recs], ["error"])
+
+    def test_a_payload_above_the_limit_is_truncated_but_keeps_ids(self):
+        with self.sandbox() as (clients, home):
+            from corvin_console import kb_nav_index  # noqa: PLC0415 - the sandbox's module
+
+            with mock.patch.object(kb_nav_index, "MAX_PAYLOAD_BYTES", 500):
+                r = self.anchors(clients[TENANT_A][0])
+            recs = fx.chain_records(home, TENANT_A, "kb.nav_index_built")
+        body = r.json()
+        self.assertTrue(body["truncated"])
+        self.assertEqual(len(body["entities"]), 6)
+        self.assertTrue(all(e["paths"] == [] and e["docs"] == [] and e["commits"] == [] and e["evidence"] is None
+                            for e in body["entities"]))
+        self.assertTrue(all(e["id"] and e["title"] for e in body["entities"]))
+        assert_contract(self, body)
+        self.assertEqual(recs[-1]["details"]["outcome"], "truncated")
+
+    def test_the_event_loop_stays_free_during_a_build(self):
+        """A build that takes 1.5 s runs in a worker thread: /config answers meanwhile within 100 ms."""
+        import httpx  # noqa: PLC0415
+
+        started = threading.Event()
+
+        with self.sandbox() as (clients, _home):
+            from corvin_console import kb_nav_index  # noqa: PLC0415 - the sandbox's module
+
+            real = kb_nav_index._payload
+
+            def slow(*a, **k):
+                started.set()
+                time.sleep(1.5)
+                return real(*a, **k)
+
+            patcher = mock.patch.object(kb_nav_index, "_payload", side_effect=slow)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+            tc = clients[TENANT_A][0]
+            app, cookies = tc.app, dict(tc.cookies)
+
+            async def run():
+                transport = httpx.ASGITransport(app=app)
+                async with httpx.AsyncClient(transport=transport, base_url="http://testserver", cookies=cookies) as ac:
+                    build = asyncio.create_task(ac.get(f"{URL}/anchors", params={"project": "corvin"}))
+                    deadline = time.monotonic() + 30
+                    while not started.is_set():
+                        if time.monotonic() > deadline or build.done():
+                            raise AssertionError("the build never started")
+                        await asyncio.sleep(0.01)
+                    t0 = time.perf_counter()
+                    cfg = await ac.get(f"{URL}/config")
+                    cfg_s = time.perf_counter() - t0
+                    built = await build
+                    return cfg, cfg_s, built
+
+            cfg, cfg_s, built = asyncio.run(run())
+        self.assertEqual(cfg.status_code, 200, cfg.text)
+        self.assertEqual(built.status_code, 200, built.text)
+        print(f"\nconfig during build: {cfg_s * 1000:.1f} ms")
+        self.assertLess(cfg_s, 0.1)
+
+
+if __name__ == "__main__":
+    unittest.main()

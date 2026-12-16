@@ -1,0 +1,647 @@
+"""Read-only anchor index per knowledge base for IDE navigation, and the tenant's repo map.
+
+For every row of a knowledge base's ``kb/graph/entities.jsonl`` the builder reads that entity's
+frontmatter with the SAME rules as the console's document reader
+(``routes/plugins_corvin_knowledge_api.load_document``: the resolved path must lie inside the KB, be a
+``.md`` file of at most ``_DOC_MAX_BYTES``, YAML without aliases) and keeps only the anchor fields: ``paths``,
+``docs``, ``commits``, ``renumbered_from`` (as ``former_ids``), a task's ``done_evidence``, the parent and the
+``implements``/``depends_on``/``supersedes`` link targets. Nothing else - no body, no assignee, no member id -
+enters the index. It is a projection of the same files as ``kb/graph`` (ADR-2206), not a second graph.
+
+The index is cached in the tenant (``<tenant_home>/global/ide_nav/<kb_key>/anchors.json``, ``0o600``) and is
+rebuilt only when a request carries a different ETag than the cached one - never on a timer. The ETag is derived
+from the graph files' size and mtime (``kb index`` rewrites both on every run) and the stored repo map, never from
+frontmatter. Every function here blocks (file reads, possibly a project ``kb index``): call it off the event loop.
+
+The repo map (``<tenant_home>/global/ide_nav/repos.json``) names which repository a knowledge base governs, so an
+IDE can anchor repo-relative paths. It holds no machine path and no credential; a change is audit-FIRST.
+"""
+from __future__ import annotations
+
+import fnmatch
+import hashlib
+import json
+import logging
+import os
+import re
+import tempfile
+import threading
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Dict, Iterable, List, Optional, Tuple
+
+log = logging.getLogger("corvin.console.kb_nav_index")
+
+#: bump when the payload shape or the derivation changes: it is part of every ETag
+BUILDER_VERSION = "nav1"
+#: a payload above this is served without paths/docs/commits/evidence (``truncated: true``)
+MAX_PAYLOAD_BYTES = 8 * 1024 * 1024
+#: the repo map is a small configuration file
+MAX_REPO_MAP_BYTES = 64 * 1024
+MAX_REPOS = 64
+MAX_REMOTES = 16
+
+KB_KEY_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,27}$")
+#: ADR-2351: the repo name of ``repo:<Repo>/...``
+REPO_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$")
+_REPO_PREFIX_RE = re.compile(r"^repo:([A-Za-z0-9][A-Za-z0-9._-]{0,99})/")
+_EVIDENCE_KEYS = ("call_site", "e2e_test", "commit", "repo")
+_REL_KEYS = ("implements", "depends_on", "supersedes")
+#: the repository the operator's own knowledge base governs (seeded for the operator tenant only)
+OPERATOR_REPO = "CorvinOS"
+CORVIN_KB = "corvin"
+
+
+class NavStorageRefused(OSError):
+    """The tenant's ``ide_nav`` folder (or a KB's folder in it) is a link: nothing is read or written there."""
+
+
+class RepoMapInvalid(ValueError):
+    """A repo map body that is refused (HTTP 422). The message never repeats a remote."""
+
+
+# ── glob semantics (scripts/adr_graph.py ``_glob_match_any`` + two extensions) ────────────────────────────
+
+
+def _split_repo(value: str) -> Tuple[Optional[str], str]:
+    m = _REPO_PREFIX_RE.match(value)
+    return (m.group(1), value[m.end():]) if m else (None, value)
+
+
+def glob_match_any(rel: str, patterns: Iterable[str], *, anchor_repo: Optional[str] = None) -> bool:
+    """Whether *rel* matches any pattern, with ``scripts/adr_graph.py`` ``_glob_match_any`` semantics
+    (``fnmatch.fnmatch``; ``*`` crosses ``/``) plus two extensions:
+
+    * a pattern ending in ``/`` names a folder and matches everything under it;
+    * ``repo:<Repo>/`` selects the repository: a qualified pattern matches only a path of the same repository,
+      an unqualified one only an unqualified path (the KB's anchor repository). ``repo:<anchor_repo>/`` counts
+      as unqualified.
+
+    Without either extension in play the result equals ``_glob_match_any`` (pinned by
+    ``tests/test_kb_nav_glob_parity.py``)."""
+    rel = rel.replace("\\", "/")
+    r_repo, r_rest = _split_repo(rel)
+    if anchor_repo is not None and r_repo == anchor_repo:
+        r_repo = None
+    for pattern in patterns:
+        if not isinstance(pattern, str) or not pattern:
+            continue
+        p_repo, p_rest = _split_repo(pattern.replace("\\", "/"))
+        if anchor_repo is not None and p_repo == anchor_repo:
+            p_repo = None
+        if p_repo != r_repo:
+            continue
+        if p_rest.endswith("/"):
+            if r_rest.startswith(p_rest):
+                return True
+            continue
+        if fnmatch.fnmatch(r_rest, p_rest):
+            return True
+    return False
+
+
+# ── tenant storage ────────────────────────────────────────────────────────────────────────────────────────
+
+
+def _tenant_home(tenant_id: str) -> Path:
+    from core.paths.tenant import tenant_home  # noqa: PLC0415 - honours CORVIN_HOME, validates the id
+
+    return tenant_home(tenant_id)
+
+
+def nav_dir(tenant_id: str, *, create: bool = False) -> Path:
+    """``<tenant_home>/global/ide_nav`` - refused when it is a link."""
+    d = _tenant_home(tenant_id) / "global" / "ide_nav"
+    if d.is_symlink():
+        raise NavStorageRefused("the tenant's ide_nav folder is a link")
+    if create:
+        d.mkdir(parents=True, exist_ok=True, mode=0o700)
+        if d.is_symlink():
+            raise NavStorageRefused("the tenant's ide_nav folder is a link")
+    return d
+
+
+def _kb_dir(tenant_id: str, kb_key: str, *, create: bool = False) -> Path:
+    if not KB_KEY_RE.match(kb_key):
+        raise ValueError("invalid knowledge base key")
+    d = nav_dir(tenant_id, create=create) / kb_key
+    if d.is_symlink():
+        raise NavStorageRefused("a knowledge base folder under ide_nav is a link")
+    if create:
+        d.mkdir(exist_ok=True, mode=0o700)
+        if d.is_symlink():
+            raise NavStorageRefused("a knowledge base folder under ide_nav is a link")
+    return d
+
+
+def _read_nofollow(path: Path, limit: int) -> Optional[bytes]:
+    """The file's bytes, or None when it is absent, a link, unreadable or larger than *limit*."""
+    try:
+        fd = os.open(str(path), os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0))
+    except OSError:
+        return None
+    try:
+        with os.fdopen(fd, "rb") as fh:
+            data = fh.read(limit + 1)
+    except OSError:
+        return None
+    return data if len(data) <= limit else None
+
+
+def _write_atomic(folder: Path, name: str, data: bytes, *, before_replace=None) -> Path:
+    """``mkstemp`` in *folder*, ``0o600``, then ``os.replace`` onto *name* (which never follows a link at the
+    target). ``before_replace()`` runs between the complete temp file and the replace; if it raises, the temp file
+    is removed and the old file stays untouched."""
+    fd, tmp = tempfile.mkstemp(prefix=f".{name}.", suffix=".tmp", dir=str(folder))
+    try:
+        try:
+            os.chmod(tmp, 0o600)
+        except OSError:
+            pass
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+            fh.flush()
+            os.fsync(fh.fileno())
+        if before_replace is not None:
+            before_replace()
+        target = folder / name
+        os.replace(tmp, target)
+        return target
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def cached(tenant_id: str, kb_key: str) -> Optional[Dict[str, Any]]:
+    """``{"etag": ..., "payload": {...}}`` of the stored index, or None (absent, a link, unreadable)."""
+    try:
+        d = _kb_dir(tenant_id, kb_key)
+    except (NavStorageRefused, ValueError):
+        return None
+    raw = _read_nofollow(d / "anchors.json", MAX_PAYLOAD_BYTES + 1024 * 1024)
+    if raw is None:
+        return None
+    try:
+        doc = json.loads(raw.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        return None
+    if not isinstance(doc, dict) or not isinstance(doc.get("etag"), str) or not isinstance(doc.get("payload"), dict):
+        return None
+    return doc
+
+
+def _store(tenant_id: str, kb_key: str, etag_value: str, payload: Dict[str, Any]) -> None:
+    d = _kb_dir(tenant_id, kb_key, create=True)
+    data = json.dumps({"etag": etag_value, "payload": payload}, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    _write_atomic(d, "anchors.json", data)
+
+
+_LOCKS: Dict[Tuple[str, str], threading.Lock] = {}
+_LOCKS_GUARD = threading.Lock()
+
+
+def _build_lock(tenant_id: str, kb_key: str) -> threading.Lock:
+    """One lock per (tenant, KB): concurrent requests build once."""
+    with _LOCKS_GUARD:
+        lock = _LOCKS.get((tenant_id, kb_key))
+        if lock is None:
+            lock = _LOCKS[(tenant_id, kb_key)] = threading.Lock()
+        return lock
+
+
+# ── repo map ──────────────────────────────────────────────────────────────────────────────────────────────
+
+
+def _repo_map_bytes(tenant_id: str) -> bytes:
+    """The stored repo map's raw bytes (b"" when none is stored or it cannot be read)."""
+    try:
+        d = nav_dir(tenant_id)
+    except NavStorageRefused:
+        return b""
+    return _read_nofollow(d / "repos.json", MAX_REPO_MAP_BYTES) or b""
+
+
+def _parse_stored_map(raw: bytes) -> Optional[List[Dict[str, Any]]]:
+    if not raw:
+        return None
+    try:
+        doc = json.loads(raw.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        log.warning("ide_nav repos.json is not readable JSON: ignored, the seeded map is served")
+        return None
+    repos = doc.get("repos") if isinstance(doc, dict) else None
+    if not isinstance(repos, list):
+        return None
+    out = []
+    for e in repos[:MAX_REPOS]:
+        if not isinstance(e, dict) or not isinstance(e.get("name"), str) or not REPO_NAME_RE.match(e["name"]):
+            continue
+        remotes = [r for r in (e.get("remotes") or []) if isinstance(r, str)][:MAX_REMOTES]
+        kb = e.get("kb") if isinstance(e.get("kb"), str) and KB_KEY_RE.match(e.get("kb")) else None
+        out.append({"name": e["name"], "remotes": remotes, "kb": kb})
+    return out
+
+
+def _is_operator_tenant(tenant_id: str) -> bool:
+    from . import kb_projection  # noqa: PLC0415
+
+    return tenant_id == kb_projection.kb_tenant()
+
+
+def _registered_projects(tenant_id: str) -> List[str]:
+    from . import kb_projection  # noqa: PLC0415
+
+    return [pid for pid, _docs in kb_projection.project_kbs(tenant_id)]
+
+
+def _repo_prefixes(payload: Dict[str, Any]) -> List[str]:
+    """Every ``repo:<Name>/`` named by a cached index (paths, docs, evidence), plus ``done_evidence.repo``."""
+    seen: List[str] = []
+    for ent in payload.get("entities") or []:
+        if not isinstance(ent, dict):
+            continue
+        values: List[str] = list(ent.get("paths") or []) + list(ent.get("docs") or [])
+        ev = ent.get("evidence")
+        if isinstance(ev, dict):
+            values.extend(v for v in (ev.get("call_site"), ev.get("e2e_test")) if isinstance(v, str))
+            name = ev.get("repo")
+            if isinstance(name, str) and REPO_NAME_RE.match(name) and name not in seen:
+                seen.append(name)
+        for v in values:
+            if isinstance(v, str):
+                r, _rest = _split_repo(v)
+                if r and r not in seen:
+                    seen.append(r)
+    return seen
+
+
+def repo_map(tenant_id: str) -> Dict[str, Any]:
+    """The stored map (``stored: true``) or a default computed on the fly (``stored: false``; nothing is written and
+    no index is built): ``CorvinOS -> corvin`` for the operator tenant, then every ``repo:<Name>/`` found in the
+    anchor caches that already exist for this tenant, each mapped to the KB whose cache named it."""
+    stored = _parse_stored_map(_repo_map_bytes(tenant_id))
+    if stored is not None:
+        return {"version": 1, "stored": True, "repos": stored}
+    repos: List[Dict[str, Any]] = []
+    names: set[str] = set()
+    if _is_operator_tenant(tenant_id):
+        repos.append({"name": OPERATOR_REPO, "remotes": [], "kb": CORVIN_KB})
+        names.add(OPERATOR_REPO)
+    keys = [CORVIN_KB] + sorted(_registered_projects(tenant_id))
+    for key in keys:
+        c = cached(tenant_id, key)
+        if c is None:
+            continue
+        for name in _repo_prefixes(c["payload"]):
+            if name not in names and len(repos) < MAX_REPOS:
+                repos.append({"name": name, "remotes": [], "kb": key})
+                names.add(name)
+    return {"version": 1, "stored": False, "repos": repos}
+
+
+_SCHEME_RE = re.compile(r"^(?P<scheme>[A-Za-z][A-Za-z0-9+.-]*)://(?P<rest>.*)$")
+_HOST_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?(?::[0-9]{1,5})?$")
+_SEG_RE = re.compile(r"^[A-Za-z0-9._~-]{1,100}$")
+
+
+def normalise_remote(remote: str) -> str:
+    """``host[:port]/owner/repo`` from a git remote: scheme and a trailing ``.git`` removed, host lower-cased. A remote
+    with user information (``user@``, ``user:token@``, scp-style ``git@host:o/r``) is refused, never stored stripped."""
+    if not isinstance(remote, str) or not remote.strip() or len(remote) > 300:
+        raise RepoMapInvalid("a remote must be a non-empty text of at most 300 characters")
+    value = remote.strip()
+    m = _SCHEME_RE.match(value)
+    if m:
+        if m.group("scheme").lower() not in ("https", "http", "ssh", "git"):
+            raise RepoMapInvalid("a remote must use https, http, ssh or git, or be given as host/owner/repo")
+        value = m.group("rest")
+    if "@" in value:
+        raise RepoMapInvalid("a remote must not carry user information or credentials; give it as host/owner/repo")
+    if "?" in value or "#" in value:
+        raise RepoMapInvalid("a remote must not carry a query or a fragment")
+    value = value.rstrip("/")
+    if value.endswith(".git"):
+        value = value[:-4]
+    parts = value.split("/")
+    if len(parts) < 3:
+        raise RepoMapInvalid("a remote must name a host, an owner and a repository")
+    host, segs = parts[0].lower(), parts[1:]
+    if not _HOST_RE.match(host) or not all(_SEG_RE.match(s) and s not in (".", "..") for s in segs):
+        raise RepoMapInvalid("a remote must look like host[:port]/owner/repo")
+    return "/".join([host] + segs)
+
+
+def validate_repo_map(tenant_id: str, body: Any) -> List[Dict[str, Any]]:
+    """The normalised entries of a PUT body, or :class:`RepoMapInvalid`."""
+    repos = body.get("repos") if isinstance(body, dict) else None
+    if not isinstance(repos, list):
+        raise RepoMapInvalid("the body must be {\"repos\": [...]}")
+    if len(repos) > MAX_REPOS:
+        raise RepoMapInvalid(f"at most {MAX_REPOS} repositories")
+    allowed_kbs: Optional[set[str]] = None
+    out: List[Dict[str, Any]] = []
+    names: set[str] = set()
+    for i, e in enumerate(repos, start=1):
+        if not isinstance(e, dict) or set(e) - {"name", "remotes", "kb"}:
+            raise RepoMapInvalid(f"entry {i}: only name, remotes and kb are accepted")
+        name = e.get("name")
+        if not isinstance(name, str) or not REPO_NAME_RE.match(name):
+            raise RepoMapInvalid(f"entry {i}: the name must match {REPO_NAME_RE.pattern}")
+        if name in names:
+            raise RepoMapInvalid(f"entry {i}: the name {name} appears twice")
+        names.add(name)
+        remotes_in = e.get("remotes", [])
+        if not isinstance(remotes_in, list) or len(remotes_in) > MAX_REMOTES:
+            raise RepoMapInvalid(f"entry {i}: remotes must be a list of at most {MAX_REMOTES}")
+        remotes: List[str] = []
+        for j, r in enumerate(remotes_in, start=1):
+            try:
+                n = normalise_remote(r)
+            except RepoMapInvalid as exc:
+                raise RepoMapInvalid(f"entry {i}, remote {j}: {exc}") from None
+            if n not in remotes:
+                remotes.append(n)
+        kb = e.get("kb")
+        if kb is not None:
+            if not isinstance(kb, str) or not KB_KEY_RE.match(kb):
+                raise RepoMapInvalid(f"entry {i}: kb must be 'corvin' or a project id")
+            if kb != CORVIN_KB:
+                if allowed_kbs is None:
+                    allowed_kbs = set(_registered_projects(tenant_id))
+                if kb not in allowed_kbs:
+                    raise RepoMapInvalid(f"entry {i}: kb is not a knowledge base of this tenant")
+        out.append({"name": name, "remotes": remotes, "kb": kb})
+    return out
+
+
+def store_repo_map(tenant_id: str, body: Any) -> Dict[str, Any]:
+    """Validate, then write the map AUDIT-FIRST: the complete temp file exists, the ``kb.nav_repo_map_changed``
+    record must commit (``strict=True``; otherwise :class:`audit.AuditWriteFailed`, HTTP 503), and only then the
+    file is replaced. A refused record leaves the old file untouched."""
+    repos = validate_repo_map(tenant_id, body)
+    d = nav_dir(tenant_id, create=True)
+    doc = {"version": 1, "repos": repos}
+    data = json.dumps(doc, indent=2, ensure_ascii=False).encode("utf-8") + b"\n"
+
+    def _record() -> None:
+        from . import audit  # noqa: PLC0415
+
+        audit.nav_repo_map_changed(tenant_id=tenant_id, entries=len(repos), outcome="replaced")
+
+    _write_atomic(d, "repos.json", data, before_replace=_record)
+    return {"version": 1, "stored": True, "repos": repos}
+
+
+def _anchor_repo(tenant_id: str, kb_key: str, map_bytes: bytes) -> Optional[str]:
+    """The repo-map name whose ``kb`` is this KB (the first such entry of the stored map), or null. Without a stored
+    map only the seeded ``CorvinOS -> corvin`` of the operator tenant anchors: a name seeded from a ``repo:``
+    prefix is a repository the KB REFERS to, never the one its unqualified paths are relative to."""
+    stored = _parse_stored_map(map_bytes)
+    if stored is not None:
+        for e in stored:
+            if e.get("kb") == kb_key:
+                return e["name"]
+        return None
+    if kb_key == CORVIN_KB and _is_operator_tenant(tenant_id):
+        return OPERATOR_REPO
+    return None
+
+
+# ── the index ─────────────────────────────────────────────────────────────────────────────────────────────
+
+
+def etag(repo: Path, kb_key: str, repo_map_bytes: bytes) -> str:
+    """``"nav1-" + 16 hex`` of sha256(builder version, kb key, size + mtime_ns of entities.jsonl and
+    relations.jsonl, sha256 of the stored repo map). Never reads frontmatter."""
+    h = hashlib.sha256()
+    h.update(BUILDER_VERSION.encode())
+    h.update(b"\0" + kb_key.encode())
+    for name in ("entities.jsonl", "relations.jsonl"):
+        try:
+            st = (Path(repo) / "kb" / "graph" / name).stat()
+            stamp = f"{st.st_size}:{st.st_mtime_ns}"
+        except OSError:
+            stamp = "-"
+        h.update(b"\0" + name.encode() + b"=" + stamp.encode())
+    h.update(b"\0" + hashlib.sha256(repo_map_bytes or b"").hexdigest().encode())
+    return f'"{BUILDER_VERSION}-{h.hexdigest()[:16]}"'
+
+
+_ABS_RE = re.compile(r"^(?:[/\\~]|[A-Za-z]:[/\\])")
+
+
+def _strings(value: Any, *, keep_abs: bool = False) -> List[str]:
+    """A frontmatter list (or a single scalar) as strings; an absolute machine path is never kept."""
+    if value is None:
+        return []
+    items = value if isinstance(value, list) else [value]
+    out: List[str] = []
+    for v in items:
+        if isinstance(v, (str, int, float)) and not isinstance(v, bool):
+            s = str(v).strip()
+            if s and (keep_abs or not _ABS_RE.match(s)) and s not in out:
+                out.append(s)
+    return out
+
+
+def _evidence(meta: Dict[str, Any]) -> Optional[Dict[str, Optional[str]]]:
+    """A task's ``done_evidence`` reduced to ``call_site``, ``e2e_test``, ``commit``, ``repo`` (each a string or
+    null; the first one when the KB wrote a list), or null when none is present."""
+    ev = meta.get("done_evidence")
+    if isinstance(ev, str):
+        try:
+            ev = json.loads(ev)
+        except ValueError:
+            ev = None
+    if not isinstance(ev, dict):
+        return None
+    out: Dict[str, Optional[str]] = {k: (_strings(ev.get(k)) or [None])[0] for k in _EVIDENCE_KEYS}
+    return out if any(out.values()) else None
+
+
+def _rels(meta: Dict[str, Any]) -> Dict[str, List[str]]:
+    rels: Dict[str, List[str]] = {k: [] for k in _REL_KEYS}
+    for link in meta.get("links") or []:
+        if isinstance(link, dict) and link.get("rel") in rels:
+            for t in _strings(link.get("to")):
+                if t not in rels[link["rel"]]:
+                    rels[link["rel"]].append(t)
+    for k in ("depends_on", "supersedes"):       # the ADR-0264 top-level lists
+        for t in _strings(meta.get(k)):
+            if t not in rels[k]:
+                rels[k].append(t)
+    return rels
+
+
+def _read_meta(repo_root: Path, raw_path: Any) -> Optional[Dict[str, Any]]:
+    """The entity file's frontmatter under ``load_document``'s rules, or None (skipped)."""
+    from .routes import plugins_corvin_knowledge_api as kg  # noqa: PLC0415 - shared reader rules
+
+    if not raw_path:
+        return None
+    raw = Path(str(raw_path))
+    target = raw if raw.is_absolute() else repo_root / raw
+    try:
+        resolved = target.resolve(strict=True)
+    except (OSError, RuntimeError):
+        return None
+    if not resolved.is_relative_to(repo_root) or resolved.suffix != ".md" or not resolved.is_file():
+        return None
+    try:
+        if resolved.stat().st_size > kg._DOC_MAX_BYTES:
+            return None
+        text = resolved.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return None
+    meta, _body, err = kg._split_frontmatter(text)
+    if err:
+        return None
+    return meta
+
+
+def _payload(repo: Path, kb_key: str, anchor_repo: Optional[str], graph_state: str,
+             etag_value: str) -> Tuple[Dict[str, Any], Dict[str, int]]:
+    from .routes import plugins_corvin_knowledge_api as kg  # noqa: PLC0415
+
+    rows = [r for r in kg._read_jsonl(repo / "kb" / "graph" / "entities.jsonl") if (r.get("uid") or r.get("id"))]
+    root = repo.resolve(strict=True)
+    entities: List[Dict[str, Any]] = []
+    skipped = anchors = 0
+    for row in rows:
+        meta = _read_meta(root, row.get("path"))
+        if meta is None:
+            skipped += 1
+            continue
+        ev = _evidence(meta)
+        ent = {
+            "key": row.get("uid") or row.get("id"),
+            "id": row.get("id") or None,
+            "type": row.get("type") or "",
+            "status": row.get("status") or "",
+            "title": row.get("title") or "",
+            "realization": row.get("realization") or None,
+            "former_ids": _strings(meta.get("renumbered_from")),
+            "paths": _strings(meta.get("paths")),
+            "docs": _strings(meta.get("docs")),
+            "commits": _strings(meta.get("commits")),
+            "evidence": ev,
+            "parent": (_strings(meta.get("epic")) or _strings(meta.get("initiative")) or [None])[0],
+            "rels": _rels(meta),
+        }
+        anchors += len(ent["paths"]) + len(ent["docs"]) + len(ent["commits"])
+        if ev:
+            anchors += sum(1 for k in ("call_site", "e2e_test", "commit") if ev[k])
+        entities.append(ent)
+    state = graph_state if entities or graph_state != "ok" else "empty"
+    payload: Dict[str, Any] = {
+        "kb": {"project": kb_key, "anchor_repo": anchor_repo, "graph_state": state,
+               "built_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+               "entities": len(entities), "anchors": anchors, "skipped": skipped},
+        "etag": etag_value,
+        "truncated": False,
+        "entities": entities,
+    }
+    if len(json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8")) > MAX_PAYLOAD_BYTES:
+        payload["truncated"] = True
+        for ent in entities:
+            ent["paths"], ent["docs"], ent["commits"], ent["evidence"] = [], [], [], None
+    return payload, {"entities": len(entities), "anchors": anchors, "skipped": skipped}
+
+
+def _resolve(tenant_id: str, project: str) -> Tuple[Path, str]:
+    """``(repo, graph_state)`` of THIS tenant's KB named *project*. The path comes from the tenant's registry
+    (``_scoped_config``: 404 ``no such project`` for anything else), never from the request. A project KB is
+    indexed first under its graph lock when missing or stale, exactly like ``/graph``."""
+    from . import kb_projection  # noqa: PLC0415
+    from .routes import plugins_corvin_knowledge_api as kg  # noqa: PLC0415
+
+    if not isinstance(project, str) or not KB_KEY_RE.match(project):
+        raise ValueError("invalid project id")
+    config = kg._scoped_config(tenant_id, project)
+    repo = Path(config["repo_path"]).expanduser()
+    if project != CORVIN_KB:
+        with kb_projection.graph_lock(repo):
+            res = kb_projection.ensure_project_graph(tenant_id, repo)
+        state = "error" if res.get("state") == "error" else "ok"
+        return repo, state
+    return repo, ("ok" if (repo / "kb" / "graph" / "entities.jsonl").is_file() else "missing")
+
+
+def _record_build(tenant_id: str, kb_key: str, counts: Dict[str, int], duration_ms: int, outcome: str) -> None:
+    from . import audit  # noqa: PLC0415
+
+    try:
+        audit.nav_index_built(tenant_id=tenant_id, kb_key=kb_key, entities=counts.get("entities", 0),
+                              anchors=counts.get("anchors", 0), skipped=counts.get("skipped", 0),
+                              duration_ms=duration_ms, outcome=outcome)
+    except Exception:  # noqa: BLE001 - best-effort: the index is derived (ADR-2352 decision 6)
+        log.exception("kb.nav_index_built could not be recorded")
+
+
+def _build_and_store(tenant_id: str, kb_key: str, repo: Path, graph_state: str, etag_value: str,
+                     map_bytes: bytes) -> Dict[str, Any]:
+    started = time.monotonic()
+    try:
+        payload, counts = _payload(repo, kb_key, _anchor_repo(tenant_id, kb_key, map_bytes), graph_state, etag_value)
+    except BaseException:
+        _record_build(tenant_id, kb_key, {}, int((time.monotonic() - started) * 1000), "error")
+        raise
+    duration_ms = int((time.monotonic() - started) * 1000)
+    try:
+        _store(tenant_id, kb_key, etag_value, payload)
+    except (OSError, ValueError) as exc:   # the cache is derived: serve the build anyway
+        log.warning("anchor index of %s/%s not cached: %s", tenant_id, kb_key, type(exc).__name__)
+    _record_build(tenant_id, kb_key, counts, duration_ms, "truncated" if payload["truncated"] else "ok")
+    return payload
+
+
+def build(tenant_id: str, project: str) -> Dict[str, Any]:
+    """Build (always) the anchor index of this tenant's KB *project*, cache it and record ``kb.nav_index_built``.
+    Returns the payload; a KB without a usable graph gives ``entities: []`` and its ``graph_state``."""
+    repo, state = _resolve(tenant_id, project)
+    if state != "ok":
+        return _empty(project, state)
+    map_bytes = _repo_map_bytes(tenant_id)
+    tag = etag(repo, project, map_bytes)
+    with _build_lock(tenant_id, project):
+        return _build_and_store(tenant_id, project, repo, state, tag, map_bytes)
+
+
+def _empty(kb_key: str, state: str) -> Dict[str, Any]:
+    return {"kb": {"project": kb_key, "anchor_repo": None, "graph_state": state, "built_at": None,
+                   "entities": 0, "anchors": 0, "skipped": 0},
+            "etag": None, "truncated": False, "entities": []}
+
+
+def _etag_matches(header: Optional[str], value: str) -> bool:
+    if not header:
+        return False
+    for tok in header.split(","):
+        tok = tok.strip()
+        if tok.startswith("W/"):
+            tok = tok[2:]
+        if tok == value or tok == "*":
+            return True
+    return False
+
+
+def serve(tenant_id: str, project: str, if_none_match: Optional[str] = None) -> Tuple[int, Optional[str], Optional[Dict[str, Any]]]:
+    """What ``GET anchors`` answers: ``(status, etag, payload)``. 304 (no payload) when *if_none_match* names the
+    current ETag; the cached index when its ETag is current; otherwise one build under the (tenant, KB) lock. Raises
+    ``HTTPException`` 404 for a project this tenant does not have and :class:`GraphTooLarge` above the graph limit."""
+    repo, state = _resolve(tenant_id, project)
+    if state != "ok":
+        return 200, None, _empty(project, state)
+    map_bytes = _repo_map_bytes(tenant_id)
+    tag = etag(repo, project, map_bytes)
+    if _etag_matches(if_none_match, tag):
+        return 304, tag, None
+    with _build_lock(tenant_id, project):
+        c = cached(tenant_id, project)
+        if c is not None and c["etag"] == tag:
+            return 200, tag, c["payload"]
+        return 200, tag, _build_and_store(tenant_id, project, repo, state, tag, map_bytes)

@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://corvin-labs.com/schemas/kb-nav/repos-v1.json",
+  "title": "GET/PUT /v1/console/plugins/corvin-knowledge/ide-nav/repos (200 body)",
+  "description": "ADR-2352 decision 5. No machine path and no credential: a remote is host[:port]/owner/repo. stored=false is the seeded default computed on the fly.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "stored", "repos"],
+  "properties": {
+    "version": {"const": 1},
+    "stored": {"type": "boolean"},
+    "repos": {
+      "type": "array",
+      "maxItems": 64,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "remotes", "kb"],
+        "properties": {
+          "name": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$"},
+          "remotes": {"type": "array", "maxItems": 16,
+                      "items": {"type": "string", "pattern": "^[a-z0-9][a-z0-9.-]*(:[0-9]{1,5})?(/[A-Za-z0-9._~-]+){2,}$"}},
+          "kb": {"type": ["string", "null"], "pattern": "^[a-z0-9][a-z0-9-]{0,27}$"}
+        }
+      }
+    }
+  }
+}

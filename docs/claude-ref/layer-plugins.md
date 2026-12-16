@@ -2723,6 +2723,76 @@ hard refresh.
 containment check · linkify inside code · link an id that does not resolve to exactly one node · put
 the selection in component state instead of the URL.
 
+### IDE navigation: anchor index and repo map (ADR-2352, E-070)
+
+The IDE chat plugin asks "which decisions, concepts and tasks name this file" without one request per entity. The
+console derives that from the same files `kb/graph` is projected from — no second graph, no change to the pinned engine.
+
+| Piece | Where |
+|---|---|
+| Builder, ETag, tenant cache, repo map, glob semantics | `core/console/corvin_console/kb_nav_index.py` |
+| `GET /v1/console/plugins/corvin-knowledge/anchors?project=<id>` (session) | `routes/plugins_corvin_knowledge_api.py::get_anchors` |
+| `GET` / `PUT /v1/console/plugins/corvin-knowledge/ide-nav/repos` (session / CSRF) | `routes/plugins_corvin_knowledge_api.py::get_ide_nav_repos`, `put_ide_nav_repos` |
+| Contract (JSON Schema, reusable by the plugin's tests) | `core/console/tests/fixtures/kb_nav/anchors.schema.json`, `repos.schema.json`, `glob_cases.json` |
+
+**Anchor index.** For every row of `kb/graph/entities.jsonl` the builder reads the entity file's frontmatter under the
+document reader's rules (resolved inside the KB, `.md`, ≤ 512 KB, YAML without aliases) and keeps only `paths`, `docs`,
+`commits`, `renumbered_from` (as `former_ids`), a task's `done_evidence` (`call_site`, `e2e_test`, `commit`, `repo`),
+the parent (`epic`/`initiative`) and the `implements`/`depends_on`/`supersedes` targets (from `links:` and the ADR-0264
+top-level lists). No body, no assignee, no member id; an absolute machine path in a frontmatter list is dropped, never
+served. An unreadable or escaping file is counted in `kb.skipped`, never fatal. `kb.anchors` counts the served
+`paths` + `docs` + `commits` + evidence files/commit. `project` is required (422 without; `corvin` = the tenant's own
+KB); a project this tenant does not have is 404 `no such project`; the KB path comes from the tenant's registry only.
+A project KB is indexed under its graph lock first, like `/graph`. Without a usable graph: 200 with `entities: []` and
+`graph_state` `missing`/`error` (no ETag, nothing cached, nothing recorded). A graph file above 32 MB: 413. A payload
+above 8 MiB: `truncated: true` and every entity without `paths`/`docs`/`commits`/`evidence`.
+
+**ETag and cache.** `ETag` = `"nav1-" + 16 hex of sha256(builder version, kb key, size + mtime_ns of entities.jsonl and
+relations.jsonl, sha256 of the stored repo map)` — never from frontmatter, so a hand edit shows after the next
+`kb index`. `If-None-Match` equal (also weak or in a list) → 304, no body. A build happens only on a request whose ETag
+differs from the cached one — never on a timer — under one lock per (tenant, KB), in `asyncio.to_thread`. The cache is
+`<tenant_home>/global/ide_nav/<kb_key>/anchors.json` (`mkstemp` + `os.replace`, `0o600`; a linked `ide_nav` or
+`<kb_key>` folder is refused and the build is served uncached). Derived and deletable; L36 erasure removes it with the
+tenant home. Measured 2026-12-16 on a copy of the operator KB (2 153 entities, 7 828 anchors): build 1.18–1.26 s,
+1 066 645 response bytes, cached 200 ≈ 22 ms, 304 ≈ 10–20 ms.
+
+**Repo map.** `<tenant_home>/global/ide_nav/repos.json` = `{"version": 1, "repos": [{"name", "remotes", "kb"}]}`, no
+machine path, no credential: a remote is normalised to `host[:port]/owner/repo` (scheme and `.git` removed, host
+lower-cased); any user information (`user:token@`, `git@host:o/r`, `ssh://git@…`) is refused with 422, never stored
+stripped, and the 422 text never repeats the remote. At most 64 entries and 16 remotes each; names per ADR-2351; `kb` is
+`corvin`, a project this tenant has, or null. `GET` without a stored map returns a default computed on the fly
+(`stored: false`, nothing written, no build): `CorvinOS → corvin` for the operator tenant (`CORVIN_KB_TENANT`), then
+every `repo:<Name>/` (and `done_evidence.repo`) found in the anchor caches that already exist, mapped to the KB that
+named it. `anchor_repo` in the anchor payload is the first stored entry whose `kb` is this KB; without a stored map only
+the seeded `CorvinOS → corvin` anchors (a name seeded from a `repo:` prefix is a repository the KB refers to, not the one
+its plain paths are relative to). The PUT is console-only — the plugin never relays it.
+
+**Audit.** `kb.nav_index_built {tenant_id, kb_key, entities, anchors, skipped, duration_ms, outcome}` (`ok` |
+`truncated` | `error`), one per build, best-effort: a refused chain write is an ERROR log line and the build is still
+served — for a tenant other than the process tenant the chain writer refuses it today (`AuditTenantMismatch`).
+`kb.nav_repo_map_changed {tenant_id, entries, outcome}` is AUDIT-FIRST: the complete temp file is written, the record
+must commit (`strict=True`, else 503), only then the file is replaced — so a tenant whose records the writer refuses
+cannot change its map (its seeded default still works). Reads are not audited (like `/graph`, `/doc`). No path, title,
+name or remote in either event; both are registered in `EVENT_SEVERITY`, `_EVENT_ALLOWLIST` and the console's
+`_ALLOWED_FIELDS`.
+
+**Glob semantics.** `kb_nav_index.glob_match_any(rel, patterns, anchor_repo=None)` = `scripts/adr_graph.py`
+`_glob_match_any` (fnmatch, `*` crosses `/`) plus: a trailing `/` names a folder, `repo:<Repo>/` selects the repository
+(`repo:<anchor_repo>/` counts as plain), backslashes are normalised. It is the reference for the IDE's port; the
+console's routes do not match paths themselves.
+
+**Proof.** `core/console/tests/test_kb_nav_index_e2e.py` (fields, containment, one record per build, chain verifies,
+cache mode; `KB_NAV_MEASURE=1 KB_NAV_MEASURE_KB=<copy>` prints the measurement), `test_kb_nav_anchors_e2e.py` (two
+tenants, 404/422/304/413/truncated, new ETag after `kb index`, project graph built first, `/config` answers in < 100 ms
+during a build, contract), `test_kb_nav_repo_map_e2e.py` (seed, CSRF, userinfo, audit-first 503, chain verifies),
+`test_kb_nav_glob_parity.py`. Fixture KBs: `_kb_nav_fixture.py` (copied engine, real `kb new`/`kb index`). A route
+change needs a console restart (`systemctl --user restart corvin-webui`).
+
+**Must NOT do:** read the KB path, tenant or project from the request body, a header or an environment variable · serve
+an absolute path, a credential, a body, an assignee or a member id · rebuild on a timer or compute the ETag from
+frontmatter · run the build on the event loop · write the repo map without a committed record · edit `kb.py` /
+`kb_lib.py` / `kb_model.py` for this feature · relay the repo-map PUT through the plugin.
+
 
 ---
 

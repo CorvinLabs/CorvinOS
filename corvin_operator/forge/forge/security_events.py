@@ -1204,6 +1204,9 @@ EVENT_SEVERITY: dict[str, str] = {
     "layer_forge.optimizer_config_updated":     "INFO",
     # Forge Bundle (ADR-2229 + Phase 4 per-item export) — mirrored in core/forge_bundle/audit.py::SEVERITY.
     # Personal knowledge base (ADR-2325/2326/2327); mirrored in core/personal_kb/audit.py.
+    # ADR-2352 - IDE navigation anchor index + repo map (console, core/console/corvin_console/audit.py).
+    "kb.nav_index_built": "INFO",
+    "kb.nav_repo_map_changed": "INFO",
     "personal_kb.owner_created": "INFO",
     "personal_kb.unlocked": "INFO",
     "personal_kb.unlock_failed": "WARNING",
@@ -5117,6 +5120,9 @@ _EVENT_ALLOWLIST: dict[str, frozenset[str]] = {
     "personal_kb.passphrase_changed": frozenset({"key_epoch", "owner_hash", "tenant_id"}),
     "personal_kb.recovery_used": frozenset({"key_epoch", "owner_hash", "tenant_id"}),
     "personal_kb.key_rotated": frozenset({"key_epoch", "owner_hash", "tenant_id"}),
+    # ADR-2352 - counts and closed codes only (mirrors core/console/corvin_console/audit.py _ALLOWED_FIELDS).
+    "kb.nav_index_built": frozenset({"anchors", "duration_ms", "entities", "kb_key", "outcome", "skipped", "tenant_id"}),
+    "kb.nav_repo_map_changed": frozenset({"entries", "outcome", "tenant_id"}),
     "personal_kb.pair_issued": frozenset({"channel", "owner_hash", "tenant_id"}),
     "personal_kb.pair_confirmed": frozenset({"channel", "owner_hash", "tenant_id"}),
     "personal_kb.pair_failed": frozenset({"channel", "reason_code", "tenant_id"}),
