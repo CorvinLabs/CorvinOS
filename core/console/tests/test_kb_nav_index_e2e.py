@@ -83,10 +83,58 @@ class AnchorIndexBuilder(NavCase):
 
             payload = kb_nav_index.build(TENANT_A, "corvin")
         self.assertEqual(payload["kb"]["skipped"], 2)
+        self.assertEqual(payload["kb"]["skipped_reasons"]["outside_kb"], 2, payload["kb"])   # containment still holds
         ids = {e["id"] for e in payload["entities"]}
         self.assertNotIn(self.ids["dep"]["id"], ids)
         self.assertNotIn(self.ids["concept"]["id"], ids)
         self.assertNotIn("TOP-SECRET-PATH", json.dumps(payload))
+
+    def test_a_copied_or_moved_kb_is_served_without_reindexing(self):
+        """entities.jsonl stores the ABSOLUTE paths of the folder `kb index` last ran in. A copy (or a moved checkout)
+        must still serve every entity: the stored path is mapped onto the KB root that is served."""
+        src = fx.Kb(self.tmp / f"bound-orig-{os.getpid()}", self.bound.engine)
+        shutil.copytree(self.bound.repo, src.repo, symlinks=True)
+        src.index()                                         # graph rows now name src.repo/...
+        moved = self.tmp / f"elsewhere-{os.getpid()}" / "kb-moved"
+        moved.parent.mkdir()
+        shutil.copytree(src.repo, moved, symlinks=True)    # a copy: the original still exists
+        renamed = self.tmp / f"renamed-{os.getpid()}"
+        shutil.copytree(src.repo, renamed, symlinks=True)
+        shutil.rmtree(src.repo)                             # a move: the indexed folder is gone
+        rows = (moved / "kb" / "graph" / "entities.jsonl").read_text(encoding="utf-8")
+        self.assertIn(str(src.repo), rows, "precondition: the graph names the folder it was indexed in")
+        for where in (moved, renamed):
+            with self.subTest(kb=where.name), self.sandbox() as (_clients, _home), \
+                    mock.patch.dict(os.environ, {"CORVIN_KB_REPO": str(where)}):
+                from corvin_console import kb_nav_index  # noqa: PLC0415 - the sandbox's module
+
+                payload = kb_nav_index.build(TENANT_A, "corvin")
+                self.assertEqual(payload["kb"]["skipped"], 0, payload["kb"])
+                self.assertEqual(payload["kb"]["entities"], 6)
+                self.assertEqual(payload["kb"]["graph_state"], "ok")
+                base = next(e for e in payload["entities"] if e["id"] == self.ids["base"]["id"])
+                self.assertEqual(base["docs"], ["docs/claude-ref/layer-plugins.md"])
+
+    def test_a_kb_whose_entity_files_are_all_unreachable_says_so(self):
+        """Mass skipping is surfaced, never an innocent-looking empty 200: graph_state 'error', counted reasons."""
+        kb = fx.Kb(self.tmp / f"bound-gone-{os.getpid()}", self.bound.engine)
+        shutil.copytree(self.bound.repo, kb.repo, symlinks=True)
+        kb.index()
+        p = kb.repo / "kb" / "graph" / "entities.jsonl"
+        rows = [json.loads(line) for line in p.read_text(encoding="utf-8").splitlines() if line.strip()]
+        for r in rows:
+            r["path"] = f"/nowhere-{os.getpid()}/unrelated/{Path(r['path']).name}"
+        p.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+        with self.sandbox() as (clients, home), mock.patch.dict(os.environ, {"CORVIN_KB_REPO": str(kb.repo)}):
+            r = self.anchors(clients[TENANT_A][0])
+            recs = fx.chain_records(home, TENANT_A, "kb.nav_index_built")
+        self.assertEqual(r.status_code, 200, r.text)
+        body = r.json()
+        self.assertEqual(body["entities"], [])
+        self.assertEqual(body["kb"]["graph_state"], "error")
+        self.assertEqual(body["kb"]["skipped"], 6)
+        self.assertEqual(body["kb"]["skipped_reasons"]["not_found"], 6)
+        self.assertEqual(recs[-1]["details"]["outcome"], "error")
 
     def test_one_record_per_build_only_allowed_fields_and_the_chain_verifies(self):
         kb = fx.Kb(self.tmp / f"bound-audit-{os.getpid()}", self.bound.engine)

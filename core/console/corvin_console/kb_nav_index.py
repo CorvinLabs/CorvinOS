@@ -477,30 +477,94 @@ def _rels(meta: Dict[str, Any]) -> Dict[str, List[str]]:
     return rels
 
 
-def _read_meta(repo_root: Path, raw_path: Any) -> Optional[Dict[str, Any]]:
-    """The entity file's frontmatter under ``load_document``'s rules, or None (skipped)."""
+#: why an entity row was skipped - a closed set, counted per build and served as ``kb.skipped_reasons``
+SKIP_REASONS = ("no_path", "not_found", "outside_kb", "not_markdown", "too_large", "unreadable", "frontmatter")
+#: at most this many trailing parts of a stored absolute path are tried against the served root
+_MAX_SUFFIX_PARTS = 16
+_WIN_ABS_RE = re.compile(r"^[A-Za-z]:[\\/]|^\\\\")
+
+
+def _path_parts(raw: str) -> Tuple[bool, Tuple[str, ...]]:
+    """``(absolute, parts without the anchor)`` of a stored path, POSIX or Windows (an index written on another OS)."""
+    from pathlib import PurePosixPath, PureWindowsPath  # noqa: PLC0415
+
+    if _WIN_ABS_RE.match(raw):
+        pp = PureWindowsPath(raw)
+        return True, tuple(pp.parts[1:])
+    pp = PurePosixPath(raw.replace("\\", "/")) if "\\" in raw and not raw.startswith("/") else PurePosixPath(raw)
+    return pp.is_absolute(), tuple(pp.parts[1:] if pp.is_absolute() else pp.parts)
+
+
+class _Locator:
+    """Maps a row's ``path`` onto the KB root that is served.
+
+    ``kb index`` stores ABSOLUTE paths of the folder it ran in. A copy, a moved checkout or a KB indexed under another
+    mount point names a folder that is not (or no longer) the served one. The stored path is data, never trusted: a path
+    under the served root is used as is; otherwise the index-time root is inferred once from the longest trailing part
+    of a stored path that exists under the served root, and every row under that inferred root is mapped by its
+    relative part (rows outside it fall back to the same longest-suffix search). The candidate then passes exactly the
+    containment rules of ``load_document`` (resolved inside the served root, so a symlink out is still refused)."""
+
+    def __init__(self, repo: Path, root: Path) -> None:
+        self.repo, self.root = repo, root
+        self.old_root: Optional[Tuple[str, ...]] = None
+
+    def candidate(self, raw: str) -> Optional[Path]:
+        absolute, parts = _path_parts(raw)
+        if not absolute:
+            if ".." in parts:
+                return self.root.joinpath(*parts)          # judged by containment after resolve
+            return self.repo.joinpath(*parts) if parts else None
+        for base in (self.repo, self.root):                # already under the served KB
+            bparts = _path_parts(str(base))[1]
+            if parts[:len(bparts)] == bparts:
+                return base.joinpath(*parts[len(bparts):])
+        if self.old_root is not None and parts[:len(self.old_root)] == self.old_root:
+            rest = parts[len(self.old_root):]
+            if rest and ".." not in rest:
+                return self.root.joinpath(*rest)
+        n = len(parts)
+        for i in range(max(0, n - _MAX_SUFFIX_PARTS), n):  # longest suffix first; never the empty one
+            rest = parts[i:]
+            if ".." in rest:
+                continue
+            cand = self.root.joinpath(*rest)
+            if os.path.lexists(cand):
+                if self.old_root is None:
+                    self.old_root = parts[:i]
+                return cand
+        return None
+
+
+def _read_meta(repo_root: Path, raw_path: Any, locator: Optional[_Locator] = None
+               ) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+    """``(frontmatter, None)`` of the entity file under ``load_document``'s rules, or ``(None, reason)`` (skipped)."""
     from .routes import plugins_corvin_knowledge_api as kg  # noqa: PLC0415 - shared reader rules
 
-    if not raw_path:
-        return None
-    raw = Path(str(raw_path))
-    target = raw if raw.is_absolute() else repo_root / raw
+    if not raw_path or not isinstance(raw_path, str):
+        return None, "no_path"
+    loc = locator or _Locator(repo_root, repo_root)
+    target = loc.candidate(raw_path)
+    if target is None:
+        return None, "not_found"
     try:
         resolved = target.resolve(strict=True)
     except (OSError, RuntimeError):
-        return None
-    if not resolved.is_relative_to(repo_root) or resolved.suffix != ".md" or not resolved.is_file():
-        return None
+        return None, "not_found"
+    if not resolved.is_relative_to(repo_root):
+        return None, "outside_kb"
+    if resolved.suffix != ".md" or not resolved.is_file():
+        return None, "not_markdown"
     try:
         if resolved.stat().st_size > kg._DOC_MAX_BYTES:
-            return None
+            return None, "too_large"
         text = resolved.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError):
-        return None
+        return None, "unreadable"
     meta, _body, err = kg._split_frontmatter(text)
     if err:
-        return None
-    return meta
+        return None, "frontmatter"
+    return meta, None
 
 
 def _payload(repo: Path, kb_key: str, anchor_repo: Optional[str], graph_state: str,
@@ -509,12 +573,15 @@ def _payload(repo: Path, kb_key: str, anchor_repo: Optional[str], graph_state: s
 
     rows = [r for r in kg._read_jsonl(repo / "kb" / "graph" / "entities.jsonl") if (r.get("uid") or r.get("id"))]
     root = repo.resolve(strict=True)
+    locator = _Locator(repo, root)
     entities: List[Dict[str, Any]] = []
     skipped = anchors = 0
+    reasons = {k: 0 for k in SKIP_REASONS}
     for row in rows:
-        meta = _read_meta(root, row.get("path"))
+        meta, why = _read_meta(root, row.get("path"), locator)
         if meta is None:
             skipped += 1
+            reasons[why or "unreadable"] += 1
             continue
         ev = _evidence(meta)
         ent = {
@@ -536,11 +603,17 @@ def _payload(repo: Path, kb_key: str, anchor_repo: Optional[str], graph_state: s
         if ev:
             anchors += sum(1 for k in ("call_site", "e2e_test", "commit") if ev[k])
         entities.append(ent)
-    state = graph_state if entities or graph_state != "ok" else "empty"
+    if graph_state != "ok":
+        state = graph_state
+    elif entities:
+        state = "ok"
+    else:
+        # rows exist but not one entity file could be read: never an innocent-looking empty index
+        state = "error" if rows else "empty"
     payload: Dict[str, Any] = {
         "kb": {"project": kb_key, "anchor_repo": anchor_repo, "graph_state": state,
                "built_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-               "entities": len(entities), "anchors": anchors, "skipped": skipped},
+               "entities": len(entities), "anchors": anchors, "skipped": skipped, "skipped_reasons": reasons},
         "etag": etag_value,
         "truncated": False,
         "entities": entities,
@@ -549,7 +622,7 @@ def _payload(repo: Path, kb_key: str, anchor_repo: Optional[str], graph_state: s
         payload["truncated"] = True
         for ent in entities:
             ent["paths"], ent["docs"], ent["commits"], ent["evidence"] = [], [], [], None
-    return payload, {"entities": len(entities), "anchors": anchors, "skipped": skipped}
+    return payload, {"entities": len(entities), "anchors": anchors, "skipped": skipped, "all_skipped": bool(rows) and not entities}
 
 
 def _resolve(tenant_id: str, project: str) -> Tuple[Path, str]:
@@ -595,7 +668,8 @@ def _build_and_store(tenant_id: str, kb_key: str, repo: Path, graph_state: str, 
         _store(tenant_id, kb_key, etag_value, payload)
     except (OSError, ValueError) as exc:   # the cache is derived: serve the build anyway
         log.warning("anchor index of %s/%s not cached: %s", tenant_id, kb_key, type(exc).__name__)
-    _record_build(tenant_id, kb_key, counts, duration_ms, "truncated" if payload["truncated"] else "ok")
+    outcome = "error" if counts.get("all_skipped") else ("truncated" if payload["truncated"] else "ok")
+    _record_build(tenant_id, kb_key, counts, duration_ms, outcome)
     return payload
 
 
@@ -613,7 +687,7 @@ def build(tenant_id: str, project: str) -> Dict[str, Any]:
 
 def _empty(kb_key: str, state: str) -> Dict[str, Any]:
     return {"kb": {"project": kb_key, "anchor_repo": None, "graph_state": state, "built_at": None,
-                   "entities": 0, "anchors": 0, "skipped": 0},
+                   "entities": 0, "anchors": 0, "skipped": 0, "skipped_reasons": {k: 0 for k in SKIP_REASONS}},
             "etag": None, "truncated": False, "entities": []}
 
 

@@ -2740,7 +2740,13 @@ document reader's rules (resolved inside the KB, `.md`, ≤ 512 KB, YAML without
 `commits`, `renumbered_from` (as `former_ids`), a task's `done_evidence` (`call_site`, `e2e_test`, `commit`, `repo`),
 the parent (`epic`/`initiative`) and the `implements`/`depends_on`/`supersedes` targets (from `links:` and the ADR-0264
 top-level lists). No body, no assignee, no member id; an absolute machine path in a frontmatter list is dropped, never
-served. An unreadable or escaping file is counted in `kb.skipped`, never fatal. `kb.anchors` counts the served
+served. `kb index` stores ABSOLUTE paths of the folder it ran in, so a copied or moved KB names a folder that is not the
+served one: a stored path under the served root is used as is, otherwise the index-time root is inferred once from the
+longest trailing part of a stored path that exists under the served root and every row is mapped by its relative part
+(`_Locator`); the candidate then passes the same containment rules (a symlink out is still refused). An unreadable or
+escaping file is counted in `kb.skipped`, never fatal, with its reason in `kb.skipped_reasons` (`no_path`, `not_found`,
+`outside_kb`, `not_markdown`, `too_large`, `unreadable`, `frontmatter`); a graph with rows of which NONE could be read
+answers `graph_state: "error"` (cached like any build, audit outcome `error`) instead of an empty-looking index. `kb.anchors` counts the served
 `paths` + `docs` + `commits` + evidence files/commit. `project` is required (422 without; `corvin` = the tenant's own
 KB); a project this tenant does not have is 404 `no such project`; the KB path comes from the tenant's registry only.
 A project KB is indexed under its graph lock first, like `/graph`. Without a usable graph: 200 with `entities: []` and

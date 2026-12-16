@@ -10,7 +10,8 @@
     "kb": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["project", "anchor_repo", "graph_state", "built_at", "entities", "anchors", "skipped"],
+      "required": ["project", "anchor_repo", "graph_state", "built_at", "entities", "anchors", "skipped",
+                   "skipped_reasons"],
       "properties": {
         "project": {"type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,27}$"},
         "anchor_repo": {"type": ["string", "null"], "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$"},
@@ -18,7 +19,22 @@
         "built_at": {"type": ["string", "null"], "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"},
         "entities": {"type": "integer", "minimum": 0},
         "anchors": {"type": "integer", "minimum": 0},
-        "skipped": {"type": "integer", "minimum": 0}
+        "skipped": {"type": "integer", "minimum": 0},
+        "skipped_reasons": {
+          "description": "Why entity rows were skipped (sums to skipped). graph_state is 'error' when the graph has rows but every one was skipped.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["no_path", "not_found", "outside_kb", "not_markdown", "too_large", "unreadable", "frontmatter"],
+          "properties": {
+            "no_path": {"type": "integer", "minimum": 0},
+            "not_found": {"type": "integer", "minimum": 0},
+            "outside_kb": {"type": "integer", "minimum": 0},
+            "not_markdown": {"type": "integer", "minimum": 0},
+            "too_large": {"type": "integer", "minimum": 0},
+            "unreadable": {"type": "integer", "minimum": 0},
+            "frontmatter": {"type": "integer", "minimum": 0}
+          }
+        }
       }
     },
     "etag": {"type": ["string", "null"], "pattern": "^\"nav1-[0-9a-f]{16}\"$"},
