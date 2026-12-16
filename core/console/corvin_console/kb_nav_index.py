@@ -264,12 +264,24 @@ def _parse_stored_map(raw: bytes) -> Optional[List[Dict[str, Any]]]:
     if not isinstance(repos, list):
         return None
     out = []
+    dropped_remotes = 0
     for e in repos[:MAX_REPOS]:
         if not isinstance(e, dict) or not isinstance(e.get("name"), str) or not REPO_NAME_RE.match(e["name"]):
             continue
-        remotes = [r for r in (e.get("remotes") or []) if isinstance(r, str)][:MAX_REMOTES]
+        remotes: List[str] = []
+        raw_remotes = e.get("remotes") if isinstance(e.get("remotes"), list) else []
+        for r in raw_remotes[:MAX_REMOTES]:
+            try:
+                n = normalise_remote(r)          # a hand-edited file is untrusted: credentials are never served
+            except RepoMapInvalid:
+                dropped_remotes += 1
+                continue
+            if n not in remotes:
+                remotes.append(n)
         kb = e.get("kb") if isinstance(e.get("kb"), str) and KB_KEY_RE.match(e.get("kb")) else None
         out.append({"name": e["name"], "remotes": remotes, "kb": kb})
+    if dropped_remotes:
+        log.warning("ide_nav repos.json: %d stored remote(s) are not valid and were not served", dropped_remotes)
     return out
 
 
@@ -487,12 +499,22 @@ class _Capped:
         self.dropped = 0
 
 
+def _encodable(s: str) -> bool:
+    """Whether *s* can be served: it encodes to UTF-8 (a lone surrogate such as a YAML/JSON ``\\ud800`` escape does
+    not, and would make the JSON response itself fail)."""
+    try:
+        s.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
 def _scalar_text(v: Any) -> Optional[str]:
     """Frontmatter values are untrusted: only text, or a bounded finite number (an author's ``commits: [1234567]``),
     becomes a string. Booleans, null, dates, lists, maps and huge integers (``str()`` of a 4 000-digit int raises) are
     ignored - never converted, never an error."""
     if isinstance(v, str):
-        return v
+        return v if _encodable(v) else None
     if isinstance(v, bool):
         return None
     if isinstance(v, int):
@@ -513,6 +535,8 @@ def _strings(value: Any, *, keep_abs: bool = False, cap: Optional[_Capped] = Non
     items = value if isinstance(value, list) else [value]
     for v in items:
         s = _scalar_text(v)
+        if s is None and isinstance(v, str) and cap is not None:
+            cap.dropped += 1                   # text that cannot be served (a lone surrogate): counted, dropped
         if s is not None:
             s = s.strip()
             if not s or s in out:
@@ -940,7 +964,8 @@ def _read_meta_guarded(ctx: "_Build", row: Dict[str, Any], *, retry: bool = Fals
     """:func:`_read_meta` for a row of untrusted shape: a key that is not text skips the row, and an error of any
     path or parse call on its data skips the row (``unreadable``) - one bad row never fails the build."""
     for k in ("uid", "id"):
-        if row.get(k) is not None and not isinstance(row.get(k), str):
+        v = row.get(k)
+        if v is not None and (not isinstance(v, str) or not _encodable(v)):
             return None, "unreadable", None
     try:
         return _read_meta(ctx, row, retry=retry)
@@ -957,10 +982,10 @@ def _entry(row: Dict[str, Any], meta: Dict[str, Any], cap: "_Capped") -> Dict[st
     ent = {
         "key": row.get("uid") or row.get("id"),
         "id": row.get("id") or None,
-        "type": _text(row.get("type")),
-        "status": _text(row.get("status")),
-        "title": _text(row.get("title")),
-        "realization": _text(row.get("realization")) or None,
+        "type": _text(row.get("type"), cap),
+        "status": _text(row.get("status"), cap),
+        "title": _text(row.get("title"), cap),
+        "realization": _text(row.get("realization"), cap) or None,
         "former_ids": _strings(meta.get("renumbered_from"), cap=cap),
         "paths": _strings(meta.get("paths"), cap=cap),
         "docs": _strings(meta.get("docs"), cap=cap),
@@ -972,8 +997,15 @@ def _entry(row: Dict[str, Any], meta: Dict[str, Any], cap: "_Capped") -> Dict[st
     return ent
 
 
-def _text(value: Any) -> str:
-    return value if isinstance(value, str) else ""
+def _text(value: Any, cap: Optional["_Capped"] = None) -> str:
+    """A row field as servable text: anything that is not text, or text that cannot be encoded (counted), is ""."""
+    if not isinstance(value, str):
+        return ""
+    if not _encodable(value):
+        if cap is not None:
+            cap.dropped += 1
+        return ""
+    return value
 
 
 def _payload(repo: Path, kb_key: str, anchor_repo: Optional[str], graph_state: str,
@@ -1135,9 +1167,13 @@ def _build_and_store(tenant_id: str, kb_key: str, repo: Path, graph_state: str, 
         if record:
             _record_build(tenant_id, kb_key, {}, int((time.monotonic() - started) * 1000), "error")
         raise
-    except BaseException:
-        _record_build(tenant_id, kb_key, {}, int((time.monotonic() - started) * 1000), "error")
-        raise
+    except Exception as exc:  # noqa: BLE001 - ANY unexpected failure: a defined state, never a bare 500
+        # No stack trace and no path in the answer or the record; logged by type only. Not cached (it may be
+        # transient), so the next request builds again - but recorded at most once per (tenant, KB, ETag).
+        log.error("anchor index of %s/%s: build failed (%s)", tenant_id, kb_key, type(exc).__name__)
+        if _record_once_per_etag(tenant_id, kb_key, "failed:" + etag_value):
+            _record_build(tenant_id, kb_key, {}, int((time.monotonic() - started) * 1000), "error")
+        return _build_failed(kb_key)
     duration_ms = int((time.monotonic() - started) * 1000)
     if counts.get("budget") == "time":
         # host-dependent: never cached (the next request builds again), recorded at most once per ETag
@@ -1171,6 +1207,14 @@ def build(tenant_id: str, project: str) -> Dict[str, Any]:
     tag = etag(repo, project, map_bytes)
     with _build_lock(tenant_id, project):
         return _build_and_store(tenant_id, project, repo, state, tag, map_bytes)
+
+
+def _build_failed(kb_key: str) -> Dict[str, Any]:
+    """The answer for a build that failed unexpectedly: ``graph_state: "error"``, ``error_reason: "build_failed"``,
+    no entities and no ETag (a client must not revalidate it)."""
+    payload = _empty(kb_key, "error")
+    payload["kb"]["error_reason"] = "build_failed"
+    return payload
 
 
 def _empty(kb_key: str, state: str) -> Dict[str, Any]:

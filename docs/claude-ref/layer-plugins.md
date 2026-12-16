@@ -2772,9 +2772,15 @@ parent is used only when it is text (or a finite number below 10^18, converted s
 dates and huge integers are ignored, a single string longer than 2 048 characters is dropped and counted in
 `kb.capped`, and the whole construction of one entity's entry runs inside the per-row guard (`unreadable` on any
 error; a budget stop still ends the build). The graph files are read as bytes and decoded per line (shared with `/graph` and `/doc`): a line that is
-not UTF-8, not JSON, too deeply nested or not an object is skipped (the anchor index counts it as `unreadable`), and a
+not UTF-8, not JSON, too deeply nested, not an object, or carries text no response can encode (a lone surrogate from a
+`\ud800` escape) is skipped (the anchor index counts it as `unreadable`), and a
 BOM before the first line is ignored; if the read fails anyway the index answers `graph_state: "error"`,
-`error_reason: "graph_unreadable"`, cached and recorded once per ETag. A UTF-8 BOM before an entity file's frontmatter
+`error_reason: "graph_unreadable"`, cached and recorded once per ETag. ANY other unexpected failure of a build answers a defined state instead of a 500: `graph_state: "error"`,
+`error_reason: "build_failed"`, no entities, no ETag, no trace or path; not cached (the next request builds again) and
+recorded at most once per ETag. Frontmatter text that cannot be encoded as UTF-8 is dropped and counted in
+`kb.capped`, and so is a row field (title, type, status) that cannot. A hand-edited `repos.json` is untrusted: every
+stored remote passes `normalise_remote` again on read, an invalid one (credentials included) is not served and only
+their count is logged. A UTF-8 BOM before an entity file's frontmatter
 is stripped (as the engine's `kb_lib.read_doc` does) - for the anchor index and for `/doc` alike. Every pattern of the
 repo map and the builder is anchored with `\Z` (`$` matches before a trailing newline), and a remote is never
 silently stripped: surrounding whitespace or a control character is 422. `kb.anchors` (and the audit field

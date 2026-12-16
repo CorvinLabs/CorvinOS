@@ -95,7 +95,7 @@ class GraphTooLarge(ValueError):
 
 class JsonlRows(list):
     """The rows of a graph file, plus ``bad_lines``: lines that were skipped because they were not valid UTF-8, not
-    JSON, too deeply nested to parse, or not an object."""
+    JSON, too deeply nested to parse, not an object, or carried text no response can encode (a lone surrogate)."""
 
     bad_lines = 0
 
@@ -117,12 +117,22 @@ def _parse_jsonl(path: Path) -> List[Dict[str, Any]]:
             except (UnicodeDecodeError, ValueError, RecursionError):
                 bad += 1
                 continue
-            if isinstance(row, dict):
+            if isinstance(row, dict) and _servable(row):
                 rows.append(row)
             else:
                 bad += 1
     rows.bad_lines = bad
     return rows
+
+
+def _servable(row: Dict[str, Any]) -> bool:
+    """Whether a parsed row can be served in a JSON response: a JSON ``\\ud800`` escape yields a lone surrogate that
+    no response can encode, and one such row used to turn every /graph, /doc and anchors request into a 500."""
+    try:
+        json.dumps(row, ensure_ascii=False).encode("utf-8")
+    except (UnicodeEncodeError, ValueError, RecursionError, TypeError):
+        return False
+    return True
 
 
 def _read_jsonl(path: Path) -> List[Dict[str, Any]]:

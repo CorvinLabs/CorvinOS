@@ -242,7 +242,9 @@ class AnchorsRoute(NavCase):
                      ".nan", "[.inf, -.inf, 123456789012345678901234567890]",
                      "[{rel: [depends_on], to: X}]", "[{rel: depends_on, to: {a: 1}}]",
                      "[{rel: depends_on, to: 0x" + "f" * 4000 + "}]", "[{rel: implements, to: [a, b]}]",
-                     "{call_site: [{a: 1}], e2e_test: 0x" + "f" * 4000 + ", commit: true, repo: [[x]]}")
+                     "{call_site: [{a: 1}], e2e_test: 0x" + "f" * 4000 + ", commit: true, repo: [[x]]}",
+                     '"\\ud800"', '["\\ud83d", ok]', '"a\\udfffb"', '{call_site: "\\ud800", repo: "\\ud83d"}',
+                     '[{rel: depends_on, to: "\\ud800"}]')
 
     @staticmethod
     def _set_raw(path, key, raw_yaml):
@@ -427,6 +429,55 @@ class AnchorsRoute(NavCase):
                     self.assertEqual(doc.json()["frontmatter"].get("former_ids", doc.json()["frontmatter"].get(
                         "renumbered_from")), ["ADR-0999"])
                     self.assertNotIn("\ufeff", doc.json()["markdown"])
+
+    def test_lone_surrogates_in_a_hand_written_graph_are_never_served(self):
+        """A JSON `\\ud800` escape in a graph row's title/type, or in its uid: the shared graph reader skips such a row
+        (it cannot be served) - anchors, /graph and /doc always answer, three anchor requests make one record."""
+        kb = self._hostile_kb("bound-surrogate")
+        own = kb.repo / "decisions" / "ADR-9401-surrogate.md"
+        own.write_text("---\nid: ADR-9401\nuid: 01FFFFFFFFFFFFFFFFFFFFFF01\npaths: [core/s.py]\n---\nx\n", encoding="utf-8")
+        with (kb.repo / "kb" / "graph" / "entities.jsonl").open("a", encoding="utf-8") as fh:
+            fh.write('{"uid": "01FFFFFFFFFFFFFFFFFFFFFF01", "id": "ADR-9401", "type": "decision\\ud800", '
+                     '"title": "bad \\ud800 title \\ud83d", "status": "accepted", '
+                     f'"path": {json.dumps(str(own))}}}\n')
+            fh.write('{"uid": "01FFFF\\ud800FFFFFFFFFFFFFF02", "id": "ADR-9402", "title": "x", "path": "decisions/y.md"}\n')
+        with self.sandbox() as (clients, home), mock.patch.dict(os.environ, {"CORVIN_KB_REPO": str(kb.repo)}):
+            client = clients[TENANT_A][0]
+            rs = [self.anchors(client) for _ in range(3)]
+            recs = fx.chain_records(home, TENANT_A, "kb.nav_index_built")
+            graph = client.get(f"{URL}/graph", params={"project": "corvin"})
+            doc = client.get(f"{URL}/doc/{self.ids['base']['id']}", params={"project": "corvin"})
+        self.assertEqual([r.status_code for r in rs], [200] * 3, rs[0].text[:200])
+        body = rs[0].json()
+        assert_contract(self, body)
+        self.assertEqual(body["kb"]["skipped_reasons"]["unreadable"], 2, body["kb"])     # both surrogate rows
+        self.assertEqual(body["kb"]["entities"], 6)
+        self.assertNotIn("ADR-9401", rs[0].text)
+        self.assertEqual(len(recs), 1)
+        self.assertEqual((graph.status_code, doc.status_code), (200, 200), graph.text[:200])
+        self.assertNotIn("\\ud800", rs[0].text)
+
+    def test_any_unexpected_build_failure_is_a_defined_state_recorded_once(self):
+        """The class, not an instance: whatever internal step raises, the answer is 200 with graph_state error /
+        build_failed (no ETag, no trace, no path), schema-valid, and three requests make exactly one record."""
+        with self.sandbox() as (clients, home):
+            from corvin_console import kb_nav_index  # noqa: PLC0415 - the sandbox's module
+
+            with mock.patch.object(kb_nav_index, "_served_anchors", side_effect=ZeroDivisionError("unexpected")):
+                rs = [self.anchors(clients[TENANT_A][0]) for _ in range(3)]
+            recs = fx.chain_records(home, TENANT_A, "kb.nav_index_built")
+            after = self.anchors(clients[TENANT_A][0])        # the step works again: the real index, not a cached failure
+        self.assertEqual([r.status_code for r in rs], [200] * 3, rs[0].text[:200])
+        for r in rs:
+            body = r.json()
+            assert_contract(self, body)
+            self.assertEqual((body["kb"]["graph_state"], body["kb"]["error_reason"]), ("error", "build_failed"))
+            self.assertEqual(body["entities"], [])
+            self.assertNotIn("etag", r.headers)
+            self.assertNotIn("Traceback", r.text)
+            self.assertNotIn(str(self.tmp), r.text)
+        self.assertEqual([x["details"]["outcome"] for x in recs], ["error"])
+        self.assertEqual(after.json()["kb"]["graph_state"], "ok")
 
     def test_an_older_builders_cache_is_not_served_while_the_lock_is_held(self):
         """With a build running, only a cache of the CURRENT builder may stand in; an older one is 503, never served."""

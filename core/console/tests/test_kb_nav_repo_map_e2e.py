@@ -142,6 +142,21 @@ class RepoMapRoutes(NavCase):
             self.assertEqual(self._put(clients, {"repos": [{"name": "CorvinOS", "remotes": ["github.com/a/b"],
                                                             "kb": "corvin"}]}).status_code, 200)
 
+    def test_a_hand_edited_map_never_serves_a_credential(self):
+        """repos.json edited by hand: every stored remote passes the same validation as a PUT; one with user
+        information (or otherwise invalid) is not served, a valid one is served normalised."""
+        with self.sandbox() as (clients, home):
+            f = self._file(home)
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_text(json.dumps({"version": 1, "repos": [{"name": "CorvinOS", "kb": "corvin", "remotes": [
+                f"https://user:{_TOKEN}@github.com/a/b.git", "git@github.com:a/b.git", "github.com/a/b\n", 42,
+                "https://GitHub.com/c/d.git"]}]}), encoding="utf-8")
+            r = clients[TENANT_A][0].get(f"{URL}/ide-nav/repos")
+        self.assertEqual(r.status_code, 200, r.text)
+        _contract(self, r.json())
+        self.assertEqual(r.json()["repos"], [{"name": "CorvinOS", "remotes": ["github.com/c/d"], "kb": "corvin"}])
+        self.assertNotIn(_TOKEN, r.text)
+
     def test_valid_put_is_audit_first_normalised_0600_and_the_chain_verifies(self):
         from forge import security_events  # noqa: PLC0415
 
