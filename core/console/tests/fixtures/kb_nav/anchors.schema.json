@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://corvin-labs.com/schemas/kb-nav/anchors-v1.json",
-  "title": "GET /v1/console/plugins/corvin-knowledge/anchors?project=<id> (200 body), builder nav1",
-  "description": "ADR-2352 decision 2. Shared contract between the CorvinOS console (producer) and the IDE chat plugin (consumer). Paths are exactly as the knowledge base writes them (repo-relative or repo:<Repo>/...); no absolute machine path is ever present. A 304 has no body. The ETag header equals the body's etag.",
+  "title": "GET /v1/console/plugins/corvin-knowledge/anchors?project=<id> (200 body)",
+  "description": "ADR-2352 decision 2. Shared contract between the CorvinOS console (producer) and the IDE chat plugin (consumer). Paths are exactly as the knowledge base writes them (repo-relative or repo:<Repo>/...); no absolute machine path is ever present. A 304 has no body. The ETag header equals the body's etag. The ETag prefix nav<N> names the builder version and changes when the derivation changes. truncated=true: every entity is served without paths, docs, commits, evidence, former_ids and rels (ids, titles and status kept); a body still above 8 MiB is refused with 413.",
   "type": "object",
   "additionalProperties": false,
   "required": ["kb", "etag", "truncated", "entities"],
@@ -11,7 +11,7 @@
       "type": "object",
       "additionalProperties": false,
       "required": ["project", "anchor_repo", "graph_state", "built_at", "entities", "anchors", "skipped",
-                   "skipped_reasons"],
+                   "skipped_reasons", "capped"],
       "properties": {
         "project": {"type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,27}$"},
         "anchor_repo": {"type": ["string", "null"], "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$"},
@@ -34,10 +34,12 @@
             "unreadable": {"type": "integer", "minimum": 0},
             "frontmatter": {"type": "integer", "minimum": 0}
           }
-        }
+        },
+        "capped": {"type": "integer", "minimum": 0,
+                   "description": "list entries dropped because a frontmatter list (paths, docs, commits, former ids, one relation) had more than 1000 entries"}
       }
     },
-    "etag": {"type": ["string", "null"], "pattern": "^\"nav1-[0-9a-f]{16}\"$"},
+    "etag": {"type": ["string", "null"], "pattern": "^\"nav[0-9]+-[0-9a-f]{16}\"$"},
     "truncated": {"type": "boolean"},
     "entities": {
       "type": "array",

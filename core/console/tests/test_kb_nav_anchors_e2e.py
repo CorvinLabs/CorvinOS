@@ -42,7 +42,7 @@ class AnchorsRoute(NavCase):
         body = r.json()
         assert_contract(self, body)
         self.assertEqual(r.headers["etag"], body["etag"])
-        self.assertRegex(body["etag"], r'^"nav1-[0-9a-f]{16}"$')
+        self.assertRegex(body["etag"], r'^"nav[0-9]+-[0-9a-f]{16}"$')
         self.assertEqual(body["kb"]["project"], "corvin")
         self.assertEqual(body["kb"]["graph_state"], "ok")
         self.assertFalse(body["truncated"])
@@ -149,21 +149,74 @@ class AnchorsRoute(NavCase):
         self.assertEqual(r.status_code, 413, r.text)
         self.assertEqual([x["details"]["outcome"] for x in recs], ["error"])
 
-    def test_a_payload_above_the_limit_is_truncated_but_keeps_ids(self):
-        with self.sandbox() as (clients, home):
+    def _big_rels_kb(self, name: str) -> "fx.Kb":
+        """A copy of the bound KB whose dependent decision depends on 800 ids: its rels alone are ~10 KB."""
+        kb = fx.Kb(self.tmp / f"{name}-{os.getpid()}", self.bound.engine)
+        shutil.copytree(self.bound.repo, kb.repo, symlinks=True)
+        kb.set_fields(self.ids["dep"]["id"], depends_on=[f"ADR-{9000 + i}" for i in range(800)], supersedes=[],
+                      links=[{"rel": "implements", "to": self.ids["concept"]["id"]}])
+        kb.index()
+        return kb
+
+    def test_a_truncated_payload_fits_the_limit_and_is_cached(self):
+        """Truncation drops rels and former_ids too, so the body is within the limit; the truncated index is cached:
+        a second request is served from the cache - no second build, no second audit record."""
+        kb = self._big_rels_kb("bound-trunc")
+        limit = 5000
+        with self.sandbox() as (clients, home), mock.patch.dict(os.environ, {"CORVIN_KB_REPO": str(kb.repo)}):
             from corvin_console import kb_nav_index  # noqa: PLC0415 - the sandbox's module
 
-            with mock.patch.object(kb_nav_index, "MAX_PAYLOAD_BYTES", 500):
-                r = self.anchors(clients[TENANT_A][0])
+            with mock.patch.object(kb_nav_index, "MAX_PAYLOAD_BYTES", limit):
+                client = clients[TENANT_A][0]
+                r = self.anchors(client)
+                again = self.anchors(client)
             recs = fx.chain_records(home, TENANT_A, "kb.nav_index_built")
+        self.assertEqual(r.status_code, 200, r.text[:300])
         body = r.json()
         self.assertTrue(body["truncated"])
+        self.assertLessEqual(len(r.content), limit)
         self.assertEqual(len(body["entities"]), 6)
         self.assertTrue(all(e["paths"] == [] and e["docs"] == [] and e["commits"] == [] and e["evidence"] is None
+                            and e["former_ids"] == [] and e["rels"] == {"implements": [], "depends_on": [], "supersedes": []}
                             for e in body["entities"]))
         self.assertTrue(all(e["id"] and e["title"] for e in body["entities"]))
         assert_contract(self, body)
-        self.assertEqual(recs[-1]["details"]["outcome"], "truncated")
+        self.assertEqual(again.status_code, 200)
+        self.assertEqual(again.content, r.content)
+        self.assertEqual([x["details"]["outcome"] for x in recs], ["truncated"])
+
+    def test_an_index_too_large_even_truncated_is_413_once(self):
+        """Still above the limit without its lists: 413, recorded once, and the next request is 413 from the cache."""
+        with self.sandbox() as (clients, home):
+            from corvin_console import kb_nav_index  # noqa: PLC0415 - the sandbox's module
+
+            with mock.patch.object(kb_nav_index, "MAX_PAYLOAD_BYTES", 300):
+                client = clients[TENANT_A][0]
+                first, second = self.anchors(client), self.anchors(client)
+            recs = fx.chain_records(home, TENANT_A, "kb.nav_index_built")
+        self.assertEqual((first.status_code, second.status_code), (413, 413), first.text)
+        self.assertEqual([x["details"]["outcome"] for x in recs], ["error"])
+
+    def test_a_cache_of_an_older_builder_is_never_served(self):
+        """The builder version is part of the ETag: a cache written by the previous derivation (no skipped_reasons)
+        for the same graph files is rebuilt, never served."""
+        with self.sandbox() as (clients, home):
+            from corvin_console import kb_nav_index  # noqa: PLC0415 - the sandbox's module
+
+            self.assertNotEqual(kb_nav_index.BUILDER_VERSION, "nav1")
+            with mock.patch.object(kb_nav_index, "BUILDER_VERSION", "nav1"):
+                old_tag = kb_nav_index.etag(self.bound.repo, "corvin", b"")
+            stale = {"kb": {"project": "corvin", "anchor_repo": "CorvinOS", "graph_state": "ok",
+                            "built_at": "2026-12-16T00:00:00Z", "entities": 0, "anchors": 0, "skipped": 0},
+                     "etag": old_tag, "truncated": False, "entities": []}
+            folder = home / "tenants" / TENANT_A / "global" / "ide_nav" / "corvin"
+            folder.mkdir(parents=True)
+            (folder / "anchors.json").write_text(json.dumps({"etag": old_tag, "payload": stale}), encoding="utf-8")
+            r = self.anchors(clients[TENANT_A][0])
+        self.assertEqual(r.status_code, 200)
+        self.assertNotEqual(r.headers["etag"], old_tag)
+        self.assertEqual(r.json()["kb"]["entities"], 6)
+        assert_contract(self, r.json())
 
     def test_the_event_loop_stays_free_during_a_build(self):
         """A build that takes 1.5 s runs in a worker thread: /config answers meanwhile within 100 ms."""

@@ -34,9 +34,15 @@ from typing import Any, Dict, Iterable, List, Optional, Tuple
 log = logging.getLogger("corvin.console.kb_nav_index")
 
 #: bump when the payload shape or the derivation changes: it is part of every ETag
-BUILDER_VERSION = "nav1"
-#: a payload above this is served without paths/docs/commits/evidence (``truncated: true``)
+BUILDER_VERSION = "nav2"
+#: a payload above this is served without its anchor lists (``truncated: true``); a body that is STILL above it after
+#: that is refused with 413 (remembered in the cache, so it is not rebuilt per request)
 MAX_PAYLOAD_BYTES = 8 * 1024 * 1024
+#: the cache file holds the payload plus its ETag wrapper; the read limit covers anything ``_store`` writes
+_CACHE_OVERHEAD_BYTES = 4096
+#: at most this many entries per frontmatter list (paths, docs, commits, former ids, each relation); the rest is
+#: dropped and counted in ``kb.capped``. Bounds the work of a crafted 512 KB list (55 000 entries).
+MAX_LIST_ITEMS = 1000
 #: the repo map is a small configuration file
 MAX_REPO_MAP_BYTES = 64 * 1024
 MAX_REPOS = 64
@@ -182,21 +188,33 @@ def cached(tenant_id: str, kb_key: str) -> Optional[Dict[str, Any]]:
         d = _kb_dir(tenant_id, kb_key)
     except (NavStorageRefused, ValueError):
         return None
-    raw = _read_nofollow(d / "anchors.json", MAX_PAYLOAD_BYTES + 1024 * 1024)
+    raw = _read_nofollow(d / "anchors.json", MAX_PAYLOAD_BYTES + _CACHE_OVERHEAD_BYTES)
     if raw is None:
         return None
     try:
         doc = json.loads(raw.decode("utf-8"))
     except (ValueError, UnicodeDecodeError):
         return None
-    if not isinstance(doc, dict) or not isinstance(doc.get("etag"), str) or not isinstance(doc.get("payload"), dict):
+    if not isinstance(doc, dict) or not isinstance(doc.get("etag"), str):
+        return None
+    if doc.get("too_large") is True:
+        return doc
+    if not isinstance(doc.get("payload"), dict):
         return None
     return doc
 
 
-def _store(tenant_id: str, kb_key: str, etag_value: str, payload: Dict[str, Any]) -> None:
+class PayloadTooLarge(ValueError):
+    """Even without its anchor lists the index is above :data:`MAX_PAYLOAD_BYTES` (HTTP 413)."""
+
+
+def _store(tenant_id: str, kb_key: str, etag_value: str, payload: Optional[Dict[str, Any]], *,
+           too_large: bool = False) -> None:
     d = _kb_dir(tenant_id, kb_key, create=True)
-    data = json.dumps({"etag": etag_value, "payload": payload}, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    doc: Dict[str, Any] = {"etag": etag_value, "too_large": True} if too_large else {"etag": etag_value, "payload": payload}
+    data = json.dumps(doc, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    if len(data) > MAX_PAYLOAD_BYTES + _CACHE_OVERHEAD_BYTES:     # never write what cached() would refuse to read
+        raise ValueError("anchor index larger than the cache read limit")
     _write_atomic(d, "anchors.json", data)
 
 
@@ -294,7 +312,7 @@ def repo_map(tenant_id: str) -> Dict[str, Any]:
     keys = [CORVIN_KB] + sorted(_registered_projects(tenant_id))
     for key in keys:
         c = cached(tenant_id, key)
-        if c is None:
+        if c is None or not isinstance(c.get("payload"), dict):
             continue
         for name in _repo_prefixes(c["payload"]):
             if name not in names and len(repos) < MAX_REPOS:
@@ -383,9 +401,11 @@ def store_repo_map(tenant_id: str, body: Any) -> Dict[str, Any]:
     record must commit (``strict=True``; otherwise :class:`audit.AuditWriteFailed`, HTTP 503), and only then the
     file is replaced. A refused record leaves the old file untouched."""
     repos = validate_repo_map(tenant_id, body)
-    d = nav_dir(tenant_id, create=True)
     doc = {"version": 1, "repos": repos}
     data = json.dumps(doc, indent=2, ensure_ascii=False).encode("utf-8") + b"\n"
+    if len(data) > MAX_REPO_MAP_BYTES:          # GET reads at most this much: never store a map it would ignore
+        raise RepoMapInvalid(f"the repo map is {len(data)} bytes; at most {MAX_REPO_MAP_BYTES} are accepted")
+    d = nav_dir(tenant_id, create=True)
 
     def _record() -> None:
         from . import audit  # noqa: PLC0415
@@ -434,18 +454,33 @@ def etag(repo: Path, kb_key: str, repo_map_bytes: bytes) -> str:
 _ABS_RE = re.compile(r"^(?:[/\\~]|[A-Za-z]:[/\\])")
 
 
-def _strings(value: Any, *, keep_abs: bool = False) -> List[str]:
-    """A frontmatter list (or a single scalar) as strings; an absolute machine path is never kept."""
+class _Capped:
+    """Counts list entries dropped by :data:`MAX_LIST_ITEMS` during one build."""
+
+    def __init__(self) -> None:
+        self.dropped = 0
+
+
+def _strings(value: Any, *, keep_abs: bool = False, cap: Optional[_Capped] = None,
+             into: Optional[Dict[str, None]] = None) -> List[str]:
+    """A frontmatter list (or a single scalar) as unique strings, in order, at most :data:`MAX_LIST_ITEMS` (the rest
+    counted in *cap*); an absolute machine path is never kept. Linear: a dict keeps order and membership. *into*
+    extends an existing ordered set (one relation fed from two lists)."""
+    out: Dict[str, None] = into if into is not None else {}
     if value is None:
-        return []
+        return list(out)
     items = value if isinstance(value, list) else [value]
-    out: List[str] = []
     for v in items:
         if isinstance(v, (str, int, float)) and not isinstance(v, bool):
             s = str(v).strip()
-            if s and (keep_abs or not _ABS_RE.match(s)) and s not in out:
-                out.append(s)
-    return out
+            if not s or s in out or (not keep_abs and _ABS_RE.match(s)):
+                continue
+            if len(out) >= MAX_LIST_ITEMS:
+                if cap is not None:
+                    cap.dropped += 1
+                continue
+            out[s] = None
+    return list(out)
 
 
 def _evidence(meta: Dict[str, Any]) -> Optional[Dict[str, Optional[str]]]:
@@ -463,18 +498,15 @@ def _evidence(meta: Dict[str, Any]) -> Optional[Dict[str, Optional[str]]]:
     return out if any(out.values()) else None
 
 
-def _rels(meta: Dict[str, Any]) -> Dict[str, List[str]]:
-    rels: Dict[str, List[str]] = {k: [] for k in _REL_KEYS}
-    for link in meta.get("links") or []:
+def _rels(meta: Dict[str, Any], cap: Optional[_Capped] = None) -> Dict[str, List[str]]:
+    rels: Dict[str, Dict[str, None]] = {k: {} for k in _REL_KEYS}
+    links = meta.get("links")
+    for link in links if isinstance(links, list) else []:
         if isinstance(link, dict) and link.get("rel") in rels:
-            for t in _strings(link.get("to")):
-                if t not in rels[link["rel"]]:
-                    rels[link["rel"]].append(t)
+            _strings(link.get("to"), cap=cap, into=rels[link["rel"]])
     for k in ("depends_on", "supersedes"):       # the ADR-0264 top-level lists
-        for t in _strings(meta.get(k)):
-            if t not in rels[k]:
-                rels[k].append(t)
-    return rels
+        _strings(meta.get(k), cap=cap, into=rels[k])
+    return {k: list(v) for k, v in rels.items()}
 
 
 #: why an entity row was skipped - a closed set, counted per build and served as ``kb.skipped_reasons``
@@ -499,54 +531,88 @@ class _Locator:
     """Maps a row's ``path`` onto the KB root that is served.
 
     ``kb index`` stores ABSOLUTE paths of the folder it ran in. A copy, a moved checkout or a KB indexed under another
-    mount point names a folder that is not (or no longer) the served one. The stored path is data, never trusted: a path
-    under the served root is used as is; otherwise the index-time root is inferred once from the longest trailing part
-    of a stored path that exists under the served root, and every row under that inferred root is mapped by its
-    relative part (rows outside it fall back to the same longest-suffix search). The candidate then passes exactly the
-    containment rules of ``load_document`` (resolved inside the served root, so a symlink out is still refused)."""
+    mount point names a folder that is not (or no longer) the served one. The stored path is data, never trusted:
+
+    * a relative path, or an absolute one under the served root, is used as is (DIRECT);
+    * otherwise it is MAPPED: first by the index-time root inferred earlier in this build, then - when that misses -
+      by the longest trailing part of the stored path that exists under the served root.
+
+    A mapped candidate counts only when its frontmatter names the SAME entity as the row (uid, or id when the row has
+    no uid; :func:`_read_meta`); otherwise the next, shorter suffix is tried. So a row whose file lies outside the KB
+    (another source root, a crafted row) is never served with the content of an in-KB file that merely shares a file
+    name. Every candidate also passes the containment rules of ``load_document`` (a symlink out is still refused)."""
 
     def __init__(self, repo: Path, root: Path) -> None:
         self.repo, self.root = repo, root
         self.old_root: Optional[Tuple[str, ...]] = None
 
-    def candidate(self, raw: str) -> Optional[Path]:
+    def candidates(self, raw: str):
+        """Yields ``(path, mapped, old_root_if_accepted)``."""
         absolute, parts = _path_parts(raw)
         if not absolute:
-            if ".." in parts:
-                return self.root.joinpath(*parts)          # judged by containment after resolve
-            return self.repo.joinpath(*parts) if parts else None
+            if parts:
+                yield (self.root if ".." in parts else self.repo).joinpath(*parts), False, None
+            return
         for base in (self.repo, self.root):                # already under the served KB
             bparts = _path_parts(str(base))[1]
             if parts[:len(bparts)] == bparts:
-                return base.joinpath(*parts[len(bparts):])
+                yield base.joinpath(*parts[len(bparts):]), False, None
+                return
+        tried: set = set()
         if self.old_root is not None and parts[:len(self.old_root)] == self.old_root:
             rest = parts[len(self.old_root):]
             if rest and ".." not in rest:
-                return self.root.joinpath(*rest)
+                tried.add(rest)
+                yield self.root.joinpath(*rest), True, None
         n = len(parts)
         for i in range(max(0, n - _MAX_SUFFIX_PARTS), n):  # longest suffix first; never the empty one
             rest = parts[i:]
-            if ".." in rest:
+            if ".." in rest or rest in tried:
                 continue
             cand = self.root.joinpath(*rest)
             if os.path.lexists(cand):
-                if self.old_root is None:
-                    self.old_root = parts[:i]
-                return cand
+                yield cand, True, parts[:i]
+
+
+_NAME_ID_PREFIX = {"decision": "ADR", "concept": "CONCEPT", "idea": "IDEA", "plan": "PLAN", "review": "REVIEW",
+                   "note": "NOTE", "initiative": "I", "epic": "E", "task": "T"}
+_ID_NUM_RE = re.compile(r"^([A-Z]+)-(\d+)$")
+
+
+def _id_key(value: Any) -> Optional[Tuple[str, int]]:
+    m = _ID_NUM_RE.match(str(value or ""))
+    return (m.group(1), int(m.group(2))) if m else None
+
+
+def _id_from_name(name: str, type_: str) -> Optional[Tuple[str, int]]:
+    """The engine's ``kb_model.id_from_name`` (``<PREFIX>-<n>...``; for a decision also the legacy ``0466-...`` and
+    ``adr_0801_...`` names), as ``(prefix, number)`` - compared numerically, so the zero padding does not matter."""
+    pre = _NAME_ID_PREFIX.get(type_)
+    if not pre:
         return None
+    m = re.match(rf"^{re.escape(pre)}-(\d+)", name)
+    if not m and type_ == "decision":
+        m = re.match(r"^(?:adr_)?(\d{3,4})[-_]", name)
+    return (pre, int(m.group(1))) if m else None
 
 
-def _read_meta(repo_root: Path, raw_path: Any, locator: Optional[_Locator] = None
-               ) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
-    """``(frontmatter, None)`` of the entity file under ``load_document``'s rules, or ``(None, reason)`` (skipped)."""
+def _same_entity(meta: Dict[str, Any], row: Dict[str, Any], target: Path) -> bool:
+    """Whether the mapped file *target* is the row's entity: the uid when the row has one; else the frontmatter id;
+    else - a legacy file without an id in its frontmatter - the id its file name gives (the engine's rule)."""
+    if row.get("uid"):
+        return str(meta.get("uid") or "") == str(row["uid"])
+    want = _id_key(row.get("id"))
+    if want is None:
+        return False
+    if meta.get("id"):
+        return _id_key(meta.get("id")) == want
+    return _id_from_name(target.name, str(row.get("type") or "")) == want
+
+
+def _read_file(repo_root: Path, target: Path) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+    """The frontmatter of *target* under ``load_document``'s rules, or ``(None, reason)``."""
     from .routes import plugins_corvin_knowledge_api as kg  # noqa: PLC0415 - shared reader rules
 
-    if not raw_path or not isinstance(raw_path, str):
-        return None, "no_path"
-    loc = locator or _Locator(repo_root, repo_root)
-    target = loc.candidate(raw_path)
-    if target is None:
-        return None, "not_found"
     try:
         resolved = target.resolve(strict=True)
     except (OSError, RuntimeError):
@@ -567,6 +633,35 @@ def _read_meta(repo_root: Path, raw_path: Any, locator: Optional[_Locator] = Non
     return meta, None
 
 
+def _read_meta(repo_root: Path, row: Dict[str, Any], locator: Optional[_Locator] = None
+               ) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+    """``(frontmatter, None)`` of the row's entity file, or ``(None, reason)`` (skipped)."""
+    raw_path = row.get("path")
+    if not raw_path or not isinstance(raw_path, str):
+        return None, "no_path"
+    loc = locator or _Locator(repo_root, repo_root)
+    reason: Optional[str] = None
+    for target, mapped, inferred_root in loc.candidates(raw_path):
+        meta, why = _read_file(repo_root, target)
+        if meta is None:
+            reason = reason or why
+            if not mapped:
+                return None, why
+            continue
+        if mapped and not _same_entity(meta, row, target):
+            continue                                   # same file name, another entity: never served as this row
+        if inferred_root is not None and loc.old_root is None:
+            loc.old_root = inferred_root
+        return meta, None
+    # nothing under the served root is this entity: a stored path that exists is a file OUTSIDE the KB
+    try:
+        if os.path.lexists(raw_path):
+            return None, "outside_kb"
+    except (OSError, ValueError):
+        pass
+    return None, reason if reason in ("too_large", "unreadable", "frontmatter", "not_markdown") else "not_found"
+
+
 def _payload(repo: Path, kb_key: str, anchor_repo: Optional[str], graph_state: str,
              etag_value: str) -> Tuple[Dict[str, Any], Dict[str, int]]:
     from .routes import plugins_corvin_knowledge_api as kg  # noqa: PLC0415
@@ -577,8 +672,9 @@ def _payload(repo: Path, kb_key: str, anchor_repo: Optional[str], graph_state: s
     entities: List[Dict[str, Any]] = []
     skipped = anchors = 0
     reasons = {k: 0 for k in SKIP_REASONS}
+    cap = _Capped()
     for row in rows:
-        meta, why = _read_meta(root, row.get("path"), locator)
+        meta, why = _read_meta(root, row, locator)
         if meta is None:
             skipped += 1
             reasons[why or "unreadable"] += 1
@@ -591,13 +687,13 @@ def _payload(repo: Path, kb_key: str, anchor_repo: Optional[str], graph_state: s
             "status": row.get("status") or "",
             "title": row.get("title") or "",
             "realization": row.get("realization") or None,
-            "former_ids": _strings(meta.get("renumbered_from")),
-            "paths": _strings(meta.get("paths")),
-            "docs": _strings(meta.get("docs")),
-            "commits": _strings(meta.get("commits")),
+            "former_ids": _strings(meta.get("renumbered_from"), cap=cap),
+            "paths": _strings(meta.get("paths"), cap=cap),
+            "docs": _strings(meta.get("docs"), cap=cap),
+            "commits": _strings(meta.get("commits"), cap=cap),
             "evidence": ev,
             "parent": (_strings(meta.get("epic")) or _strings(meta.get("initiative")) or [None])[0],
-            "rels": _rels(meta),
+            "rels": _rels(meta, cap),
         }
         anchors += len(ent["paths"]) + len(ent["docs"]) + len(ent["commits"])
         if ev:
@@ -613,16 +709,25 @@ def _payload(repo: Path, kb_key: str, anchor_repo: Optional[str], graph_state: s
     payload: Dict[str, Any] = {
         "kb": {"project": kb_key, "anchor_repo": anchor_repo, "graph_state": state,
                "built_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-               "entities": len(entities), "anchors": anchors, "skipped": skipped, "skipped_reasons": reasons},
+               "entities": len(entities), "anchors": anchors, "skipped": skipped, "skipped_reasons": reasons,
+               "capped": cap.dropped},
         "etag": etag_value,
         "truncated": False,
         "entities": entities,
     }
-    if len(json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8")) > MAX_PAYLOAD_BYTES:
+    if _size(payload) > MAX_PAYLOAD_BYTES:
         payload["truncated"] = True
         for ent in entities:
             ent["paths"], ent["docs"], ent["commits"], ent["evidence"] = [], [], [], None
+            ent["former_ids"] = []
+            ent["rels"] = {k: [] for k in _REL_KEYS}
+        if _size(payload) > MAX_PAYLOAD_BYTES:
+            raise PayloadTooLarge(f"the anchor index stays above {MAX_PAYLOAD_BYTES} bytes without its anchor lists")
     return payload, {"entities": len(entities), "anchors": anchors, "skipped": skipped, "all_skipped": bool(rows) and not entities}
+
+
+def _size(payload: Dict[str, Any]) -> int:
+    return len(json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8"))
 
 
 def _resolve(tenant_id: str, project: str) -> Tuple[Path, str]:
@@ -660,6 +765,13 @@ def _build_and_store(tenant_id: str, kb_key: str, repo: Path, graph_state: str, 
     started = time.monotonic()
     try:
         payload, counts = _payload(repo, kb_key, _anchor_repo(tenant_id, kb_key, map_bytes), graph_state, etag_value)
+    except PayloadTooLarge:
+        _record_build(tenant_id, kb_key, {}, int((time.monotonic() - started) * 1000), "error")
+        try:                       # remembered for this ETag: the next request answers 413 without a rebuild
+            _store(tenant_id, kb_key, etag_value, None, too_large=True)
+        except (OSError, ValueError) as exc:
+            log.warning("anchor index of %s/%s: too-large marker not cached: %s", tenant_id, kb_key, type(exc).__name__)
+        raise
     except BaseException:
         _record_build(tenant_id, kb_key, {}, int((time.monotonic() - started) * 1000), "error")
         raise
@@ -687,7 +799,8 @@ def build(tenant_id: str, project: str) -> Dict[str, Any]:
 
 def _empty(kb_key: str, state: str) -> Dict[str, Any]:
     return {"kb": {"project": kb_key, "anchor_repo": None, "graph_state": state, "built_at": None,
-                   "entities": 0, "anchors": 0, "skipped": 0, "skipped_reasons": {k: 0 for k in SKIP_REASONS}},
+                   "entities": 0, "anchors": 0, "skipped": 0, "skipped_reasons": {k: 0 for k in SKIP_REASONS},
+                   "capped": 0},
             "etag": None, "truncated": False, "entities": []}
 
 
@@ -717,5 +830,7 @@ def serve(tenant_id: str, project: str, if_none_match: Optional[str] = None) -> 
     with _build_lock(tenant_id, project):
         c = cached(tenant_id, project)
         if c is not None and c["etag"] == tag:
+            if c.get("too_large"):
+                raise PayloadTooLarge("the anchor index of this knowledge base is too large to serve")
             return 200, tag, c["payload"]
         return 200, tag, _build_and_store(tenant_id, project, repo, state, tag, map_bytes)

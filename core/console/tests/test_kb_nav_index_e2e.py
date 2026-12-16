@@ -136,6 +136,103 @@ class AnchorIndexBuilder(NavCase):
         self.assertEqual(body["kb"]["skipped_reasons"]["not_found"], 6)
         self.assertEqual(recs[-1]["details"]["outcome"], "error")
 
+    def test_a_row_outside_the_kb_is_never_served_with_an_in_kb_file_of_the_same_name(self):
+        """A row whose file lies OUTSIDE the KB (another source root, a crafted row) shares a file name with an in-KB
+        entity: it is skipped as outside_kb, and the in-KB entity keeps its own anchors."""
+        kb = fx.Kb(self.tmp / f"bound-alien-{os.getpid()}", self.bound.engine)
+        shutil.copytree(self.bound.repo, kb.repo, symlinks=True)
+        kb.index()
+        own = kb.file_of(self.ids["base"]["id"])
+        other = self.tmp / f"Other-{os.getpid()}" / "decisions"
+        other.mkdir(parents=True)
+        alien = other / own.name
+        alien.write_text("---\nid: ADR-9001\nuid: 01BBBBBBBBBBBBBBBBBBBBBBBB\npaths: [other/thing.py]\n---\nx\n", encoding="utf-8")
+        p = kb.repo / "kb" / "graph" / "entities.jsonl"
+        with p.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps({"uid": "01BBBBBBBBBBBBBBBBBBBBBBBB", "id": "ADR-9001", "type": "decision",
+                                 "title": "external", "status": "accepted", "path": str(alien)}) + "\n")
+        with self.sandbox() as (_c, _h), mock.patch.dict(os.environ, {"CORVIN_KB_REPO": str(kb.repo)}):
+            from corvin_console import kb_nav_index  # noqa: PLC0415 - the sandbox's module
+
+            payload = kb_nav_index.build(TENANT_A, "corvin")
+        ids = {e["id"]: e for e in payload["entities"]}
+        self.assertNotIn("ADR-9001", ids)
+        self.assertEqual(payload["kb"]["skipped_reasons"]["outside_kb"], 1, payload["kb"])
+        self.assertIn("core/plugins/", ids[self.ids["base"]["id"]]["paths"])
+        self.assertNotIn("other/thing.py", json.dumps(payload))
+
+    def test_a_legacy_file_without_id_is_mapped_by_the_id_its_name_gives(self):
+        """Legacy decisions carry no id/uid in their frontmatter (the engine derives ADR-0466 from `0466-...md`): after
+        a move they are still served; a foreign row with another id and the same file name is still refused."""
+        src = self.tmp / f"bound-legacy-{os.getpid()}"
+        shutil.copytree(self.bound.repo, src, symlinks=True)
+        (src / "decisions" / "0466-legacy-decision.md").write_text(
+            "---\ntitle: Legacy decision\nstatus: accepted\npaths: [core/legacy.py]\n---\nold\n", encoding="utf-8")
+        fx.Kb(src, self.bound.engine).index()
+        rows = (src / "kb" / "graph" / "entities.jsonl").read_text(encoding="utf-8")
+        legacy = next(json.loads(x) for x in rows.splitlines() if '"ADR-0466"' in x)
+        self.assertFalse(legacy.get("uid"), "precondition: a legacy row without uid")
+        moved = self.tmp / f"legacy-moved-{os.getpid()}"
+        shutil.copytree(src, moved, symlinks=True)
+        shutil.rmtree(src)
+        outside = self.tmp / f"Alien-{os.getpid()}" / "decisions"
+        outside.mkdir(parents=True)
+        (outside / "0466-legacy-decision.md").write_text("---\npaths: [alien.py]\n---\n", encoding="utf-8")
+        with (moved / "kb" / "graph" / "entities.jsonl").open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps({"uid": None, "id": "ADR-0777", "type": "decision", "title": "alien", "status": "accepted",
+                                 "path": str(outside / "0466-legacy-decision.md")}) + "\n")
+        with self.sandbox() as (_c, _h), mock.patch.dict(os.environ, {"CORVIN_KB_REPO": str(moved)}):
+            from corvin_console import kb_nav_index  # noqa: PLC0415 - the sandbox's module
+
+            payload = kb_nav_index.build(TENANT_A, "corvin")
+        ids = {e["id"]: e for e in payload["entities"]}
+        self.assertEqual(ids["ADR-0466"]["paths"], ["core/legacy.py"])
+        self.assertNotIn("ADR-0777", ids)
+        self.assertEqual(payload["kb"]["skipped_reasons"]["outside_kb"], 1, payload["kb"])
+        self.assertEqual(payload["kb"]["skipped"], 1)
+
+    def test_a_missed_inferred_root_falls_back_to_the_suffix_search(self):
+        """Rows indexed under two different folders: once the first row fixes the inferred root, a row under that root
+        whose relative part does not exist here is still found by its shorter suffix."""
+        kb = fx.Kb(self.tmp / f"bound-tworoots-{os.getpid()}", self.bound.engine)
+        shutil.copytree(self.bound.repo, kb.repo, symlinks=True)
+        kb.index()
+        p = kb.repo / "kb" / "graph" / "entities.jsonl"
+        rows = [json.loads(line) for line in p.read_text(encoding="utf-8").splitlines() if line.strip()]
+        for n, r in enumerate(rows):
+            rel = Path(r["path"]).relative_to(kb.repo)
+            # the first row maps by /gone/kb/<rel>; the others sit under /gone/kb/extra/<rel> (same inferred root)
+            r["path"] = str(Path("/gone-root/kb") / rel) if n == 0 else str(Path("/gone-root/kb/extra") / rel)
+        p.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+        with self.sandbox() as (_c, _h), mock.patch.dict(os.environ, {"CORVIN_KB_REPO": str(kb.repo)}):
+            from corvin_console import kb_nav_index  # noqa: PLC0415 - the sandbox's module
+
+            payload = kb_nav_index.build(TENANT_A, "corvin")
+        self.assertEqual((payload["kb"]["entities"], payload["kb"]["skipped"]), (6, 0), payload["kb"])
+
+    def test_a_huge_frontmatter_list_is_capped_in_linear_time(self):
+        """A ~500 KB frontmatter list (44 000 entries) costs linear time and is capped; the drop is counted."""
+        kb = fx.Kb(self.tmp / f"bound-huge-{os.getpid()}", self.bound.engine)
+        shutil.copytree(self.bound.repo, kb.repo, symlinks=True)
+        f = kb.file_of(self.ids["concept"]["id"])
+        text = f.read_text(encoding="utf-8")
+        huge = "paths:\n" + "".join(f"  - p{i}\n" for i in range(44000))
+        f.write_text(text.replace("paths: [\"core/console/tests/**\"]\n", huge, 1), encoding="utf-8")
+        self.assertLessEqual(f.stat().st_size, 512 * 1024)
+        kb.index()
+        with self.sandbox() as (_c, _h), mock.patch.dict(os.environ, {"CORVIN_KB_REPO": str(kb.repo)}):
+            from corvin_console import kb_nav_index  # noqa: PLC0415 - the sandbox's module
+
+            t0 = time.perf_counter()
+            payload = kb_nav_index.build(TENANT_A, "corvin")
+            took = time.perf_counter() - t0
+        concept = next(e for e in payload["entities"] if e["id"] == self.ids["concept"]["id"])
+        self.assertEqual(len(concept["paths"]), kb_nav_index.MAX_LIST_ITEMS)
+        self.assertEqual(concept["paths"][:2], ["p0", "p1"])
+        self.assertEqual(payload["kb"]["capped"], 44000 - kb_nav_index.MAX_LIST_ITEMS)
+        print(f"\nhuge list build: {took:.2f} s")
+        self.assertLess(took, 4.0)      # YAML parse ~1 s; the quadratic dedupe alone took ~9 s
+
     def test_one_record_per_build_only_allowed_fields_and_the_chain_verifies(self):
         kb = fx.Kb(self.tmp / f"bound-audit-{os.getpid()}", self.bound.engine)
         shutil.copytree(self.bound.repo, kb.repo, symlinks=True)

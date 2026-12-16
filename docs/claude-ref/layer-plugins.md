@@ -2743,19 +2743,26 @@ top-level lists). No body, no assignee, no member id; an absolute machine path i
 served. `kb index` stores ABSOLUTE paths of the folder it ran in, so a copied or moved KB names a folder that is not the
 served one: a stored path under the served root is used as is, otherwise the index-time root is inferred once from the
 longest trailing part of a stored path that exists under the served root and every row is mapped by its relative part
-(`_Locator`); the candidate then passes the same containment rules (a symlink out is still refused). An unreadable or
+(`_Locator`; when that inferred root misses, the suffix search runs again). A MAPPED candidate counts only when its
+frontmatter names the same entity as the row (uid, else id) — a row whose file lies outside the KB is never served with
+an in-KB file that merely shares its name; it is counted `outside_kb`. Every candidate then passes the same containment
+rules (a symlink out is still refused). An unreadable or
 escaping file is counted in `kb.skipped`, never fatal, with its reason in `kb.skipped_reasons` (`no_path`, `not_found`,
 `outside_kb`, `not_markdown`, `too_large`, `unreadable`, `frontmatter`); a graph with rows of which NONE could be read
 answers `graph_state: "error"` (cached like any build, audit outcome `error`) instead of an empty-looking index. `kb.anchors` counts the served
 `paths` + `docs` + `commits` + evidence files/commit. `project` is required (422 without; `corvin` = the tenant's own
 KB); a project this tenant does not have is 404 `no such project`; the KB path comes from the tenant's registry only.
 A project KB is indexed under its graph lock first, like `/graph`. Without a usable graph: 200 with `entities: []` and
-`graph_state` `missing`/`error` (no ETag, nothing cached, nothing recorded). A graph file above 32 MB: 413. A payload
-above 8 MiB: `truncated: true` and every entity without `paths`/`docs`/`commits`/`evidence`.
+`graph_state` `missing`/`error` (no ETag, nothing cached, nothing recorded). A graph file above 32 MB: 413. Each
+frontmatter list (paths, docs, commits, former ids, each relation) keeps at most 1 000 unique entries (linear dedupe);
+the dropped ones are counted in `kb.capped`. A payload above 8 MiB: `truncated: true` and every entity without
+`paths`/`docs`/`commits`/`evidence`/`former_ids`/`rels`; a body STILL above 8 MiB answers 413, recorded once and
+remembered in the cache for that ETag (no rebuild per request). The cache read limit covers everything `_store` writes.
 
-**ETag and cache.** `ETag` = `"nav1-" + 16 hex of sha256(builder version, kb key, size + mtime_ns of entities.jsonl and
+**ETag and cache.** `ETag` = `"nav2-" + 16 hex of sha256(builder version, kb key, size + mtime_ns of entities.jsonl and
 relations.jsonl, sha256 of the stored repo map)` — never from frontmatter, so a hand edit shows after the next
-`kb index`. `If-None-Match` equal (also weak or in a list) → 304, no body. A build happens only on a request whose ETag
+`kb index`. The builder version (`BUILDER_VERSION`, now `nav2`) is bumped whenever the derivation or the payload shape
+changes, so an older cache is never served; clients must accept any `nav<N>` prefix. `If-None-Match` equal (also weak or in a list) → 304, no body. A build happens only on a request whose ETag
 differs from the cached one — never on a timer — under one lock per (tenant, KB), in `asyncio.to_thread`. The cache is
 `<tenant_home>/global/ide_nav/<kb_key>/anchors.json` (`mkstemp` + `os.replace`, `0o600`; a linked `ide_nav` or
 `<kb_key>` folder is refused and the build is served uncached). Derived and deletable; L36 erasure removes it with the
@@ -2765,7 +2772,8 @@ tenant home. Measured 2026-12-16 on a copy of the operator KB (2 153 entities, 7
 **Repo map.** `<tenant_home>/global/ide_nav/repos.json` = `{"version": 1, "repos": [{"name", "remotes", "kb"}]}`, no
 machine path, no credential: a remote is normalised to `host[:port]/owner/repo` (scheme and `.git` removed, host
 lower-cased); any user information (`user:token@`, `git@host:o/r`, `ssh://git@…`) is refused with 422, never stored
-stripped, and the 422 text never repeats the remote. At most 64 entries and 16 remotes each; names per ADR-2351; `kb` is
+stripped, and the 422 text never repeats the remote. At most 64 entries and 16 remotes each, and at most 64 KiB serialised (what GET reads; a larger map is 422, never
+stored); names per ADR-2351; `kb` is
 `corvin`, a project this tenant has, or null. `GET` without a stored map returns a default computed on the fly
 (`stored: false`, nothing written, no build): `CorvinOS → corvin` for the operator tenant (`CORVIN_KB_TENANT`), then
 every `repo:<Name>/` (and `done_evidence.repo`) found in the anchor caches that already exist, mapped to the KB that

@@ -114,6 +114,17 @@ class RepoMapRoutes(NavCase):
             self.assertNotEqual(self._put(clients, {"repos": [{"name": "Beta", "remotes": [], "kb": "beta"}]},
                                           tenant=TENANT_B).status_code, 422)
 
+    def test_a_map_larger_than_the_read_limit_is_refused(self):
+        """GET reads at most 64 KiB; a PUT that would store more is 422 - never stored, audited and then ignored."""
+        body = {"repos": [{"name": f"R{i}", "kb": "corvin",
+                           "remotes": [f"github.com/owner{j:03d}-{'x' * 50}/repo-{i}-{'y' * 40}" for j in range(16)]}
+                          for i in range(64)]}
+        with self.sandbox() as (clients, home):
+            r = self._put(clients, body)
+            self.assertEqual(r.status_code, 422, r.text[:200])
+            self.assertFalse(self._file(home).exists())
+            self.assertEqual(fx.chain_records(home, TENANT_A, "kb.nav_repo_map_changed"), [])
+
     def test_valid_put_is_audit_first_normalised_0600_and_the_chain_verifies(self):
         from forge import security_events  # noqa: PLC0415
 
