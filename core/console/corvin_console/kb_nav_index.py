@@ -557,6 +557,29 @@ def _path_parts(raw: str) -> Tuple[bool, Tuple[str, ...]]:
     return pp.is_absolute(), tuple(pp.parts[1:] if pp.is_absolute() else pp.parts)
 
 
+def _safe_parts(parts: Tuple[str, ...]) -> bool:
+    """Whether every part is a plain name on BOTH path flavours. A part carrying ``\\`` or ``:``, or one Windows reads
+    as a drive or an anchor (``\\\\host\\share``, ``C:``), would make ``root.joinpath(*parts)`` on a Windows host jump
+    out of the root - to an SMB host (NTLM leak) or another drive - before any containment check runs."""
+    from pathlib import PureWindowsPath  # noqa: PLC0415
+
+    for part in parts:
+        if not part or "\\" in part or ":" in part:
+            return False
+        w = PureWindowsPath(part)
+        if w.drive or w.anchor:
+            return False
+    return True
+
+
+def _under(root: Any, cand: Any) -> bool:
+    """Lexical containment of a candidate built from *root* (works for real and pure paths of either flavour)."""
+    try:
+        return cand.is_relative_to(root)
+    except (TypeError, ValueError):
+        return False
+
+
 def _inside(parts: Tuple[str, ...]) -> bool:
     """Whether relative *parts* stay below their base when ``..`` is applied lexically."""
     depth = 0
@@ -585,15 +608,18 @@ class _Locator:
     (another source root, a crafted row) is never served with the content of an in-KB file that merely shares a file
     name. Every candidate also passes the containment rules of ``load_document`` (a symlink out is still refused)."""
 
-    def __init__(self, repo: Path, root: Path) -> None:
+    def __init__(self, repo: Path, root: Path, tick=None) -> None:
         self.repo, self.root = repo, root
         self.old_root: Optional[Tuple[str, ...]] = None
+        self.tick = tick or (lambda: None)        # the build's deadline check, run per suffix candidate
 
     def lexical_reason(self, raw: str) -> str:
         """Why no file of this KB is the row's entity, decided from the stored STRING only - a path outside the served
         root is never stat'ed (no host-filesystem existence oracle; no UNC host contacted): ``not_found`` for a path
         inside the served root or under the verified index-time root, ``outside_kb`` for anything else."""
         absolute, parts = _path_parts(raw)
+        if not _safe_parts(parts):
+            return "outside_kb"
         if not absolute:
             return "not_found" if parts and _inside(parts) else "outside_kb"
         for base in (self.repo, self.root):
@@ -609,29 +635,40 @@ class _Locator:
         """Yields ``(path, kind, old_root_if_accepted)``; kind = ``direct`` | ``old_root`` | ``suffix``. ``old_root``
         is only ever set from a row whose uid or frontmatter id matched (see :func:`_read_meta`)."""
         absolute, parts = _path_parts(raw)
+        if not _safe_parts(parts):
+            return                                         # never joined, never stat'ed: decided lexically (outside_kb)
         if not absolute:
             if parts and _inside(parts):                   # a relative path that climbs out: no filesystem call
-                yield self.repo.joinpath(*parts), "direct", None
+                cand = self.repo.joinpath(*parts)
+                if _under(self.repo, cand):
+                    yield cand, "direct", None
             return
         for base in (self.repo, self.root):                # already under the served KB
             bparts = _path_parts(str(base))[1]
             if parts[:len(bparts)] == bparts:
                 rest = parts[len(bparts):]
                 if rest and _inside(rest):
-                    yield base.joinpath(*rest), "direct", None
+                    cand = base.joinpath(*rest)
+                    if _under(base, cand):
+                        yield cand, "direct", None
                 return
         tried: set = set()
         if self.old_root is not None and parts[:len(self.old_root)] == self.old_root:
             rest = parts[len(self.old_root):]
             if rest and ".." not in rest:
                 tried.add(rest)
-                yield self.root.joinpath(*rest), "old_root", None
+                cand = self.root.joinpath(*rest)
+                if _under(self.root, cand):
+                    yield cand, "old_root", None
         n = len(parts)
         for i in range(max(0, n - _MAX_SUFFIX_PARTS), n):  # longest suffix first; never the empty one
             rest = parts[i:]
+            self.tick()
             if ".." in rest or rest in tried:
                 continue
             cand = self.root.joinpath(*rest)
+            if not _under(self.root, cand):
+                continue
             if os.path.lexists(cand):
                 yield cand, "suffix", parts[:i]
 
@@ -678,11 +715,16 @@ class _Build:
 
     def __init__(self, repo: Path, root: Path) -> None:
         self.root = root
-        self.loc = _Locator(repo, root)
+        self.loc = _Locator(repo, root, tick=self.tick)
         self.memo: Dict[Path, Tuple[Optional[Dict[str, Any]], Optional[str]]] = {}
         self.used: set = set()
         self.bytes_left = BUILD_BYTES_BUDGET
         self.deadline = time.monotonic() + BUILD_TIME_BUDGET_S
+
+    def tick(self) -> None:
+        """The cheap deadline check: per row and per suffix candidate, so rows that match no file cannot outrun it."""
+        if time.monotonic() > self.deadline:
+            raise BuildBudgetExceeded("time")
 
     def charge(self, n: int) -> None:
         self.bytes_left -= n
@@ -793,6 +835,7 @@ def _payload(repo: Path, kb_key: str, anchor_repo: Optional[str], graph_state: s
     deferred: List[Dict[str, Any]] = []
     try:
         for row in rows:
+            ctx.tick()
             meta, why, resolved = _read_meta(ctx, row)
             if why == _DEFER:
                 deferred.append(row)
@@ -804,6 +847,7 @@ def _payload(repo: Path, kb_key: str, anchor_repo: Optional[str], graph_state: s
             ctx.used.add(resolved)
             found.append((row, meta))
         for row in deferred:
+            ctx.tick()
             meta, why, resolved = _read_meta(ctx, row, retry=True)
             if meta is None:
                 skipped += 1

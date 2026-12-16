@@ -260,6 +260,90 @@ class AnchorIndexBuilder(NavCase):
         self.assertTrue(any("host-secret" in t for t in touched), "positive control: the probe reached the locator")
         self.assertEqual([t for t in touched if "host-secret" in t and not t.startswith(inside)], [])
 
+    _HOSTILE = ("/x/\\\\evil\\share\\ADR-0001-x.md", "/x/decisions/\\\\evil\\share\\ADR-0001-x.md",
+                "/x/decisions/C:evil.md", "/x/a\\..\\..\\decisions\\ADR-0001-x.md", "/x/decisions/D:\\evil\\x.md")
+
+    def test_windows_flavour_locator_never_leaves_the_root(self):
+        """On a Windows host `root.joinpath('\\\\evil\\share\\x.md')` IS the UNC path: a stored part carrying `\`, `:`
+        or a drive/anchor is refused before any filesystem call; every candidate stays lexically under the root."""
+        from pathlib import PureWindowsPath  # noqa: PLC0415
+
+        from corvin_console import kb_nav_index  # noqa: PLC0415
+
+        root = PureWindowsPath(r"C:\kb")
+        calls = []
+
+        def lexists(x):
+            calls.append(str(x))
+            return True                                   # every candidate "exists": the suffix search yields all
+
+        with mock.patch("os.path.lexists", side_effect=lexists):
+            for raw in self._HOSTILE + (r"\\evil\share\decisions\ADR-0001-x.md",):
+                with self.subTest(raw=raw):
+                    loc = kb_nav_index._Locator(root, root)
+                    cands = [c for c, _k, _r in loc.candidates(raw)]
+                    self.assertTrue(all(c.is_relative_to(root) for c in cands), cands)
+                    self.assertEqual(loc.lexical_reason(raw), "outside_kb")
+            # positive control: a plain stored path is mapped (and stat'ed) under the root
+            loc = kb_nav_index._Locator(root, root)
+            self.assertIn(PureWindowsPath(r"C:\kb\decisions\ADR-0001-x.md"),
+                          [c for c, _k, _r in loc.candidates("/old/kb/decisions/ADR-0001-x.md")])
+        self.assertTrue(calls)
+        self.assertEqual([c for c in calls if not c.lower().startswith("c:\\kb\\")], [])
+        self.assertEqual([c for c in calls if "evil" in c], [])
+
+    def test_posix_rows_with_backslash_or_colon_parts_are_outside_kb_without_a_filesystem_call(self):
+        kb = fx.Kb(self.tmp / f"bound-unc-{os.getpid()}", self.bound.engine)
+        shutil.copytree(self.bound.repo, kb.repo, symlinks=True)
+        kb.index()
+        p = kb.repo / "kb" / "graph" / "entities.jsonl"
+        rows = list(self._HOSTILE) + [str(kb.repo) + "/decisions/\\\\evil\\share\\ADR-0001-x.md"]
+        with p.open("a", encoding="utf-8") as fh:
+            for i, raw in enumerate(rows):
+                fh.write(json.dumps({"uid": f"01DDDDDDDDDDDDDDDDDDDDDD{i:02d}", "id": f"ADR-{9100 + i}",
+                                     "type": "decision", "title": "x", "status": "accepted", "path": raw}) + "\n")
+        touched = []
+        real_lexists, real_resolve = os.path.lexists, Path.resolve
+
+        def lexists(x):
+            touched.append(str(x))
+            return real_lexists(x)
+
+        def resolve(self_, *a, **k):
+            touched.append(str(self_))
+            return real_resolve(self_, *a, **k)
+
+        with self.sandbox() as (_c, _h), mock.patch.dict(os.environ, {"CORVIN_KB_REPO": str(kb.repo)}):
+            from corvin_console import kb_nav_index  # noqa: PLC0415 - the sandbox's module
+
+            with mock.patch("os.path.lexists", side_effect=lexists), mock.patch.object(Path, "resolve", resolve):
+                payload = kb_nav_index.build(TENANT_A, "corvin")
+        self.assertEqual(payload["kb"]["entities"], 6)
+        self.assertEqual(payload["kb"]["skipped_reasons"]["outside_kb"], len(rows), payload["kb"])
+        self.assertEqual([t for t in touched if "evil" in t], [])
+
+    def test_rows_matching_no_file_cannot_outrun_the_time_budget(self):
+        """40 000 crafted rows of deep outside paths match nothing (no file read, no charge): the deadline is checked
+        per row and per suffix candidate, so the build stops as budget_exceeded instead of running past it."""
+        kb = fx.Kb(self.tmp / f"bound-flood-{os.getpid()}", self.bound.engine)
+        shutil.copytree(self.bound.repo, kb.repo, symlinks=True)
+        kb.index()
+        seg = "/".join("abcdefghijklmnopqr")
+        p = kb.repo / "kb" / "graph" / "entities.jsonl"
+        with p.open("a", encoding="utf-8") as fh:
+            for i in range(40000):
+                fh.write(json.dumps({"uid": f"u{i}", "path": f"/{seg}/f{i}.md"}, separators=(",", ":")) + "\n")
+        with self.sandbox() as (_c, _h), mock.patch.dict(os.environ, {"CORVIN_KB_REPO": str(kb.repo)}):
+            from corvin_console import kb_nav_index  # noqa: PLC0415 - the sandbox's module
+
+            with mock.patch.object(kb_nav_index, "BUILD_TIME_BUDGET_S", 0.3):
+                t0 = time.perf_counter()
+                payload = kb_nav_index.build(TENANT_A, "corvin")
+                took = time.perf_counter() - t0
+        print(f"\nflood build: {took:.2f} s")
+        self.assertEqual(payload["kb"]["error_reason"], "budget_exceeded", payload["kb"])
+        self.assertLess(took, 1.5)
+
     def test_a_time_overrun_is_served_uncached_and_recorded_once(self):
         """A time overrun depends on the host's load: never cached, no ETag to revalidate, one record per ETag; once
         the host recovers the next request builds the real index."""

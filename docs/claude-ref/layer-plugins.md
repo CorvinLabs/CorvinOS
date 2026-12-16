@@ -2759,7 +2759,11 @@ A build that runs longer than 30 s answers the same but is NOT cached and carrie
 so the next request builds again); it is recorded at most once per ETag. Whether a row's file is `outside_kb` or
 `not_found` is decided from the stored string alone: an absolute path outside the served root (and not under the
 verified index-time root) or a relative one climbing out is `outside_kb` without any filesystem call — no existence
-oracle for host paths, no UNC host contacted. `kb.anchors` (and the audit field
+oracle for host paths, no UNC host contacted. Before ANY filesystem call a stored path whose parts carry `\`
+or `:`, or a part Windows reads as a drive or anchor (`\\host\share`, `C:`), is refused (`outside_kb`), and every
+candidate must stay lexically under the root it was joined to — on a Windows host `root.joinpath("\\evil\share\x")`
+would otherwise BE the SMB path. The time budget is checked per row and per suffix candidate, so rows that match no
+file cannot run past it. `kb.anchors` (and the audit field
 `anchors`) counts what is SERVED: `paths` + `docs` + `commits` + evidence call site/e2e test/commit — 0 when truncated. `project` is required (422 without; `corvin` = the tenant's own
 KB); a project this tenant does not have is 404 `no such project`; the KB path comes from the tenant's registry only.
 A project KB is indexed under its graph lock first, like `/graph`. Without a usable graph: 200 with `entities: []` and
