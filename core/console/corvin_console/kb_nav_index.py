@@ -959,6 +959,21 @@ def _read_meta(ctx: "_Build", row: Dict[str, Any], *, retry: bool = False
     return None, reason if reason in ("too_large", "unreadable", "frontmatter", "not_markdown") else "not_found", None
 
 
+def _read_graph_rows(path: Path) -> List[Dict[str, Any]]:
+    """The graph rows for the anchor index. Unlike the panel's cached ``_read_jsonl`` this does NOT turn an
+    ``OSError`` into ``[]``: an unreadable file (EACCES, EIO) must never be indexed - and cached - as an empty KB.
+    Only an absent file is empty. Raises ``GraphTooLarge`` above the size limit and ``OSError`` otherwise."""
+    from .routes import plugins_corvin_knowledge_api as kg  # noqa: PLC0415
+
+    try:
+        st = path.stat()
+    except FileNotFoundError:
+        return []
+    if st.st_size > kg._GRAPH_MAX_BYTES:
+        raise kg.GraphTooLarge(f"{path.name} is too large to read ({st.st_size} bytes, the limit is {kg._GRAPH_MAX_BYTES})")
+    return kg._parse_jsonl(path)                       # opens once; an OSError propagates
+
+
 def _read_meta_guarded(ctx: "_Build", row: Dict[str, Any], *, retry: bool = False
                        ) -> Tuple[Optional[Dict[str, Any]], Optional[str], Optional[Path]]:
     """:func:`_read_meta` for a row of untrusted shape: a key that is not text skips the row, and an error of any
@@ -1015,7 +1030,7 @@ def _payload(repo: Path, kb_key: str, anchor_repo: Optional[str], graph_state: s
     graph_unreadable = False
     bad_lines = 0
     try:
-        raw_rows = kg._read_jsonl(repo / "kb" / "graph" / "entities.jsonl")
+        raw_rows = _read_graph_rows(repo / "kb" / "graph" / "entities.jsonl")
         bad_lines = int(getattr(raw_rows, "bad_lines", 0) or 0)
         rows = [r for r in raw_rows if (r.get("uid") or r.get("id"))]
     except kg.GraphTooLarge as exc:
@@ -1101,7 +1116,8 @@ def _payload(repo: Path, kb_key: str, anchor_repo: Optional[str], graph_state: s
         if _size(payload) > MAX_PAYLOAD_BYTES:
             raise PayloadTooLarge(f"the anchor index stays above {MAX_PAYLOAD_BYTES} bytes without its anchor lists")
     return payload, {"entities": len(entities), "anchors": payload["kb"]["anchors"], "skipped": skipped,
-                     "all_skipped": error_reason is not None, "budget": budget_exceeded}
+                     "all_skipped": error_reason is not None, "budget": budget_exceeded,
+                     "transient": graph_unreadable}
 
 
 def _served_anchors(entities: List[Dict[str, Any]]) -> int:
@@ -1175,8 +1191,9 @@ def _build_and_store(tenant_id: str, kb_key: str, repo: Path, graph_state: str, 
             _record_build(tenant_id, kb_key, {}, int((time.monotonic() - started) * 1000), "error")
         return _build_failed(kb_key)
     duration_ms = int((time.monotonic() - started) * 1000)
-    if counts.get("budget") == "time":
-        # host-dependent: never cached (the next request builds again), recorded at most once per ETag
+    if counts.get("budget") == "time" or counts.get("transient"):
+        # host-dependent (a time overrun) or an unreadable graph file (permissions, I/O): never cached - fixing the
+        # file does not move its mtime, so a cached verdict would outlive the fix - and recorded at most once per ETag
         key = (tenant_id, kb_key, etag_value)
         if key not in _TIME_OVERRUNS:
             _TIME_OVERRUNS[key] = None

@@ -2775,7 +2775,10 @@ error; a budget stop still ends the build). The graph files are read as bytes an
 not UTF-8, not JSON, too deeply nested, not an object, or carries text no response can encode (a lone surrogate from a
 `\ud800` escape) is skipped (the anchor index counts it as `unreadable`), and a
 BOM before the first line is ignored; if the read fails anyway the index answers `graph_state: "error"`,
-`error_reason: "graph_unreadable"`, cached and recorded once per ETag. ANY other unexpected failure of a build answers a defined state instead of a 500: `graph_state: "error"`,
+`error_reason: "graph_unreadable"` - the anchor index reads the graph with its own reader that never turns an
+`OSError` (EACCES, EIO) into an empty graph (only an absent file is empty), and the answer is NOT cached and carries no
+ETag (restoring a permission does not move the file's mtime, so a cached verdict would outlive the fix); recorded at
+most once per ETag. `/graph` keeps its own behaviour. ANY other unexpected failure of a build answers a defined state instead of a 500: `graph_state: "error"`,
 `error_reason: "build_failed"`, no entities, no ETag, no trace or path; not cached (the next request builds again) and
 recorded at most once per ETag. Frontmatter text that cannot be encoded as UTF-8 is dropped and counted in
 `kb.capped`, and so is a row field (title, type, status) that cannot. A hand-edited `repos.json` is untrusted: every

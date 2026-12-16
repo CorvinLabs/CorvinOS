@@ -389,18 +389,49 @@ class AnchorsRoute(NavCase):
 
     def test_an_unreadable_graph_is_an_error_state_recorded_once(self):
         """Backstop: whatever the graph read raises (beyond its size limit) ends as graph_state error /
-        graph_unreadable, cached for the ETag - three requests, one record."""
+        graph_unreadable, never cached and without an ETag - three requests, one record."""
         with self.sandbox() as (clients, home):
-            from corvin_console.routes import plugins_corvin_knowledge_api as kg  # noqa: PLC0415 - the sandbox's module
+            from corvin_console import kb_nav_index  # noqa: PLC0415 - the sandbox's module
 
-            with mock.patch.object(kg, "_read_jsonl", side_effect=MemoryError("cannot parse")):
+            with mock.patch.object(kb_nav_index, "_read_graph_rows", side_effect=MemoryError("cannot parse")):
                 rs = [self.anchors(clients[TENANT_A][0]) for _ in range(3)]
             recs = fx.chain_records(home, TENANT_A, "kb.nav_index_built")
         self.assertEqual([r.status_code for r in rs], [200] * 3, rs[0].text[:200])
         body = rs[0].json()
         assert_contract(self, body)
         self.assertEqual((body["kb"]["graph_state"], body["kb"]["error_reason"]), ("error", "graph_unreadable"))
+        self.assertNotIn("etag", rs[0].headers)
         self.assertEqual([x["details"]["outcome"] for x in recs], ["error"])
+
+    def test_an_unreadable_graph_file_is_never_cached_as_an_empty_index(self):
+        """entities.jsonl without read permission: graph_unreadable, no ETag, one record for two requests - and once
+        the permission is restored (size and mtime unchanged, so the ETag is too) the real index is served, not a
+        cached empty one."""
+        if os.name != "posix" or os.geteuid() == 0:
+            self.skipTest("needs POSIX permissions and a non-root user")
+        kb = self._hostile_kb("bound-eacces")
+        g = kb.repo / "kb" / "graph" / "entities.jsonl"
+        before = g.stat().st_mtime_ns
+        with self.sandbox() as (clients, home), mock.patch.dict(os.environ, {"CORVIN_KB_REPO": str(kb.repo)}):
+            client = clients[TENANT_A][0]
+            g.chmod(0)
+            try:
+                rs = [self.anchors(client) for _ in range(2)]
+            finally:
+                g.chmod(0o644)
+            self.assertEqual(g.stat().st_mtime_ns, before)
+            fixed = self.anchors(client)
+            recs = fx.chain_records(home, TENANT_A, "kb.nav_index_built")
+        for r in rs:
+            self.assertEqual(r.status_code, 200, r.text[:200])
+            body = r.json()
+            assert_contract(self, body)
+            self.assertEqual((body["kb"]["graph_state"], body["kb"]["error_reason"]), ("error", "graph_unreadable"))
+            self.assertNotIn("etag", r.headers)
+        self.assertEqual(fixed.json()["kb"]["graph_state"], "ok")
+        self.assertEqual(fixed.json()["kb"]["entities"], 6)
+        self.assertIn("etag", fixed.headers)
+        self.assertEqual([x["details"]["outcome"] for x in recs], ["error", "ok"])
 
     def test_an_entity_file_with_a_utf8_bom_keeps_its_anchors(self):
         """A UTF-8 BOM before the frontmatter (Windows editors) is stripped as the engine does: anchors are served, in
