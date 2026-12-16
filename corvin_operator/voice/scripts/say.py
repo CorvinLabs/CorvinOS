@@ -48,6 +48,13 @@ import sys
 import time
 from pathlib import Path
 
+# The language -> voice table (tts_voice_table.py, next to this file). This script
+# is run directly (its dir is sys.path[0]) and also loaded by path from tests and
+# the console, where it may not be.
+if str(Path(__file__).resolve().parent) not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+import tts_voice_table as _voice_table  # noqa: E402
+
 
 def _use_os_trust_store() -> None:
     """Make the network TTS providers (OpenAI, edge-tts) verify TLS against the
@@ -303,20 +310,19 @@ def _resolve_key() -> str | None:
 
 
 def _openai_voice_for(lang: str, voice: str | None = None) -> str:
-    """Map BCP-47 lang to an OpenAI voice, or use an explicit override."""
+    """Map BCP-47 lang to an OpenAI voice, or use an explicit override.
+
+    The default comes from tts_voice_table.py (female presets: nova for German,
+    shimmer otherwise — unchanged since 2026-07). The user can still override it
+    via tts_voice in the console settings (passed as *voice*)."""
     if voice:
         return voice
-    lc = lang.lower()
-    # Default to a FEMALE OpenAI voice for every language (nova/shimmer are the
-    # two female presets). "alloy" — the old catch-all — is a neutral voice, so
-    # a fresh keyed install would have spoken English (and every other lang) in
-    # a non-female voice by default. Fall back to "shimmer" instead. The user
-    # can still override any of this via tts_voice in the console settings.
-    if lc.startswith("de"):
-        return "nova"
-    if lc.startswith(("zh", "ja", "ko")):
-        return "shimmer"
-    return "shimmer"
+    return _voice_table.openai_voice(lang)
+
+
+# What the tier that spoke used (voice, model), reported on stderr by main() so
+# the caller can show it (routes/voice.py reads the markers). Content-free.
+_CHOSEN: dict[str, str] = {}
 
 
 def _try_openai(out_path: Path, text: str, lang: str, voice: str | None,
@@ -363,7 +369,14 @@ def _try_openai(out_path: Path, text: str, lang: str, voice: str | None,
                 or os.environ.get("OPENAI_BASE_URL") or "").strip()
     api_version = (os.environ.get("CORVIN_TTS_OPENAI_API_VERSION")
                    or "2024-05-01-preview").strip()
-    model = (os.environ.get("CORVIN_TTS_OPENAI_MODEL") or "tts-1").strip()
+    # Models in preference order (tts_voice_table.openai_models): the operator's
+    # CORVIN_TTS_OPENAI_MODEL alone; tts-1 alone on an operator-chosen endpoint;
+    # else gpt-4o-mini-tts (takes an accent/language `instructions` hint) then
+    # tts-1 for a key whose project cannot use the newer model (HTTP 400/404).
+    models = list(_voice_table.openai_models(
+        os.environ.get("CORVIN_TTS_OPENAI_MODEL") or "",
+        os.environ.get("CORVIN_TTS_OPENAI_BASE_URL") or os.environ.get("OPENAI_BASE_URL") or ""))
+    model = models[0]
     # https-only, loopback excepted — a base URL is where the API KEY is sent.
     # The console validates this too (and additionally asks the L35 egress
     # gate, which this standalone script has no access to), but say.py is also
@@ -381,7 +394,7 @@ def _try_openai(out_path: Path, text: str, lang: str, voice: str | None,
 
     # Retry with exponential backoff on RateLimitError (429)
     max_retries = 2
-    for attempt in range(max_retries + 1):
+    for attempt in range(max_retries + len(models)):
         try:
             # max_retries=0: disable SDK retries to protect the outer 25s route
             # budget (VOICE-10). We handle RateLimitError with manual backoff.
@@ -398,14 +411,19 @@ def _try_openai(out_path: Path, text: str, lang: str, voice: str | None,
             else:
                 client = OpenAI(api_key=key, timeout=timeout_s, max_retries=0,
                                 **({"base_url": base_url} if base_url else {}))
+            _voice_name = _openai_voice_for(lang, voice)
+            _extra = ({"instructions": _voice_table.openai_instructions(lang)}
+                      if _voice_table.supports_instructions(model) else {})
             resp = client.audio.speech.create(
                 model=model,
-                voice=_openai_voice_for(lang, voice),
+                voice=_voice_name,
                 input=text,
                 response_format="opus",
+                **_extra,
             )
             out_path.parent.mkdir(parents=True, exist_ok=True)
             out_path.write_bytes(resp.read())
+            _CHOSEN.update({"voice": _voice_name, "model": model})
             return True
         except RateLimitError as e:
             if attempt < max_retries:
@@ -422,6 +440,15 @@ def _try_openai(out_path: Path, text: str, lang: str, voice: str | None,
             )
             return False
         except Exception as e:  # noqa: BLE001
+            # This MODEL is not available to the key (400/404) and another one
+            # is left: same language, same voice, next model — not a failure yet.
+            if (getattr(e, "status_code", None) in _voice_table.OPENAI_MODEL_RETRY_STATUSES
+                    and model != models[-1]):
+                sys.stderr.write(
+                    f"say.py: OpenAI TTS model {model} unavailable "
+                    f"(status={getattr(e, 'status_code', '')}) — trying {models[models.index(model) + 1]}\n")
+                model = models[models.index(model) + 1]
+                continue
             # CONTENT-FREE: SDK exception str()s can embed the request payload —
             # i.e. the text being spoken. Type + HTTP status only (2026-07-17).
             # The endpoint belongs in the diagnosis: the same
@@ -441,61 +468,29 @@ def _try_openai(out_path: Path, text: str, lang: str, voice: str | None,
 
 # ── edge-tts helpers ──────────────────────────────────────────────────
 
-# BCP-47 prefix → Microsoft Edge neural voice.
-# Voices chosen for naturalness; operators can extend via CORVIN_EDGE_VOICE_<LANG>.
-_EDGE_VOICES: dict[str, str] = {
-    "de":    "de-DE-KatjaNeural",
-    "en":    "en-US-AriaNeural",
-    "zh":    "zh-CN-XiaoxiaoNeural",
-    "zh-hans": "zh-CN-XiaoxiaoNeural",
-    "zh-hant": "zh-TW-HsiaoChenNeural",
-    "ja":    "ja-JP-NanamiNeural",
-    "ko":    "ko-KR-SunHiNeural",
-    "fr":    "fr-FR-DeniseNeural",
-    "es":    "es-ES-ElviraNeural",
-    "ar":    "ar-EG-SalmaNeural",
-    "ru":    "ru-RU-SvetlanaNeural",
-    "hi":    "hi-IN-SwaraNeural",
-    "it":    "it-IT-ElsaNeural",
-    "pt":    "pt-BR-FranciscaNeural",
-    "nl":    "nl-NL-ColetteNeural",
-    "pl":    "pl-PL-AgnieszkaNeural",
-    "sv":    "sv-SE-SofieNeural",
-    "tr":    "tr-TR-EmelNeural",
-    "he":    "he-IL-HilaNeural",
-    "cs":    "cs-CZ-VlastaNeural",
-    "da":    "da-DK-ChristelNeural",
-    "fi":    "fi-FI-NooraNeural",
-    "nb":    "nb-NO-PernilleNeural",
-    # "no" is the macro-language code the console dropdown and detect_lang
-    # emit for Norwegian — alias to the Bokmål voice (edge-tts has no "no").
-    "no":    "nb-NO-PernilleNeural",
-    "el":    "el-GR-AthinaNeural",
-    "ro":    "ro-RO-AlinaNeural",
-    "hu":    "hu-HU-NoemiNeural",
-    "th":    "th-TH-PremwadeeNeural",
-    "vi":    "vi-VN-HoaiMyNeural",
-    "id":    "id-ID-GadisNeural",
-    "ms":    "ms-MY-YasminNeural",
-}
+# BCP-47 → Microsoft Edge neural voice: tts_voice_table.py (edge_voice). Every
+# voice there was synthesised against the live service on 2026-12-16; the old
+# pl-PL-AgnieszkaNeural no longer exists (NoAudioReceived) and is now ZofiaNeural.
+# Operators can override per language via CORVIN_EDGE_VOICE_<LANG>.
 
 
-def _edge_voice_for(lang: str) -> str:
-    """Return the edge-tts neural voice for a BCP-47 code.
+def _edge_voice_for(lang: str) -> "str | None":
+    """Return the edge-tts neural voice for a BCP-47 code, or None.
 
     Checks CORVIN_EDGE_VOICE_<LANG> env override first (e.g.
     CORVIN_EDGE_VOICE_DE=de-DE-ConradNeural for a male German voice).
+
+    None when edge has no voice for the language. It used to answer
+    en-US-AriaNeural then, i.e. read e.g. Swahili text with an English voice
+    before Piper or the last resort had a chance; now the edge tier is skipped
+    and the chain moves on IN THE SAME LANGUAGE.
     """
     lc = lang.lower()
     env_key = f"CORVIN_EDGE_VOICE_{lc.upper().replace('-', '_')}"
     env_val = os.environ.get(env_key)
     if env_val and env_val.strip():
         return env_val.strip()
-    return (
-        _EDGE_VOICES.get(lc)
-        or _EDGE_VOICES.get(lc.split("-")[0])
-        or "en-US-AriaNeural"
-    )
+    return _voice_table.edge_voice(lc)
 
 
 def _try_edge(out_path: Path, text: str, lang: str,
@@ -511,6 +506,9 @@ def _try_edge(out_path: Path, text: str, lang: str,
         return False
 
     voice = _edge_voice_for(lang)
+    if not voice:
+        sys.stderr.write(f"say.py: edge-tts has no voice for '{lang}' — skipping (same language next)\n")
+        return False
 
     async def _run() -> None:
         communicate = edge_tts.Communicate(text, voice)
@@ -526,6 +524,7 @@ def _try_edge(out_path: Path, text: str, lang: str,
         if size == 0:
             sys.stderr.write("say.py: edge-tts produced empty output\n")
             return False
+        _CHOSEN.update({"voice": voice, "model": ""})
         return True
     except (asyncio.TimeoutError, Exception) as e:  # noqa: BLE001
         # CONTENT-FREE: type name only — the websocket error can quote the
@@ -795,6 +794,7 @@ def _try_piper(out_path: Path, text: str, lang: str,
         with wave.open(str(wav_path), "wb") as wav_file:
             voice.synthesize_wav(text, wav_file)
         wav_path.replace(out_path)  # replace (not rename): overwrite-safe on Windows
+        _CHOSEN.update({"voice": model_path.stem, "model": ""})
         return True
     except ImportError:
         pass  # fall through to binary
@@ -859,6 +859,7 @@ def _try_piper(out_path: Path, text: str, lang: str,
             sys.stderr.write("say.py: piper binary produced empty output\n")
             return False
         wav_path.replace(out_path)  # replace (not rename): overwrite-safe on Windows
+        _CHOSEN.update({"voice": model_path.stem, "model": ""})
         return True
     except Exception as e:  # noqa: BLE001
         # CONTENT-FREE: type + errno (E2BIG vs EPERM stays diagnosable)
@@ -1080,7 +1081,7 @@ def main() -> int:
     piper_ready = _piper_model_exact(lang) is not None
     piper_done = {"ran": False}
 
-    def _run(name: str) -> bool:
+    def _run(name: str, *, same_language: bool = True) -> bool:
         if local_only and name in ("openai", "edge"):
             sys.stderr.write(
                 f"say.py: provider '{name}' disabled by CORVIN_TTS_LOCAL_ONLY\n"
@@ -1106,6 +1107,13 @@ def main() -> int:
         if name == "edge":
             return _try_edge(out_path, text, lang, timeout_s)
         if name == "piper":
+            if same_language and _piper_model_exact(lang) is None:
+                # Same language first: an other-language Piper voice is the
+                # documented LAST resort (below), never a step of the chain.
+                sys.stderr.write(f"say.py: no Piper voice for '{lang}' on disk — skipping "
+                                 "(same language next)\n")
+                _request_missing_piper_model(lang)
+                return False
             return _try_piper(out_path, text, lang, timeout_s)
         return False
 
@@ -1125,6 +1133,10 @@ def main() -> int:
         provider (found 2026-09-21 while proving the chain end-to-end).
         """
         sys.stderr.write(f"say.py: provider={name}\n")
+        if _CHOSEN.get("voice"):
+            sys.stderr.write(f"say.py: voice={_CHOSEN['voice']}\n")
+        if _CHOSEN.get("model"):
+            sys.stderr.write(f"say.py: model={_CHOSEN['model']}\n")
         sys.stdout.write(str(out_path))
         return 0
 
@@ -1138,6 +1150,9 @@ def main() -> int:
         # (e.g. missing API key, network outage, not installed).
         if _run(provider):
             return _succeeded(provider)
+        if strict and provider == "piper" and _run("piper", same_language=False):
+            sys.stderr.write(f"say.py: last_resort={_voice_table.LAST_RESORT}\n")
+            return _succeeded("piper")
         if strict:
             # No-fallback (VOICE-1 isolation): a pinned provider must hard-fail
             # instead of masking a dead tier behind the auto-chain. Silent skip
@@ -1152,10 +1167,18 @@ def main() -> int:
             f"say.py: preferred provider '{provider}' failed — falling back to auto-chain\n"
         )
 
-    # Auto chain: openai → edge → piper → silent.
+    # Auto chain: openai → edge → piper, every tier in the REQUESTED language.
     for name in _AUTO_CHAIN:
         if _run(name):
             return _succeeded(name)
+
+    # The documented last resort (tts_voice_table.LAST_RESORT) — the only step
+    # that may change the language: no provider could speak it with a voice of
+    # its own, so any installed offline voice reads it (wrong accent beats
+    # silence offline), and the marker says so.
+    if _piper_model_exact(lang) is None and _run("piper", same_language=False):
+        sys.stderr.write(f"say.py: last_resort={_voice_table.LAST_RESORT}\n")
+        return _succeeded("piper")
 
     # All providers failed — caller falls back to text-only delivery.
     return 0
