@@ -461,6 +461,21 @@ def etag(repo: Path, kb_key: str, repo_map_bytes: bytes) -> str:
 
 
 _ABS_RE = re.compile(r"^(?:[/\\~]|[A-Za-z]:[/\\])")
+#: the rest after ``repo:<Repo>/`` must itself be a plain relative path: no leading ``/``, ``\``, ``~`` or drive, and no
+#: NUL, ``:`` or ``\`` anywhere - otherwise an IDE turns ``repo:X///host/share/x`` or ``repo:X/C:/x`` into a UNC or
+#: drive path
+_BAD_REPO_REST_RE = re.compile(r"^(?:[/\\~]|[A-Za-z]:)|[\x00:\\]")
+
+
+def _path_refused(s: str) -> bool:
+    """Whether a served path value is refused: an absolute machine path, or a ``repo:<Repo>/`` value whose rest is
+    not a plain relative path."""
+    if _ABS_RE.match(s):
+        return True
+    m = _REPO_PREFIX_RE.match(s)
+    if m is None:
+        return s.lower().startswith("repo:")   # "repo:" without a valid <Repo>/ (e.g. repo:\\host\x): never served
+    return bool(_BAD_REPO_REST_RE.search(s[m.end():]))
 
 
 class _Capped:
@@ -498,7 +513,11 @@ def _strings(value: Any, *, keep_abs: bool = False, cap: Optional[_Capped] = Non
         s = _scalar_text(v)
         if s is not None:
             s = s.strip()
-            if not s or s in out or (not keep_abs and _ABS_RE.match(s)):
+            if not s or s in out:
+                continue
+            if not keep_abs and _path_refused(s):
+                if cap is not None and s.lower().startswith("repo:"):
+                    cap.dropped += 1           # a refused repo-qualified value: counted, never served
                 continue
             if len(s) > MAX_STRING_CHARS:
                 if cap is not None:
@@ -512,7 +531,7 @@ def _strings(value: Any, *, keep_abs: bool = False, cap: Optional[_Capped] = Non
     return list(out)
 
 
-def _evidence(meta: Dict[str, Any]) -> Optional[Dict[str, Optional[str]]]:
+def _evidence(meta: Dict[str, Any], cap: Optional[_Capped] = None) -> Optional[Dict[str, Optional[str]]]:
     """A task's ``done_evidence`` reduced to ``call_site``, ``e2e_test``, ``commit``, ``repo`` (each a string or
     null; the first one when the KB wrote a list), or null when none is present."""
     ev = meta.get("done_evidence")
@@ -523,7 +542,7 @@ def _evidence(meta: Dict[str, Any]) -> Optional[Dict[str, Optional[str]]]:
             ev = None
     if not isinstance(ev, dict):
         return None
-    out: Dict[str, Optional[str]] = {k: (_strings(ev.get(k)) or [None])[0] for k in _EVIDENCE_KEYS}
+    out: Dict[str, Optional[str]] = {k: (_strings(ev.get(k), cap=cap) or [None])[0] for k in _EVIDENCE_KEYS}
     return out if any(out.values()) else None
 
 
@@ -932,7 +951,7 @@ def _read_meta_guarded(ctx: "_Build", row: Dict[str, Any], *, retry: bool = Fals
 
 def _entry(row: Dict[str, Any], meta: Dict[str, Any], cap: "_Capped") -> Dict[str, Any]:
     """The served entry of one entity: only anchor fields, every frontmatter value type-checked."""
-    ev = _evidence(meta)
+    ev = _evidence(meta, cap)
     ent = {
         "key": row.get("uid") or row.get("id"),
         "id": row.get("id") or None,

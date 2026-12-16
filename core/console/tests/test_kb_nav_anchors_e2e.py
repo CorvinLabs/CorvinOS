@@ -331,6 +331,37 @@ class AnchorsRoute(NavCase):
         self.assertEqual(len(builds), 1)
         self.assertEqual([x["details"]["outcome"] for x in recs], ["error"])
 
+    _BAD_REPO_VALUES = ("repo:Evil///attacker.example/share/x.py", "repo:Evil/C:/x", "repo:Evil/c:\\x.py",
+                        "repo:Evil/\\\\attacker\\share\\x.py", "repo:Evil/a\\b.py", "repo:Evil/~/x", "repo:Evil/x:y.py",
+                        "repo:Evil/a\x00b.py", "repo:\\\\attacker\\share\\x.py", "repo:/etc/passwd")
+
+    def test_repo_qualified_paths_never_carry_an_absolute_or_unc_rest(self):
+        """`repo:<Repo>/` followed by `//host/share`, a drive, `~`, a backslash, a colon or a NUL is refused in
+        paths, docs and evidence (counted in kb.capped); a plain repo-qualified path is kept."""
+        kb = self._hostile_kb("bound-repo-rest")
+        f = kb.file_of(self.ids["base"]["id"])
+        good = "repo:Corvin-Marketplace/plugins/ok/file.py"
+        quoted = [json.dumps(v) for v in self._BAD_REPO_VALUES]
+        self._set_raw(f, "paths", "[" + ", ".join(quoted + [json.dumps(good)]) + "]")
+        self._set_raw(f, "docs", "[" + ", ".join(quoted) + "]")
+        t = kb.file_of(self.ids["task"]["id"])
+        self._set_raw(t, "done_evidence", "{call_site: " + quoted[0] + ", e2e_test: " + quoted[3]
+                      + ", commit: c836f779b, repo: CorvinOS}")
+        kb.index()
+        with self.sandbox() as (clients, _home), mock.patch.dict(os.environ, {"CORVIN_KB_REPO": str(kb.repo)}):
+            r = self.anchors(clients[TENANT_A][0])
+        self.assertEqual(r.status_code, 200, r.text[:200])
+        body = r.json()
+        assert_contract(self, body)
+        by_id = {e["id"]: e for e in body["entities"]}
+        self.assertEqual(by_id[self.ids["base"]["id"]]["paths"], [good])
+        self.assertEqual(by_id[self.ids["base"]["id"]]["docs"], [])
+        ev = by_id[self.ids["task"]["id"]]["evidence"]
+        self.assertEqual((ev["call_site"], ev["e2e_test"], ev["commit"]), (None, None, "c836f779b"))
+        self.assertEqual(body["kb"]["capped"], 2 * len(self._BAD_REPO_VALUES) + 2)
+        for bad in ("attacker", "C:/x", "c:\\", "passwd", "a\\b", "x:y", "\x00"):
+            self.assertNotIn(bad, json.dumps([e["paths"] + e["docs"] + [str(e["evidence"])] for e in body["entities"]]))
+
     def test_an_older_builders_cache_is_not_served_while_the_lock_is_held(self):
         """With a build running, only a cache of the CURRENT builder may stand in; an older one is 503, never served."""
         with self.sandbox() as (clients, home):

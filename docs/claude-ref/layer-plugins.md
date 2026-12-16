@@ -2740,7 +2740,9 @@ document reader's rules (resolved inside the KB, `.md`, ≤ 512 KB, YAML without
 `commits`, `renumbered_from` (as `former_ids`), a task's `done_evidence` (`call_site`, `e2e_test`, `commit`, `repo`),
 the parent (`epic`/`initiative`) and the `implements`/`depends_on`/`supersedes` targets (from `links:` and the ADR-0264
 top-level lists). No body, no assignee, no member id; an absolute machine path in a frontmatter list is dropped, never
-served. `kb index` stores ABSOLUTE paths of the folder it ran in, so a copied or moved KB names a folder that is not the
+served; so is a `repo:<Repo>/` value whose rest is not a plain relative path (it starts with `/`, `\`, `~` or a
+drive, or contains a NUL, `:` or `\` - `repo:X///host/share/x` would become a UNC path in an IDE) and any `repo:` value
+without a valid `<Repo>/`; such repo-qualified drops are counted in `kb.capped`. `kb index` stores ABSOLUTE paths of the folder it ran in, so a copied or moved KB names a folder that is not the
 served one: a stored path under the served root is used as is, otherwise the index-time root is inferred once from the
 longest trailing part of a stored path that exists under the served root and every row is mapped by its relative part
 (`_Locator`; when that inferred root misses, the suffix search runs again). A MAPPED candidate counts only when its
