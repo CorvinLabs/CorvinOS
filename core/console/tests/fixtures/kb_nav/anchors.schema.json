@@ -39,8 +39,8 @@
         },
         "capped": {"type": "integer", "minimum": 0,
                    "description": "list entries dropped because a frontmatter list (paths, docs, commits, former ids, one relation) had more than 1000 entries"},
-        "error_reason": {"enum": [null, "all_skipped", "budget_exceeded"],
-                         "description": "set when graph_state is 'error' because of the build: every row was skipped, or the build exceeded its work budget (no entities are served then)"}
+        "error_reason": {"enum": [null, "all_skipped", "budget_exceeded", "graph_unreadable"],
+                         "description": "set when graph_state is 'error' because of the build: every row was skipped, the build exceeded its work budget, or kb/graph/entities.jsonl could not be read at all (no entities are served then)"}
       }
     },
     "etag": {"type": ["string", "null"], "pattern": "^\"nav[0-9]+-[0-9a-f]{16}\"$"},

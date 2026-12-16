@@ -125,6 +125,23 @@ class RepoMapRoutes(NavCase):
             self.assertFalse(self._file(home).exists())
             self.assertEqual(fx.chain_records(home, TENANT_A, "kb.nav_repo_map_changed"), [])
 
+    def test_trailing_newline_or_whitespace_in_a_name_or_remote_is_422(self):
+        """`$` matches before a trailing newline: every pattern is anchored with \\Z, and a remote is never silently
+        stripped - "CorvinOS\\n" and "github.com/a/b\\n" are refused, nothing is stored."""
+        bodies = [{"repos": [{"name": "CorvinOS\n", "remotes": [], "kb": "corvin"}]},
+                  {"repos": [{"name": "CorvinOS", "remotes": ["https://github.com/a/b\n"], "kb": "corvin"}]},
+                  {"repos": [{"name": "CorvinOS", "remotes": ["github.com/a/b\n"], "kb": "corvin"}]},
+                  {"repos": [{"name": "CorvinOS", "remotes": [" github.com/a/b"], "kb": "corvin"}]},
+                  {"repos": [{"name": "CorvinOS", "remotes": ["github.com/a\n/b"], "kb": "corvin"}]},
+                  {"repos": [{"name": "CorvinOS", "remotes": [], "kb": "corvin\n"}]}]
+        with self.sandbox() as (clients, home):
+            for body in bodies:
+                with self.subTest(body=json.dumps(body)):
+                    self.assertEqual(self._put(clients, body).status_code, 422)
+            self.assertFalse(self._file(home).exists())
+            self.assertEqual(self._put(clients, {"repos": [{"name": "CorvinOS", "remotes": ["github.com/a/b"],
+                                                            "kb": "corvin"}]}).status_code, 200)
+
     def test_valid_put_is_audit_first_normalised_0600_and_the_chain_verifies(self):
         from forge import security_events  # noqa: PLC0415
 

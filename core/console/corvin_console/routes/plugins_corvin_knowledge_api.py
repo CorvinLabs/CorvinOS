@@ -93,19 +93,35 @@ class GraphTooLarge(ValueError):
     """A ``kb/graph`` file is larger than :data:`_GRAPH_MAX_BYTES`."""
 
 
+class JsonlRows(list):
+    """The rows of a graph file, plus ``bad_lines``: lines that were skipped because they were not valid UTF-8, not
+    JSON, too deeply nested to parse, or not an object."""
+
+    bad_lines = 0
+
+
 def _parse_jsonl(path: Path) -> List[Dict[str, Any]]:
-    rows: List[Dict[str, Any]] = []
-    with path.open("r", encoding="utf-8") as fh:
-        for line in fh:
-            line = line.strip()
-            if not line:
+    """Read BYTES and decode per line: one invalid UTF-8 byte or one pathologically nested line skips that line
+    (counted in ``bad_lines``) instead of failing every reader of the graph."""
+    rows = JsonlRows()
+    bad = 0
+    with path.open("rb") as fh:
+        for n, raw in enumerate(fh):
+            if n == 0 and raw.startswith(b"\xef\xbb\xbf"):
+                raw = raw[3:]                   # a UTF-8 BOM before the first line (an editor's save)
+            raw = raw.strip()
+            if not raw:
                 continue
             try:
-                row = json.loads(line)
-            except ValueError:
+                row = json.loads(raw.decode("utf-8"))
+            except (UnicodeDecodeError, ValueError, RecursionError):
+                bad += 1
                 continue
             if isinstance(row, dict):
                 rows.append(row)
+            else:
+                bad += 1
+    rows.bad_lines = bad
     return rows
 
 
@@ -420,6 +436,8 @@ def _split_frontmatter(text: str) -> tuple[Dict[str, Any], str, Optional[str]]:
     """``(meta, body, error)``. The frontmatter is text a project folder controls: it is parsed WITHOUT aliases
     (``core.projects.safe_yaml``, REVIEW-0066 M1) - an alias bomb of a few hundred bytes otherwise expands to hundreds of MB in
     the JSON response. Unreadable or refused frontmatter is shown as text (the whole document), with the reason."""
+    if text.startswith("\ufeff"):
+        text = text[1:]          # a UTF-8 BOM, as the engine's kb_lib.read_doc strips it
     if not text.startswith("---"):
         return {}, text, None
     parts = text.split("\n---", 1)

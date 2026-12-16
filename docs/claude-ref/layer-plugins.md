@@ -2771,7 +2771,13 @@ not text, any error while reading it) is skipped as `unreadable` — one bad row
 parent is used only when it is text (or a finite number below 10^18, converted safely); maps, lists, booleans, null,
 dates and huge integers are ignored, a single string longer than 2 048 characters is dropped and counted in
 `kb.capped`, and the whole construction of one entity's entry runs inside the per-row guard (`unreadable` on any
-error; a budget stop still ends the build). `kb.anchors` (and the audit field
+error; a budget stop still ends the build). The graph files are read as bytes and decoded per line (shared with `/graph` and `/doc`): a line that is
+not UTF-8, not JSON, too deeply nested or not an object is skipped (the anchor index counts it as `unreadable`), and a
+BOM before the first line is ignored; if the read fails anyway the index answers `graph_state: "error"`,
+`error_reason: "graph_unreadable"`, cached and recorded once per ETag. A UTF-8 BOM before an entity file's frontmatter
+is stripped (as the engine's `kb_lib.read_doc` does) - for the anchor index and for `/doc` alike. Every pattern of the
+repo map and the builder is anchored with `\Z` (`$` matches before a trailing newline), and a remote is never
+silently stripped: surrounding whitespace or a control character is 422. `kb.anchors` (and the audit field
 `anchors`) counts what is SERVED: `paths` + `docs` + `commits` + evidence call site/e2e test/commit — 0 when truncated. `project` is required (422 without; `corvin` = the tenant's own
 KB); a project this tenant does not have is 404 `no such project`; the KB path comes from the tenant's registry only.
 A project KB is indexed under its graph lock first, like `/graph`. Without a usable graph: 200 with `entities: []` and

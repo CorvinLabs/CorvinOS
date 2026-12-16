@@ -362,6 +362,72 @@ class AnchorsRoute(NavCase):
         for bad in ("attacker", "C:/x", "c:\\", "passwd", "a\\b", "x:y", "\x00"):
             self.assertNotIn(bad, json.dumps([e["paths"] + e["docs"] + [str(e["evidence"])] for e in body["entities"]]))
 
+    def test_bad_graph_lines_are_skipped_and_every_reader_survives(self):
+        """An invalid UTF-8 byte and a pathologically nested line in entities.jsonl: anchors, /graph and /doc all answer
+        200; the anchor index skips the two lines (unreadable) and records one build for three requests."""
+        kb = self._hostile_kb("bound-badlines")
+        with (kb.repo / "kb" / "graph" / "entities.jsonl").open("ab") as fh:
+            fh.write(b'{"id": "ADR-9301", "title": "bad \xff\xfe byte", "path": "decisions/x.md"}\n')
+            fh.write(b"[" * 200000 + b"]" * 200000 + b"\n")
+        with self.sandbox() as (clients, home), mock.patch.dict(os.environ, {"CORVIN_KB_REPO": str(kb.repo)}):
+            client = clients[TENANT_A][0]
+            rs = [self.anchors(client) for _ in range(3)]
+            graph = client.get(f"{URL}/graph", params={"project": "corvin"})
+            doc = client.get(f"{URL}/doc/{self.ids['base']['id']}", params={"project": "corvin"})
+            recs = fx.chain_records(home, TENANT_A, "kb.nav_index_built")
+        self.assertEqual([r.status_code for r in rs], [200] * 3, rs[0].text[:200])
+        body = rs[0].json()
+        assert_contract(self, body)
+        self.assertEqual(body["kb"]["entities"], 6)
+        self.assertEqual(body["kb"]["skipped_reasons"]["unreadable"], 2, body["kb"])
+        self.assertEqual(len(recs), 1)
+        self.assertEqual(graph.status_code, 200, graph.text[:200])
+        self.assertEqual(doc.status_code, 200, doc.text[:200])
+        self.assertEqual(doc.json()["entity"]["title"], "Navigation base decision")
+
+    def test_an_unreadable_graph_is_an_error_state_recorded_once(self):
+        """Backstop: whatever the graph read raises (beyond its size limit) ends as graph_state error /
+        graph_unreadable, cached for the ETag - three requests, one record."""
+        with self.sandbox() as (clients, home):
+            from corvin_console.routes import plugins_corvin_knowledge_api as kg  # noqa: PLC0415 - the sandbox's module
+
+            with mock.patch.object(kg, "_read_jsonl", side_effect=MemoryError("cannot parse")):
+                rs = [self.anchors(clients[TENANT_A][0]) for _ in range(3)]
+            recs = fx.chain_records(home, TENANT_A, "kb.nav_index_built")
+        self.assertEqual([r.status_code for r in rs], [200] * 3, rs[0].text[:200])
+        body = rs[0].json()
+        assert_contract(self, body)
+        self.assertEqual((body["kb"]["graph_state"], body["kb"]["error_reason"]), ("error", "graph_unreadable"))
+        self.assertEqual([x["details"]["outcome"] for x in recs], ["error"])
+
+    def test_an_entity_file_with_a_utf8_bom_keeps_its_anchors(self):
+        """A UTF-8 BOM before the frontmatter (Windows editors) is stripped as the engine does: anchors are served, in
+        place and after a move, and /doc shows the same frontmatter."""
+        kb = self._hostile_kb("bound-bom")
+        f = kb.file_of(self.ids["base"]["id"])
+        f.write_bytes(b"\xef\xbb\xbf" + f.read_bytes())
+        kb.index()
+        g = kb.repo / "kb" / "graph" / "entities.jsonl"
+        g.write_bytes(b"\xef\xbb\xbf" + g.read_bytes())        # and a BOM before the graph's first line
+        moved = self.tmp / f"bom-moved-{os.getpid()}"
+        shutil.copytree(kb.repo, moved, symlinks=True)
+        for where in (kb.repo, moved):
+            with self.subTest(kb=where.name), self.sandbox() as (clients, _home), \
+                    mock.patch.dict(os.environ, {"CORVIN_KB_REPO": str(where)}):
+                client = clients[TENANT_A][0]
+                body = self.anchors(client).json()
+                doc = client.get(f"{URL}/doc/{self.ids['base']['id']}", params={"project": "corvin"})
+                base = next(e for e in body["entities"] if e["id"] == self.ids["base"]["id"])
+                self.assertIn("core/plugins/", base["paths"])
+                self.assertEqual(base["former_ids"], ["ADR-0999"])
+                self.assertEqual(body["kb"]["skipped"], 0)
+                self.assertEqual(body["kb"]["entities"], 6)
+                if where == kb.repo:                       # /doc reads the graph's path, which names the original
+                    self.assertEqual(doc.status_code, 200, doc.text[:200])
+                    self.assertEqual(doc.json()["frontmatter"].get("former_ids", doc.json()["frontmatter"].get(
+                        "renumbered_from")), ["ADR-0999"])
+                    self.assertNotIn("\ufeff", doc.json()["markdown"])
+
     def test_an_older_builders_cache_is_not_served_while_the_lock_is_held(self):
         """With a build running, only a cache of the CURRENT builder may stand in; an older one is 503, never served."""
         with self.sandbox() as (clients, home):

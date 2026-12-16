@@ -52,9 +52,9 @@ MAX_REPO_MAP_BYTES = 64 * 1024
 MAX_REPOS = 64
 MAX_REMOTES = 16
 
-KB_KEY_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,27}$")
+KB_KEY_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,27}\Z")
 #: ADR-2351: the repo name of ``repo:<Repo>/...``
-REPO_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$")
+REPO_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,99}\Z")
 _REPO_PREFIX_RE = re.compile(r"^repo:([A-Za-z0-9][A-Za-z0-9._-]{0,99})/")
 _EVIDENCE_KEYS = ("call_site", "e2e_test", "commit", "repo")
 _REL_KEYS = ("implements", "depends_on", "supersedes")
@@ -330,17 +330,19 @@ def repo_map(tenant_id: str) -> Dict[str, Any]:
     return {"version": 1, "stored": False, "repos": repos}
 
 
-_SCHEME_RE = re.compile(r"^(?P<scheme>[A-Za-z][A-Za-z0-9+.-]*)://(?P<rest>.*)$")
-_HOST_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?(?::[0-9]{1,5})?$")
-_SEG_RE = re.compile(r"^[A-Za-z0-9._~-]{1,100}$")
+_SCHEME_RE = re.compile(r"^(?P<scheme>[A-Za-z][A-Za-z0-9+.-]*)://(?P<rest>.*)\Z", re.DOTALL)
+_HOST_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?(?::[0-9]{1,5})?\Z")
+_SEG_RE = re.compile(r"^[A-Za-z0-9._~-]{1,100}\Z")
 
 
 def normalise_remote(remote: str) -> str:
     """``host[:port]/owner/repo`` from a git remote: scheme and a trailing ``.git`` removed, host lower-cased. A remote
     with user information (``user@``, ``user:token@``, scp-style ``git@host:o/r``) is refused, never stored stripped."""
-    if not isinstance(remote, str) or not remote.strip() or len(remote) > 300:
+    if not isinstance(remote, str) or not remote or len(remote) > 300:
         raise RepoMapInvalid("a remote must be a non-empty text of at most 300 characters")
-    value = remote.strip()
+    if remote != remote.strip() or any(ord(c) < 0x20 or c == "\x7f" for c in remote):
+        raise RepoMapInvalid("a remote must not carry surrounding whitespace or control characters")
+    value = remote
     m = _SCHEME_RE.match(value)
     if m:
         if m.group("scheme").lower() not in ("https", "http", "ssh", "git"):
@@ -779,7 +781,7 @@ class _Locator:
 
 _NAME_ID_PREFIX = {"decision": "ADR", "concept": "CONCEPT", "idea": "IDEA", "plan": "PLAN", "review": "REVIEW",
                    "note": "NOTE", "initiative": "I", "epic": "E", "task": "T"}
-_ID_NUM_RE = re.compile(r"^([A-Z]+)-(\d+)$")
+_ID_NUM_RE = re.compile(r"^([A-Z]+)-(\d+)\Z")
 
 
 def _id_key(value: Any) -> Optional[Tuple[str, int]]:
@@ -978,15 +980,24 @@ def _payload(repo: Path, kb_key: str, anchor_repo: Optional[str], graph_state: s
              etag_value: str) -> Tuple[Dict[str, Any], Dict[str, int]]:
     from .routes import plugins_corvin_knowledge_api as kg  # noqa: PLC0415
 
+    graph_unreadable = False
+    bad_lines = 0
     try:
-        rows = [r for r in kg._read_jsonl(repo / "kb" / "graph" / "entities.jsonl") if (r.get("uid") or r.get("id"))]
+        raw_rows = kg._read_jsonl(repo / "kb" / "graph" / "entities.jsonl")
+        bad_lines = int(getattr(raw_rows, "bad_lines", 0) or 0)
+        rows = [r for r in raw_rows if (r.get("uid") or r.get("id"))]
     except kg.GraphTooLarge as exc:
         raise GraphTooLargeForNav(str(exc)) from None
+    except Exception as exc:  # noqa: BLE001 - backstop: a graph file no reader can parse is an error state, not a 500
+        log.warning("anchor index: entities.jsonl could not be read (%s)", type(exc).__name__)
+        rows, graph_unreadable = [], True
     root = repo.resolve(strict=True)
     ctx = _Build(repo, root)
     entities: List[Dict[str, Any]] = []
     skipped = 0
     reasons = {k: 0 for k in SKIP_REASONS}
+    reasons["unreadable"] += bad_lines             # graph lines that were not UTF-8 / JSON objects
+    skipped += bad_lines
     cap = _Capped()
     budget_exceeded: Optional[str] = None
     found: List[Tuple[Dict[str, Any], Dict[str, Any]]] = []
@@ -1026,14 +1037,16 @@ def _payload(repo: Path, kb_key: str, anchor_repo: Optional[str], graph_state: s
             skipped += 1
             reasons["unreadable"] += 1
     error_reason: Optional[str] = None
-    if budget_exceeded:
+    if graph_unreadable:
+        state, error_reason = "error", "graph_unreadable"
+    elif budget_exceeded:
         state, error_reason = "error", "budget_exceeded"
     elif graph_state != "ok":
         state = graph_state
     elif entities:
         state = "ok"
-    elif rows:
-        # rows exist but not one entity file could be read: never an innocent-looking empty index
+    elif rows or bad_lines:
+        # rows (or lines) exist but not one entity could be read: never an innocent-looking empty index
         state, error_reason = "error", "all_skipped"
     else:
         state = "empty"
