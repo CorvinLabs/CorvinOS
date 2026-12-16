@@ -68,20 +68,103 @@ Guards: `core/console/tests/test_profile_routes.py::ProfileLanguageProvenanceTes
 `corvin_operator/bridges/shared/js/test_disclosure_dispatcher.js` (card language from the profile),
 `core/console/tests/test_voice_summary_language.py::SummarizeRouteLanguageTests`.
 
-## Detection (`detect_language`)
+## Detection (`detect_language` / `detect_language_detail`, rewritten 2026-12-16)
 
-1. **Script-level** (`_detect_script_language`) — CJK, Hangul, Arabic, Hebrew, Cyrillic, Greek,
-   Thai, Devanagari. One character is definitive.
-2. **German diacritics** — a single `ä/ö/ü/ß` decides `de`, **provided German function words
-   are not outnumbered by English ones**. Evaluated *before* the minimum-length gate, because
-   `"äöüß"` is decisive in four characters. The guard is what keeps *"The Zürich office is
-   open"* English.
-3. **Function-word scoring** — needs ≥ 10 characters and ≥ `_MIN_WORD_HITS` (2) hits for the
-   winning language, which must strictly outscore the other. Two is the floor because two is
-   the smallest count that can express dominance (*"Das ist …"* / *"This is …"*); a floor of
-   three sent every short German sentence to the English fallback.
-4. **fr / es / it** single-word probes, only once German-vs-English was inconclusive.
-5. Otherwise the caller's `fallback`.
+`detect_language_detail(text)` returns `Detection(lang, basis, confidence)` or **None**;
+`detect_language(text, fallback)` is `detail.lang` or the caller's `fallback`.
+
+1. **Code does not count.** `strip_code` removes fenced and inline code, URLs and
+   ASCII identifier-shaped tokens (`snake_case`, `camelCase`, `dotted.names`, `call()`, paths).
+   A CJK sentence is one whitespace token and is never removed as an "identifier".
+2. **Dominance (the mixed-language rule).** Every script is measured in word units: a Latin word
+   is 1, a Han/kana character 0.6, a Hangul character 0.5, other alphabetic scripts 0.2–0.3 per
+   character. The script with the most units wins. A German question quoting `"你好世界"` stays
+   German; one Han character no longer flips a message to Chinese. Han + kana is Japanese once
+   kana are ≥ 10 % of the CJK characters, else `zh-Hans`.
+3. **Latin languages** (de/en/fr/es/it/pt/nl): function words + weighted diacritics (`äöüß`
+   1.5 → de, `ñ¿¡` → es, `œêîûëï` → fr, `ãõ` → pt, shared accents split). The winner needs ≥ 1.5
+   points and a strict lead; a 3+-word text with one function word and no competing evidence
+   decides at confidence 0.6 (*"And in English?"*). Below 10 Latin characters only diacritics count.
+4. Nothing decidable (empty, *"OK"*, numbers, code only, a tie) → **None**. There is no default
+   inside the detector; the caller's chain decides.
+
+## Voice summary language and voice (2026-12-16)
+
+**Module:** `core/console/corvin_console/voice_language.py` · **Table:**
+`corvin_operator/voice/scripts/tts_voice_table.py` · **Call sites:** `routes/voice.py`
+`_voice_tts_sync` (`POST /voice/tts`), `_voice_session_summary_text` (`POST /voice/session-summary`),
+`chat_language_decision` (automatic task/session recaps, owed-task marker), `_voice_plan`
+(`GET /voice/status` → `voice_plan`).
+
+The language a summary is MADE in (`summarize.py --output-language`, always passed; `--lang` is
+only the de/en template pivot: `de` for German, else `en`) and SPOKEN in is one decision, made on
+the server from the user's own words. The request's `lang` is only a hint: the chat page guesses
+it from the answer with a de/en regex, the IDE chat sends its UI language.
+
+| # | `source` | Step |
+|---|---|---|
+| 1 | `operator_pin` | the operator's `display_language` pin (row 1 above) |
+| 2 | `user_message` | the user turn the answer replies to (else the newest user turn); for a task recap the task's own message |
+| 3 | `recent_user_turns` | up to 6 earlier user turns, newest first |
+| 4 | `answer_text` | the answer text |
+| 5 | `caller_hint` | the request's `lang`, only when the caller sent one explicitly |
+| 6 | `configured_default` | the configured language (installer seed or pin) |
+| 7 | `last_resort` | **`en`** — the documented last resort, logged as a WARNING with every step's reason |
+
+System-generated text (the welcome greeting) is pre-localised: its own language decides
+(steps 4 → 5 → 6 → 7), never a pin. **The voice follows the spoken text:** when the text actually
+spoken is decidably in another language than decided (no summary → the raw answer; the
+summarizer's degraded near-verbatim fallback), that language picks the voice (`spoken_text`).
+
+**Observable, not audited.** `/voice/tts` answers `X-Corvin-Lang`, `X-Corvin-Lang-Source`,
+`X-Corvin-TTS-Provider`, `X-Corvin-TTS-Voice`, `X-Corvin-TTS-Model` (OpenAI) and
+`X-Corvin-TTS-Last-Resort` (only when it applied); recap metadata stores `lang`, `lang_source`,
+`voice` (listed by `GET /voice/task-summaries` / `/voice/summaries`). No existing audit event has
+a field for the language, so no audit record changed (a new one would need an ADR).
+
+### The language → voice table (`tts_voice_table.py`)
+
+One table for say.py (every surface) and the console's in-process OpenAI tier. Every edge voice
+was synthesised against the live service on 2026-12-16 (`pl-PL-AgnieszkaNeural` no longer exists →
+`pl-PL-ZofiaNeural`).
+
+| Language | OpenAI (voice · model order · accent hint) | edge-tts | Piper (offline) |
+|---|---|---|---|
+| de | nova · gpt-4o-mini-tts → tts-1 · "German … Germany" | de-DE-KatjaNeural | config.json / `de_DE-kerstin-low` |
+| en | shimmer · same · "English … the United States" | en-US-AriaNeural | `en_US-lessac-medium` |
+| zh-Hans | shimmer · same · "Mandarin Chinese … mainland China (Putonghua)" | zh-CN-XiaoxiaoNeural | `zh_CN-huayan-x_low` |
+| zh-Hant | shimmer · same · "Mandarin Chinese … Taiwan" | zh-TW-HsiaoChenNeural | — |
+| es / fr / ja | shimmer · same · per language | es-ES-ElviraNeural / fr-FR-DeniseNeural / ja-JP-NanamiNeural | `es_ES-sharvard-medium` / `fr_FR-siwis-medium` / — |
+| 24 more (ko ar ru hi it pt nl pl sv tr he cs da fi nb el ro hu th vi id ms uk) | shimmer · per language | the locale's neural voice | where `voice_models.PIPER_VOICES` has one |
+| any other | shimmer · "read it in the language it is written in" | **none — edge is skipped** | — |
+
+Model order on OpenAI's public endpoint with no operator model: `gpt-4o-mini-tts` (takes
+`instructions`) then `tts-1` when the key answers 400/404 for the newer model (same voice, same
+language; no reachability verdict). An operator-chosen base URL / Azure: `tts-1`;
+`CORVIN_TTS_OPENAI_MODEL`: that model alone (no `instructions` unless it is a `gpt-4o*` model).
+
+**Fallback order — the language never changes on the way down.** openai → edge → piper (or the
+operator's pinned provider first), each asked for the SAME language: edge without a voice for it
+is skipped (it used to read any unlisted language with `en-US-AriaNeural`); Piper without a model
+of exactly that language is skipped in the chain (and the model is requested in the background).
+**Documented last resort** (`tts_voice_table.LAST_RESORT = "piper-other-language"`): only when no
+provider could speak the language, any installed Piper model reads it; say.py prints
+`say.py: last_resort=piper-other-language` and the console answers `X-Corvin-TTS-Last-Resort`.
+Without any Piper model the reply stays text-only (`204`, `X-Corvin-Voice-Reason`).
+
+**Operator overrides keep their precedence:** `tts_voice_<lang>` / `tts_voice` (OpenAI voice),
+`CORVIN_EDGE_VOICE_<LANG>`, `CORVIN_PIPER_MODEL_<LANG>` / `config.json`, `CORVIN_TTS_PROVIDER` /
+the profile's `tts_provider`, `CORVIN_TTS_OPENAI_MODEL`, `CORVIN_TTS_LOCAL_ONLY` (unchanged).
+
+**First install.** No setup step: without a key the chain starts at edge-tts, which has a native
+neural voice for all 30 table languages; offline, Piper speaks the install language and fetches
+a missing language's model in the background. Settings → Voice shows **Voice for <language>**
+(`voice_plan`: provider order, voice, model, accent hint, which provider speaks, the last resort).
+
+Proof: `core/console/tests/test_voice_summary_native_language_e2e.py` (real `/voice/tts`,
+`/voice/session-summary`, `/voice/status`, recap pipelines; say.py's real chain in-process, only
+provider I/O and the summarizer LLM stood in; 46 tests, all failing on the tree before),
+`web-next/tests/unit/lib/voice-plan.test.ts`.
 
 ## Where the decision goes
 
@@ -117,6 +200,7 @@ a design intent, not a live guarantee.
 | `core/console/tests/test_language_resolution.py` | unit — console wrapper |
 | `core/console/tests/test_language_resolution_ws_e2e.py` | **real chat WebSocket route** → real `stream_turn` → real resolver |
 | `core/language/tests/test_language_live_e2e.py` | real `claude -p` turn (`@pytest.mark.live`, `CLAUDE_LIVE_E2E=1`) |
+| `core/console/tests/test_voice_summary_native_language_e2e.py` | **real `/voice/tts`, `/voice/session-summary`, `/voice/status`** + recap pipelines → voice-language chain → say.py chain (in-process) |
 
 ## Must NOT do
 
@@ -124,3 +208,6 @@ a design intent, not a live guarantee.
 * Treat an empty/whitespace profile value as a real setting.
 * Persist `language_context` into the session meta file — it is per-turn.
 * Make a resolver failure fatal to the turn.
+* Default a voice language silently — an undecidable step passes to the next one; only `last_resort` may pick `en`, and it logs.
+* Speak a summary in the de/en template pivot instead of its `--output-language`.
+* Give a provider a voice of another language before the last resort (no `en-US-AriaNeural` catch-all).

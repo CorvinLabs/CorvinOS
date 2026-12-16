@@ -422,10 +422,35 @@ class OfflineVoiceStatus(BaseModel):
     error: str | None = None
 
 
+class VoicePlanStep(BaseModel):
+    """One provider's choice for the plan's language (tts_voice_table.py)."""
+    provider: str
+    voice: str = ""
+    model: str = ""
+    accent_hint: bool = False
+    # True: a voice of this language; False: the provider has none (skipped);
+    # None: not known without trying (no offline voice reported).
+    native: bool | None = None
+    ready: bool = False
+
+
+class VoicePlan(BaseModel):
+    """Which voice speaks a language on this install, in chain order."""
+    lang: str
+    language: str = ""
+    # Where `lang` came from: query · operator_pin · configured_default · last_resort
+    source: str
+    # The provider expected to speak it ("" = none ready: the last resort applies)
+    speaks_with: str = ""
+    steps: list[VoicePlanStep] = Field(default_factory=list)
+    last_resort: str = ""
+
+
 class VoiceStatusResponse(BaseModel):
     stt: dict[str, ProviderStatus] = Field(default_factory=dict)
     tts: dict[str, ProviderStatus] = Field(default_factory=dict)
     offline_voice: OfflineVoiceStatus | None = None
+    voice_plan: VoicePlan | None = None
 
 
 def _safe_provider_status(name: str, info: dict) -> ProviderStatus:
@@ -453,6 +478,8 @@ def _safe_provider_status(name: str, info: dict) -> ProviderStatus:
 @router.get("/voice/status", response_model=VoiceStatusResponse)
 def voice_status(
     _rec: Annotated[session_auth.SessionRecord, Depends(require_session)],
+    lang: Annotated[str | None, Query(min_length=2, max_length=10,
+                                      pattern=r"^[a-zA-Z]{2,8}(-[a-zA-Z0-9]{1,8})*$")] = None,
 ) -> VoiceStatusResponse:
     """Per-provider STT/TTS readiness for the Voice settings page.
 
@@ -485,7 +512,60 @@ def voice_status(
         stt={name: _safe_provider_status(name, info) for name, info in stt_raw.items()},
         tts=tts,
         offline_voice=offline,
+        voice_plan=_voice_plan(lang, tts),
     )
+
+
+def _voice_plan(query_lang: str | None, tts: dict[str, ProviderStatus]) -> VoicePlan | None:
+    """The voice each provider would use for *query_lang* (default: the
+    operator's pin, else the configured language, else the last resort) and
+    which provider is expected to speak it. Introspection only: no synthesis.
+    Best-effort — a failure leaves the field out, never the status."""
+    try:
+        from .. import voice_language as _vl  # noqa: PLC0415
+        import tts_voice_table as _vt  # noqa: PLC0415
+        if query_lang and _vl.normalise(query_lang):
+            code, source = _vl.normalise(query_lang), "query"
+        else:
+            pin, default = _vl._profile_languages(_profile_module if _PROFILE_OK else None)
+            d = _vl.resolve(pin=pin, configured_default=default)
+            code, source = d.lang, d.source
+        base_url, _v, _m = _openai_tts_endpoint()
+        pinned_voice = _resolve_tts_voice(code) or ""
+        steps: list[VoicePlanStep] = []
+        for row in _vt.plan(code, pinned_model=_openai_tts_pinned_model(), base_url=base_url,
+                            voice_override=pinned_voice):
+            name = row["provider"]
+            st = tts.get(name)
+            step = VoicePlanStep(provider=name, voice=row["voice"], model=row["model"],
+                                 accent_hint=bool(row["accent_hint"]), native=row["native"],
+                                 ready=bool(st.ready) if st is not None else False)
+            if name == "edge":
+                env_voice = os.environ.get(f"CORVIN_EDGE_VOICE_{code.upper().replace('-', '_')}", "").strip()
+                if env_voice:
+                    step.voice, step.native = env_voice, True
+            if name == "piper":
+                model = None
+                if _say_module is not None:
+                    try:
+                        model = _say_module._piper_model_exact(code)
+                    except Exception:  # noqa: BLE001
+                        model = None
+                step.voice = model.stem if model is not None else ""
+                step.native = model is not None
+                step.ready = step.ready and model is not None
+            steps.append(step)
+        pinned = _resolve_tts_provider()
+        order = ([pinned] if pinned else []) + [p for p in _vt.AUTO_CHAIN if p != pinned]
+        by_name = {st.provider: st for st in steps}
+        speaks = next((p for p in order if p in by_name and by_name[p].ready
+                       and by_name[p].native is not False), "")
+        return VoicePlan(lang=code, language=_vt.language_name(code), source=source,
+                         speaks_with=speaks, steps=[by_name[p] for p in order if p in by_name],
+                         last_resort=_vt.LAST_RESORT)
+    except Exception:  # noqa: BLE001
+        _log.warning("voice plan failed", exc_info=True)
+        return None
 
 
 def _display_language() -> str:
@@ -898,7 +978,8 @@ def _tts_audience_block(lang: str) -> str:
         return ""
 
 
-def _summarize_for_speech(text: str, lang: str) -> str | None:
+def _summarize_for_speech(text: str, lang: str, *,
+                          output_lang: str | None = None) -> str | None:
     """Best-effort condensation of *text* into a real, faithful spoken
     summary (learnings/metaphor annex included, per the user's audience
     settings) via ``summarize.py`` — the SAME script the standalone
@@ -943,11 +1024,19 @@ def _summarize_for_speech(text: str, lang: str) -> str | None:
             # Fall through to raw text
             pass
 
-    # BUG-1.2 FIX: Smart-hybrid language resolution (User pref → Auto-detect → de fallback)
-    resolved_lang = _resolve_voice_output_language(cleaned_text)
+    # The caller's decision (voice_language.resolve_for_chat: the user's
+    # language through the documented chain) when it made one; the legacy
+    # resolution otherwise (pin → de/en detection → seed → de).
+    if output_lang:
+        from .. import voice_language as _vl  # noqa: PLC0415
+        resolved_lang = output_lang
+        pivot = _vl.summarizer_pivot(output_lang)
+    else:
+        resolved_lang = _resolve_voice_output_language(cleaned_text)
+        pivot = resolved_lang if resolved_lang in ("de", "en") else "de"
 
     cmd = [sys.executable, str(summarize_path),
-           "--lang", resolved_lang if resolved_lang in ("de", "en") else "de",
+           "--lang", pivot,
            "--max-chars", str(_TTS_SUMMARIZE_MAX_CHARS)]
     # The docstring above promised the annex "per the user's audience settings"
     # since this helper was written, but --audience was never actually passed:
@@ -974,7 +1063,8 @@ def _summarize_for_speech(text: str, lang: str) -> str | None:
     # detect) but the frontend passed an explicit non-de/en locale, honour that
     # so multi-language users don't regress to the pivot.
     out_lang = resolved_lang or "de"
-    if out_lang in ("de", "en") and lang and lang.split("-")[0] not in ("de", "en"):
+    if (not output_lang and out_lang in ("de", "en") and lang
+            and lang.split("-")[0] not in ("de", "en")):
         out_lang = lang
     cmd += ["--output-language", out_lang]
     try:
@@ -1285,6 +1375,20 @@ def _openai_tts_endpoint() -> "tuple[str, str, str]":
     return base_url, api_version, model
 
 
+def _openai_tts_pinned_model() -> str:
+    """The OpenAI TTS model the OPERATOR chose (``CORVIN_TTS_OPENAI_MODEL``), or "".
+
+    ``_openai_tts_endpoint`` answers ``tts-1`` when none is set (its callers
+    need a name for diagnostics); the model ORDER — the operator's pin alone,
+    else the table's per-language preference — needs to know whether one was
+    set at all (tts_voice_table.openai_models)."""
+    try:
+        import provider_keys as _pk  # noqa: PLC0415
+        return (_pk.resolve_by_env_var("CORVIN_TTS_OPENAI_MODEL") or "").strip()
+    except Exception:  # noqa: BLE001
+        return (os.environ.get("CORVIN_TTS_OPENAI_MODEL") or "").strip()
+
+
 def _openai_tts_base_url_rejected(base_url: str, tenant_id: str) -> "str | None":
     """Why this base URL must not be used, or None when it may be.
 
@@ -1330,7 +1434,8 @@ def _openai_tts_base_url_rejected(base_url: str, tenant_id: str) -> "str | None"
 
 
 def _try_openai_tts(text: str, lang: str, voice: "str | None",
-                    tenant_id: str = "_default") -> "bytes | None":
+                    tenant_id: str = "_default",
+                    chosen: "dict[str, str] | None" = None) -> "bytes | None":
     """Direct OpenAI TTS call, in-process. Returns audio bytes or None on failure.
 
     Mirrors ``adapter.py::_try_openai_tts`` (the messenger bridges' twin):
@@ -1346,6 +1451,14 @@ def _try_openai_tts(text: str, lang: str, voice: "str | None",
       voice — the caller (``_voice_tts_sync``) runs ``_summarize_for_speech`` and
       ``_resolve_tts_voice`` first, so this branch speaks exactly what the
       say.py chain would speak.
+
+    Voice, model and accent hint for *lang* come from
+    ``voice/scripts/tts_voice_table.py`` — the table say.py speaks from too:
+    the profile voice when it is a real OpenAI voice, else the table's voice
+    for the language; the operator's ``CORVIN_TTS_OPENAI_MODEL`` alone, else
+    ``gpt-4o-mini-tts`` (with the language/accent ``instructions``) then
+    ``tts-1`` when the key cannot use the newer model (HTTP 400/404). When
+    *chosen* is given it receives the voice and model that spoke.
 
     Best-effort only — any failure returns None and must never break TTS.
     """
@@ -1368,13 +1481,18 @@ def _try_openai_tts(text: str, lang: str, voice: "str | None",
     if not (key or "").strip():
         return None  # no key configured, skip to say.py
 
+    import tts_voice_table as _vt  # noqa: PLC0415 — voice/scripts, on sys.path
+
     # Honour the user's profile voice when it names a real OpenAI voice;
-    # anything else (edge/piper voice names, unset) falls back to "nova".
+    # anything else (edge/piper voice names, unset) takes the table's voice for
+    # the language (it was a fixed "nova" for every language before 2026-12-16).
     openai_voice = (voice or "").strip().lower()
     if openai_voice not in _OPENAI_TTS_VOICES:
-        openai_voice = "nova"
+        openai_voice = _vt.openai_voice(lang)
 
     base_url, api_version, model = _openai_tts_endpoint()
+    models = list(_vt.openai_models(_openai_tts_pinned_model(), base_url))
+    model = models[0]
     if base_url:
         reason = _openai_tts_base_url_rejected(base_url, tenant_id)
         if reason is not None:
@@ -1401,13 +1519,28 @@ def _try_openai_tts(text: str, lang: str, voice: "str | None",
                 api_key=key, timeout=_OPENAI_TTS_TIMEOUT_S, max_retries=0,
                 **({"base_url": base_url} if base_url else {}),
             )
-        response = client.audio.speech.create(
-            model=model,
-            voice=openai_voice,
-            input=text[:_TTS_PROVIDER_CHAR_LIMIT],  # OpenAI TTS-1 hard cap 4096
-            speed=1.0,
-        )
+        while True:
+            try:
+                response = client.audio.speech.create(
+                    model=model,
+                    voice=openai_voice,
+                    input=text[:_TTS_PROVIDER_CHAR_LIMIT],  # OpenAI TTS-1 hard cap 4096
+                    speed=1.0,
+                    **({"instructions": _vt.openai_instructions(lang)}
+                       if _vt.supports_instructions(model) else {}),
+                )
+                break
+            except Exception as e:  # noqa: BLE001
+                # This MODEL is not available to the key — same voice, same
+                # language, next model; not a verdict on the tier.
+                if (getattr(e, "status_code", None) in _vt.OPENAI_MODEL_RETRY_STATUSES
+                        and model != models[-1]):
+                    model = models[models.index(model) + 1]
+                    continue
+                raise
         _openai_tts_record_success()
+        if chosen is not None:
+            chosen.update({"voice": openai_voice, "model": model})
         return response.content
     except Exception as e:  # noqa: BLE001
         # WARNING once per process, DEBUG afterwards (V6). CONTENT-FREE:
@@ -1483,10 +1616,14 @@ def _say_env() -> dict[str, str]:
     # or the subprocess fallback silently contradicts the in-process branch.
     # Only set what the environment does not already carry (an explicit export
     # wins), and only after the console has validated it above.
+    # The MODEL travels only when the operator pinned one: otherwise say.py
+    # applies the same per-language model order (tts_voice_table) the
+    # in-process tier does — injecting the "tts-1" diagnostic default here
+    # would pin the subprocess to it.
     _base_url, _api_version, _model = _openai_tts_endpoint()
     for env_var, val in (("CORVIN_TTS_OPENAI_BASE_URL", _base_url),
                          ("CORVIN_TTS_OPENAI_API_VERSION", _api_version),
-                         ("CORVIN_TTS_OPENAI_MODEL", _model)):
+                         ("CORVIN_TTS_OPENAI_MODEL", _openai_tts_pinned_model())):
         if val and not (env.get(env_var) or "").strip():
             env[env_var] = val
 
@@ -1559,6 +1696,21 @@ def _say_provider(stderr: str) -> str:
     return f"say.py:{tier}" if tier in _SAY_TIERS else "say.py"
 
 
+_SAY_CHOICE_RE = re.compile(r"^say\.py: (voice|model|last_resort)=([A-Za-z0-9_.:-]{1,80})\s*$")
+
+
+def _say_choice(stderr: str) -> dict[str, str]:
+    """The voice / model / last-resort markers say.py printed for the tier that
+    spoke (``say.py: voice=…``). Content-free by say.py's contract; matched
+    against a closed shape because the values land in HTTP headers."""
+    out: dict[str, str] = {}
+    for line in (stderr or "").splitlines():
+        m = _SAY_CHOICE_RE.match(line.strip())
+        if m:
+            out[m.group(1)] = m.group(2)
+    return out
+
+
 def _cleanup_tts_tmp(out_path: "Path") -> None:
     """Unlink a say.py temp target AND its ``.wav`` sibling. Best-effort.
 
@@ -1576,15 +1728,27 @@ def _cleanup_tts_tmp(out_path: "Path") -> None:
 
 
 def _serve_tts_response(rec: session_auth.SessionRecord, body: TtsRequest,
-                        data: bytes, provider: str) -> Response:
-    """Format TTS response consistently (mime type detection, archiving, audit)."""
+                        data: bytes, provider: str,
+                        voice_meta: "dict[str, str] | None" = None) -> Response:
+    """Format TTS response consistently (mime type detection, archiving, audit).
+
+    *voice_meta* (``lang`` / ``lang_source`` / ``voice`` / ``model`` /
+    ``last_resort``) is the language decision and the voice that spoke it; it
+    rides on ``X-Corvin-Lang`` and the ``X-Corvin-Lang-Source`` /
+    ``X-Corvin-TTS-Voice`` / ``X-Corvin-TTS-Model`` / ``X-Corvin-TTS-Last-Resort``
+    headers so the choice is observable from outside the box."""
     mime = _detect_audio_mime(data)
     _voice_file = (_persist_turn_voice(rec.tenant_id, body.sid, body.text, data, mime)
                    if body.sid else None)
+    meta = voice_meta or {}
     _headers = {"Content-Length": str(len(data)),
-                "X-Corvin-Lang": body.lang,
+                "X-Corvin-Lang": meta.get("lang") or body.lang,
                 "X-Corvin-TTS-Format": mime,
                 "X-Corvin-TTS-Provider": provider}
+    for key, header in (("lang_source", "X-Corvin-Lang-Source"), ("voice", "X-Corvin-TTS-Voice"),
+                        ("model", "X-Corvin-TTS-Model"), ("last_resort", "X-Corvin-TTS-Last-Resort")):
+        if meta.get(key):
+            _headers[header] = str(meta[key]).encode("latin-1", "replace").decode("latin-1")
     if _voice_file:
         _headers["X-Corvin-Voice-File"] = _voice_file
 
@@ -1722,6 +1886,13 @@ def _voice_tts_sync(
     # exact bug the 2026-07-24 unconditional-summarization fix eliminated
     # (caught by test_voice_tts_speaks_the_summary_not_the_raw_text, which
     # constructs a sid-less TtsRequest for an ordinary long answer).
+    # The language the summary is MADE and SPOKEN in — one decision, from the
+    # user's own words, through the documented chain (voice_language.py). The
+    # request's `lang` is only the caller's hint (step 5): the chat page guesses
+    # it from the answer with a de/en regex, the IDE sends its UI language.
+    # System text (the welcome greeting) is pre-localised and never re-written,
+    # so its own language decides.
+    _decision = _voice_tts_language(body, rec)
     if body.system_generated:
         _raw = " ".join((body.text or "").split())
         tts_text = _cut_at_sentence_boundary(
@@ -1733,7 +1904,7 @@ def _voice_tts_sync(
         # last-ditch case where summarize.py could not run at all (spawn failure);
         # even then we must not read the whole answer word-for-word, so it is bounded
         # to a spoken size here rather than clamped only at the 4096 provider limit.
-        _summary = _summarize_for_speech(body.text, body.lang)
+        _summary = _summarize_for_speech(body.text, body.lang, output_lang=_decision.lang)
         if _summary:
             # The bug the live report described: this was a bare
             # `_summary[:_TTS_PROVIDER_CHAR_LIMIT]`, so an oversized LLM summary
@@ -1752,17 +1923,23 @@ def _voice_tts_sync(
     # with a hardcoded "nova" voice, ignoring a pinned tts_provider (a piper pin
     # still went to OpenAI's cloud) and ignoring CORVIN_TTS_LOCAL_ONLY (an L35
     # violation under EU local-only deployments).
+    # The voice must match the text it reads: when what is spoken is in another
+    # language than decided (summarize.py's degraded near-verbatim fallback, or
+    # no summary at all), the SPOKEN text's own language picks the voice.
+    lang, lang_source = _spoken_language(tts_text, _decision)
     provider = _resolve_tts_provider()
-    voice = _resolve_tts_voice(body.lang)
+    voice = _resolve_tts_voice(lang)
 
     # In-process OpenAI only when the resolved provider IS OpenAI: an explicit
     # "openai" pin, or no pin at all — say.py's auto-chain leads with openai, so
     # with a key configured this is the same tier without the fork overhead.
     # Any other pin (piper, edge) must reach say.py untouched.
     if provider in (None, "openai"):
-        _tts_data = _try_openai_tts(tts_text, body.lang, voice, rec.tenant_id)
+        _chosen: dict[str, str] = {}
+        _tts_data = _try_openai_tts(tts_text, lang, voice, rec.tenant_id, chosen=_chosen)
         if _tts_data is not None:
-            return _serve_tts_response(rec, body, _tts_data, "openai")
+            return _serve_tts_response(rec, body, _tts_data, "openai",
+                                       {"lang": lang, "lang_source": lang_source, **_chosen})
 
     # Fallback: say.py (openai, edge-tts, piper, or degraded)
     say_path = _VOICE_SCRIPTS / "say.py"
@@ -1775,7 +1952,7 @@ def _voice_tts_sync(
         out_path = Path(fh.name)
 
     try:
-        cmd = _say_cmd(out_path, tts_text, body.lang)
+        cmd = _say_cmd(out_path, tts_text, lang)
         proc = subprocess.run(
             # say.py takes the text on ARGV (Unicode-safe on Windows), so only the
             # DECODE side matters here — but it matters: `text=True` alone decodes
@@ -1823,7 +2000,40 @@ def _voice_tts_sync(
     finally:
         _cleanup_tts_tmp(out_path)
 
-    return _serve_tts_response(rec, body, data, _say_provider(proc.stderr))
+    return _serve_tts_response(rec, body, data, _say_provider(proc.stderr),
+                               {"lang": lang, "lang_source": lang_source,
+                                **_say_choice(proc.stderr)})
+
+
+def _voice_tts_language(body: TtsRequest, rec: session_auth.SessionRecord):
+    """The voice_language decision for one /voice/tts request."""
+    from .. import voice_language as _vl  # noqa: PLC0415
+    hint = body.lang if "lang" in body.model_fields_set else ""
+    profile = _profile_module if _PROFILE_OK else None
+    if body.system_generated:
+        # Pre-localised system text is spoken as written: its own language
+        # first, never re-decided by a pin or the chat's turns.
+        pin_default = _vl._profile_languages(profile)
+        return _vl.resolve(answer_text=body.text, caller_hint=hint,
+                           configured_default=pin_default[1] or pin_default[0])
+    return _vl.resolve_for_chat(tenant_id=rec.tenant_id, sid=body.sid, answer_text=body.text,
+                                caller_hint=hint, profile_module=profile)
+
+
+def _spoken_language(text: str, decision) -> "tuple[str, str]":
+    """(language, source) for the voice: the decision, unless the text actually
+    being spoken is decidably in another language (then that one, source
+    ``spoken_text``) — a German voice never reads Chinese text."""
+    from .. import voice_language as _vl  # noqa: PLC0415
+    from core.language import detect_language_detail  # noqa: PLC0415
+    found = detect_language_detail(text or "")
+    if found is not None:
+        spoken = _vl.normalise(found.lang)
+        if spoken and spoken.split("-")[0] != decision.lang.split("-")[0]:
+            _log.info("voice_tts: spoken text is %s, not the decided %s — the voice follows the text",
+                      spoken, decision.lang)
+            return spoken, "spoken_text"
+    return decision.lang, decision.source
 
 
 # ── Session recap — a spoken recap of a WHOLE session, not one turn ─────────
@@ -1990,16 +2200,25 @@ def _voice_session_summary_text(
     # TTS voice selection. Collapsing body.lang itself to de/en here (as this
     # endpoint used to) silently spoke every zh-Hans/fr/ja session recap in
     # German — the templates' own hardcoded language (found 2026-07-16).
-    lang = body.lang if body.lang in ("de", "en") else "de"
+    # 2026-12-16: the recap's language is the CHAT's (voice_language chain:
+    # pin → the user's turns → … → explicit last resort); the page's `lang` is
+    # only the caller's hint. It is passed as --output-language always and the
+    # recap is spoken in it (see _voice_session_summary_tts).
+    from .. import voice_language as _vl  # noqa: PLC0415
+    _decision = _vl.resolve_for_chat(
+        tenant_id=rec.tenant_id, sid=body.sid,
+        caller_hint=body.lang if "lang" in body.model_fields_set else "",
+        profile_module=_profile_module if _PROFILE_OK else None)
+    out_lang = _decision.lang
+    lang = _vl.summarizer_pivot(out_lang)
     angle = random.choice(_SESSION_RECAP_ANGLES_DE if lang == "de" else _SESSION_RECAP_ANGLES_EN)
 
     cmd = [sys.executable, str(summarize_path),
            "--session-recap-mode",
            "--lang", lang,
            "--max-chars", str(_SESSION_RECAP_MAX_CHARS),
-           "--angle", angle]
-    if body.lang and body.lang not in ("de", "en"):
-        cmd += ["--output-language", body.lang]
+           "--angle", angle,
+           "--output-language", out_lang]
     try:
         proc = subprocess.run(
             cmd,
@@ -2035,7 +2254,7 @@ def _voice_session_summary_text(
         )
         return Response(status_code=http_status.HTTP_204_NO_CONTENT)
 
-    return proc.stdout.strip()[:_TTS_PROVIDER_CHAR_LIMIT], lang
+    return proc.stdout.strip()[:_TTS_PROVIDER_CHAR_LIMIT], out_lang
 
 
 def _voice_session_summary_tts(
@@ -2047,9 +2266,9 @@ def _voice_session_summary_tts(
     with tempfile.NamedTemporaryFile(prefix="corvin_tts_", suffix=".opus", delete=False) as fh:
         out_path = Path(fh.name)
     try:
-        # body.lang, not the de/en-collapsed `lang` above: _say_cmd resolves the
-        # TTS voice from the real locale (same as voice_tts's own _say_cmd call).
-        cmd2 = _say_cmd(out_path, recap_text, body.lang)
+        # The recap's own language (the chat's, decided in
+        # _voice_session_summary_text) — never the de/en template pivot.
+        cmd2 = _say_cmd(out_path, recap_text, lang)
         proc2 = subprocess.run(cmd2, capture_output=True, text=True,
                                encoding="utf-8", errors="replace",
                                env=_say_env(),
@@ -2173,31 +2392,24 @@ def should_auto_generate_session_summary(tenant_id: str, sid: str, turn_count: i
 
 
 def chat_language(tenant_id: str, sid: str) -> str:
-    """The language an AUTOMATIC recap of this chat is made in: the language
-    the backend resolved for the chat's latest turn (``language_context`` on
-    the persisted turn — the user's own language, or the operator's pin), else
-    the profile's configured language (operator pin or installer seed), else
-    English. Until 2026-10-21 every automatic session/task recap was German
-    regardless — measured on a fresh ``en`` install: German summaries of an
-    English-configured chat."""
-    from .. import chat_runtime as _cr  # noqa: PLC0415 — avoid import cycle at module load
-    try:
-        for turn in reversed(_cr.read_turns(tenant_id, sid, limit=20)):
-            ctx = turn.get("language_context") or {}
-            lang = str(ctx.get("resolved_lang") or "").strip()
-            if lang:
-                return lang
-    except Exception:  # noqa: BLE001 — the language is advisory, never a reason to skip the recap
-        _log.debug("chat language lookup failed for %s:%s", tenant_id, sid, exc_info=True)
-    if _PROFILE_OK and _profile_module is not None:
-        try:
-            default = getattr(_profile_module, "display_language_default",
-                              lambda: _profile_module.load().get("display_language"))()
-            if default:
-                return str(default)
-        except Exception:  # noqa: BLE001
-            pass
-    return "en"
+    """The language an AUTOMATIC recap of this chat is made AND spoken in — see
+    :func:`chat_language_decision` for the chain and its source."""
+    return chat_language_decision(tenant_id, sid).lang
+
+
+def chat_language_decision(tenant_id: str, sid: str, *, user_text: str = "",
+                           answer_text: str = ""):
+    """voice_language's documented chain for a chat: operator pin → the user's
+    message (*user_text*, else the newest user turn) → earlier user turns → the
+    answer → the configured language (installer seed or pin) → the explicit last
+    resort ``en``. History: until 2026-10-21 every automatic recap was German;
+    until 2026-12-16 the turn's stored ``language_context`` decided, and any
+    language other than de/en was then collapsed to German text AND a German
+    voice (measured: zh/es/fr/ja task recaps in German)."""
+    from .. import voice_language as _vl  # noqa: PLC0415
+    return _vl.resolve_for_chat(tenant_id=tenant_id, sid=sid, user_text=user_text,
+                                answer_text=answer_text,
+                                profile_module=_profile_module if _PROFILE_OK else None)
 
 
 def generate_and_persist_session_summary(
@@ -2222,7 +2434,11 @@ def generate_and_persist_session_summary(
     sess = _cr.get_session(tenant_id, sid)
     if sess is None:
         return _session_summary_failed(tenant_id, sid, "no-session")
-    lang = lang or chat_language(tenant_id, sid)
+    if lang:
+        lang_source = "caller"
+    else:
+        _decision = chat_language_decision(tenant_id, sid)
+        lang, lang_source = _decision.lang, _decision.source
 
     try:
         # Same voice-axis metering as the on-demand route — see its call for
@@ -2242,16 +2458,19 @@ def generate_and_persist_session_summary(
     if not summarize_path.exists():
         return _session_summary_failed(tenant_id, sid, "summarize-missing")
 
-    resolved_lang = lang if lang in ("de", "en") else "de"
+    # The pivot (de/en) only picks summarize.py's instruction templates; the
+    # recap is MADE in `lang` (--output-language, always) and SPOKEN in it. It
+    # used to be spoken in the pivot: a Chinese recap read by the German voice.
+    from .. import voice_language as _vl  # noqa: PLC0415
+    pivot = _vl.summarizer_pivot(lang)
     angle = random.choice(
-        _SESSION_RECAP_ANGLES_DE if resolved_lang == "de" else _SESSION_RECAP_ANGLES_EN)
+        _SESSION_RECAP_ANGLES_DE if pivot == "de" else _SESSION_RECAP_ANGLES_EN)
     cmd = [sys.executable, str(summarize_path),
            "--session-recap-mode",
-           "--lang", resolved_lang,
+           "--lang", pivot,
            "--max-chars", str(_SESSION_RECAP_MAX_CHARS),
-           "--angle", angle]
-    if lang and lang not in ("de", "en"):
-        cmd += ["--output-language", lang]
+           "--angle", angle,
+           "--output-language", lang]
     try:
         proc = subprocess.run(
             cmd, input=transcript, capture_output=True, text=True,
@@ -2268,7 +2487,7 @@ def generate_and_persist_session_summary(
     with tempfile.NamedTemporaryFile(prefix="corvin_tts_", suffix=".opus", delete=False) as fh:
         out_path = Path(fh.name)
     try:
-        cmd2 = _say_cmd(out_path, recap_text, resolved_lang)
+        cmd2 = _say_cmd(out_path, recap_text, lang)
         proc2 = subprocess.run(cmd2, capture_output=True, text=True,
                                encoding="utf-8", errors="replace", env=_say_env(),
                                timeout=_tts_timeout_for(recap_text))
@@ -2309,6 +2528,8 @@ def generate_and_persist_session_summary(
             "tenant_id": tenant_id,
             "created_at": time.time(),
             "lang": lang,
+            "lang_source": lang_source,
+            "voice": _say_choice(proc2.stderr).get("voice", ""),
             "text": recap_text,
             "mime": mime,
             "audio_file": audio_name,
@@ -2414,6 +2635,8 @@ def list_session_summaries(tenant_id: str) -> "list[dict[str, Any]]":
             "title": sess.title or "Untitled chat",
             "created_at": meta.get("created_at"),
             "lang": meta.get("lang"),
+            "lang_source": meta.get("lang_source"),
+            "voice": meta.get("voice"),
             "text": meta.get("text", ""),
             "audio_url": (
                 f"/v1/console/chat/sessions/{sess.sid}/workdir/"
@@ -2509,7 +2732,8 @@ def owe_task_summary(tenant_id: str, sid: str, task_id: str, *,
             "answer_text": answer_text[:_MARKER_ANSWER_CLIP],
             # The chat's language at completion, so a retry after a restart
             # speaks the same language the turn was in.
-            "lang": lang or chat_language(tenant_id, sid),
+            "lang": lang or chat_language_decision(
+                tenant_id, sid, user_text=user_text, answer_text=answer_text).lang,
         })
     except OSError:
         _log.warning("task summary marker failed for %s:%s/%s", tenant_id, sid, task_id,
@@ -2611,8 +2835,17 @@ def generate_and_persist_task_summary(
         return False
 
     ddir = _task_summary_dir(tenant_id, sid)
-    lang = lang or chat_language(tenant_id, sid)
-    resolved_lang = lang if lang in ("de", "en") else "de"
+    if lang:
+        lang_source = "caller"
+    else:
+        _decision = chat_language_decision(tenant_id, sid, user_text=user_text,
+                                           answer_text=answer_text)
+        lang, lang_source = _decision.lang, _decision.source
+    # summarize.py's --lang is only the de/en template pivot; the recap is MADE
+    # (--output-language) and SPOKEN in `lang`. Until 2026-12-16 every non-de/en
+    # chat got a German recap read by the German voice.
+    from .. import voice_language as _vl  # noqa: PLC0415
+    resolved_lang = _vl.summarizer_pivot(lang)
     # A retry after a TTS failure already has its text: do not pay for it twice.
     recap_text = _persisted_task_text(ddir, task_id)
     if not recap_text:
@@ -2629,7 +2862,8 @@ def generate_and_persist_task_summary(
                "--session-recap-mode",
                "--lang", resolved_lang,
                "--max-chars", str(_SESSION_RECAP_MAX_CHARS),
-               "--angle", angle]
+               "--angle", angle,
+               "--output-language", lang]
         try:
             proc = subprocess.run(
                 cmd, input=transcript, capture_output=True, text=True,
@@ -2646,7 +2880,8 @@ def generate_and_persist_task_summary(
         _write_task_meta(ddir, task_id, {
             "sid": sid, "tenant_id": tenant_id, "task_id": task_id,
             "created_at": time.time(), "completed_at": completed_at,
-            "lang": resolved_lang, "text": recap_text, "mime": None, "audio_file": None,
+            "lang": lang, "lang_source": lang_source, "text": recap_text,
+            "mime": None, "audio_file": None,
         })
     except OSError:
         _log.warning("task summary text persist failed for %s:%s/%s",
@@ -2655,7 +2890,7 @@ def generate_and_persist_task_summary(
     with tempfile.NamedTemporaryFile(prefix="corvin_tts_", suffix=".opus", delete=False) as fh:
         out_path = Path(fh.name)
     try:
-        proc2 = subprocess.run(_say_cmd(out_path, recap_text, resolved_lang),
+        proc2 = subprocess.run(_say_cmd(out_path, recap_text, lang),
                                capture_output=True, text=True,
                                encoding="utf-8", errors="replace", env=_say_env(),
                                timeout=_tts_timeout_for(recap_text))
@@ -2687,7 +2922,9 @@ def generate_and_persist_task_summary(
             "task_id": task_id,
             "created_at": time.time(),
             "completed_at": completed_at,
-            "lang": resolved_lang,
+            "lang": lang,
+            "lang_source": lang_source,
+            "voice": _say_choice(proc2.stderr).get("voice", ""),
             "text": recap_text,
             "mime": mime,
             "audio_file": audio_name,
@@ -2737,6 +2974,10 @@ def list_task_summaries(tenant_id: str, sid: str | None = None) -> list[dict[str
                 # Falls back to created_at for summaries made before the field existed.
                 "completed_at": meta.get("completed_at") or meta.get("created_at"),
                 "lang": meta.get("lang"),
+                # Where the language came from and the voice that read it
+                # (voice_language chain; absent on summaries made before 2026-12-16).
+                "lang_source": meta.get("lang_source"),
+                "voice": meta.get("voice"),
                 "text": meta.get("text", ""),
                 # None = the text exists but its audio is still owed (TTS failed).
                 "audio_url": (

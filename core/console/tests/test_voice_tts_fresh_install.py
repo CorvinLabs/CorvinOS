@@ -212,7 +212,10 @@ def test_a_plain_OPENAI_API_KEY_is_enough_to_synthesize(fresh_install) -> None:
 
     assert len(fresh_install.calls) == 1
     call = fresh_install.calls[0]
-    assert call["model"] == "tts-1", f"fresh install requested model {call['model']!r}"
+    # 2026-12-16 (ADR-2354): with no model pinned, the public endpoint is asked for
+    # gpt-4o-mini-tts first, with the language's native-accent instruction.
+    assert call["model"] == "gpt-4o-mini-tts", f"fresh install requested model {call['model']!r}"
+    assert "German" in call.get("instructions", ""), call
     assert call["input"] == "Kurzer Test."
     assert call["voice"] in V._OPENAI_TTS_VOICES, (
         f"voice {call['voice']!r} is not an OpenAI voice name; the SDK rejects it "

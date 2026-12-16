@@ -94,14 +94,14 @@ def test_voice_tts_sync_cuts_an_oversized_summary_at_a_sentence_boundary(monkeyp
     oversized_summary = first_sentence + long_tail
     assert len(oversized_summary) > V._TTS_PROVIDER_CHAR_LIMIT
 
-    monkeypatch.setattr(V, "_summarize_for_speech", lambda text, lang: oversized_summary)
+    monkeypatch.setattr(V, "_summarize_for_speech", lambda text, lang, **kw: oversized_summary)
     monkeypatch.setattr(V, "_resolve_tts_provider", lambda: "openai")
     monkeypatch.setattr(V, "_resolve_tts_voice", lambda lang: None)
     monkeypatch.setattr(V.console_audit, "action_performed", lambda **k: None)
 
     captured = {}
 
-    def _fake_try_openai_tts(text, lang, voice, tenant_id=None):
+    def _fake_try_openai_tts(text, lang, voice, tenant_id=None, chosen=None):
         captured["text"] = text
         return b"OggS" + b"\x00" * 16
 

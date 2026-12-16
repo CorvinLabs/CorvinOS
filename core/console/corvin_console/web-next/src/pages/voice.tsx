@@ -33,8 +33,16 @@ import {
   type AudienceFields,
   type IdentityFields,
   type OfflineVoiceStatus,
+  type VoicePlan,
   type VoiceProviderStatus,
 } from "@/lib/api";
+import {
+  PLAN_PROVIDER_LABELS,
+  planHeadline,
+  planSourceText,
+  planStepDetail,
+  planStepState,
+} from "@/lib/voice-plan";
 import { useAuth } from "@/lib/auth";
 import { HelpTooltip } from "@/components/ui/help-tooltip";
 
@@ -885,12 +893,58 @@ export function VoiceStatusPanel() {
                 onChanged={() => void statusQ.refetch()}
               />
             )}
+            {statusQ.data.voice_plan && <VoicePlanRow plan={statusQ.data.voice_plan} />}
             <ProviderStatusGroup title="Speech-to-text" labels={STT_LABELS} rows={statusQ.data.stt} />
             <ProviderStatusGroup title="Text-to-speech" labels={TTS_LABELS} rows={statusQ.data.tts} />
           </>
         )}
       </CardContent>
     </Card>
+  );
+}
+
+// Which voice speaks the user's language, in the order the server tries them.
+function VoicePlanRow({ plan }: { plan: VoicePlan }) {
+  const language = plan.language || plan.lang;
+  const source = planSourceText(plan);
+  return (
+    <div data-testid="voice-plan">
+      <h3 className="text-xs font-semibold text-muted-foreground mb-1.5">Voice for {language}</h3>
+      <p className="text-sm mb-1">{planHeadline(plan)}</p>
+      {source && <p className="text-xs text-muted-foreground mb-1.5">{source}</p>}
+      <div className="space-y-1.5">
+        {plan.steps.map((step) => {
+          const state = planStepState(plan, step);
+          return (
+            <div
+              key={step.provider}
+              className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border/60 bg-muted/20 px-3 py-2"
+            >
+              <div className="flex items-center gap-2 min-w-0">
+                {state === "speaks" || state === "ready" ? (
+                  <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-500" />
+                ) : (
+                  <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-500" />
+                )}
+                <span className="text-sm font-medium truncate">
+                  {PLAN_PROVIDER_LABELS[step.provider] ?? step.provider}
+                </span>
+                {state === "speaks" && (
+                  <Badge variant="ok" className="text-[10px] shrink-0">speaks</Badge>
+                )}
+                {state === "no-voice" && (
+                  <Badge variant="warn" className="text-[10px] shrink-0">skipped</Badge>
+                )}
+                {state === "not-ready" && (
+                  <Badge variant="warn" className="text-[10px] shrink-0">not ready</Badge>
+                )}
+              </div>
+              <span className="text-xs text-muted-foreground truncate">{planStepDetail(plan, step)}</span>
+            </div>
+          );
+        })}
+      </div>
+    </div>
   );
 }
 

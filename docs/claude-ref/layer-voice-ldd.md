@@ -750,7 +750,7 @@ way to address. Three settings, resolved by `_openai_tts_endpoint()`:
 | Setting | Default | Why it must be configurable |
 |---|---|---|
 | `CORVIN_TTS_OPENAI_BASE_URL` (then `OPENAI_BASE_URL`) | `""` → the SDK default, so an unconfigured install is byte-identical to before | the approved endpoint is per-organisation |
-| `CORVIN_TTS_OPENAI_MODEL` | `tts-1` | on Azure the model IS the operator-chosen **deployment name**; `tts-1` cannot address it |
+| `CORVIN_TTS_OPENAI_MODEL` | unset → per language from `tts_voice_table.openai_models()`: `gpt-4o-mini-tts` (with an accent `instructions` hint) then `tts-1` on the public endpoint, `tts-1` alone on a custom base URL (2026-12-16; it was a flat `tts-1`) | on Azure the model IS the operator-chosen **deployment name**; `tts-1` cannot address it. A set value is used alone and is the only model value `_say_env` hands to say.py |
 | `CORVIN_TTS_OPENAI_API_VERSION` | `2024-05-01-preview` | Azure retires data-plane versions on its own schedule |
 
 Four things here are load-bearing:
@@ -1320,6 +1320,13 @@ exact matches never spawn. `POST /voice/summarize` without `lang` follows the te
 `tests/e2e/fresh_system/test_fresh_voice_summary_live.py::test_summarize_without_a_language_follows_the_text`.
 
 ### Automatic recaps speak the chat's language (2026-10-21)
+
+> **Superseded 2026-12-16** — `chat_language` now walks the voice-language chain
+> (`corvin_console/voice_language.py`, documented in
+> [voice-language-priority.md](voice-language-priority.md) § Voice summary language and voice);
+> the de/en template is only the summarizer's `--lang` pivot, every recap passes
+> `--output-language` and is SPOKEN in that language (before: zh/es/fr/ja recaps were made in
+> German and read by the German voice). The paragraph below is the 2026-10-21 state.
 
 `generate_and_persist_session_summary` and `generate_and_persist_task_summary` (and the owed-task
 marker) take `lang=None` and resolve it through `routes/voice.py::chat_language(tenant_id, sid)`:
