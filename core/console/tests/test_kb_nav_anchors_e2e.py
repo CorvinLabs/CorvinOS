@@ -184,6 +184,9 @@ class AnchorsRoute(NavCase):
         self.assertEqual(again.status_code, 200)
         self.assertEqual(again.content, r.content)
         self.assertEqual([x["details"]["outcome"] for x in recs], ["truncated"])
+        # anchors counts what is SERVED - none once the lists are dropped - in the payload and in the audit record
+        self.assertEqual(body["kb"]["anchors"], 0)
+        self.assertEqual(recs[0]["details"]["anchors"], 0)
 
     def test_an_index_too_large_even_truncated_is_413_once(self):
         """Still above the limit without its lists: 413, recorded once, and the next request is 413 from the cache."""
@@ -217,6 +220,75 @@ class AnchorsRoute(NavCase):
         self.assertNotEqual(r.headers["etag"], old_tag)
         self.assertEqual(r.json()["kb"]["entities"], 6)
         assert_contract(self, r.json())
+
+    def _concurrent(self, clients, kb_nav_index, started):
+        """(slow build response, second response, seconds the second one took) - the second request arrives while
+        the first one's build is running."""
+        import httpx  # noqa: PLC0415
+
+        tc = clients[TENANT_A][0]
+        app, cookies = tc.app, dict(tc.cookies)
+
+        async def run():
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver",
+                                         cookies=cookies) as ac:
+                slow = asyncio.create_task(ac.get(f"{URL}/anchors", params={"project": "corvin"}))
+                deadline = time.monotonic() + 30
+                while not started.is_set():
+                    if time.monotonic() > deadline or slow.done():
+                        raise AssertionError("the build never started")
+                    await asyncio.sleep(0.01)
+                t0 = time.perf_counter()
+                second = await ac.get(f"{URL}/anchors", params={"project": "corvin"})
+                took = time.perf_counter() - t0
+                return await slow, second, took
+
+        return asyncio.run(run())
+
+    def _slow_payload(self, kb_nav_index, started):
+        real = kb_nav_index._payload
+
+        def slow(*a, **k):
+            started.set()
+            time.sleep(1.5)
+            return real(*a, **k)
+
+        patcher = mock.patch.object(kb_nav_index, "_payload", side_effect=slow)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_a_request_during_a_build_without_a_cache_is_503_at_once(self):
+        """A second request does not wait on the build lock (no parked worker thread): 503 + Retry-After at once."""
+        started = threading.Event()
+        with self.sandbox() as (clients, _home):
+            from corvin_console import kb_nav_index  # noqa: PLC0415 - the sandbox's module
+
+            self._slow_payload(kb_nav_index, started)
+            built, second, took = self._concurrent(clients, kb_nav_index, started)
+        self.assertEqual(built.status_code, 200)
+        self.assertEqual(second.status_code, 503, second.text)
+        self.assertEqual(second.headers.get("retry-after"), "5")
+        self.assertLess(took, 0.5)
+
+    def test_a_request_during_a_rebuild_gets_the_earlier_index_at_once(self):
+        kb = fx.Kb(self.tmp / f"bound-stale-{os.getpid()}", self.bound.engine)
+        shutil.copytree(self.bound.repo, kb.repo, symlinks=True)
+        kb.index()
+        started = threading.Event()
+        with self.sandbox() as (clients, _home), mock.patch.dict(os.environ, {"CORVIN_KB_REPO": str(kb.repo)}):
+            from corvin_console import kb_nav_index  # noqa: PLC0415 - the sandbox's module
+
+            old = self.anchors(clients[TENANT_A][0])
+            time.sleep(0.01)
+            kb.set_fields(self.ids["base"]["id"], paths=["core/rebuilt.py"])
+            kb.index()
+            self._slow_payload(kb_nav_index, started)
+            built, second, took = self._concurrent(clients, kb_nav_index, started)
+        self.assertEqual(second.status_code, 200, second.text[:200])
+        self.assertEqual(second.headers["etag"], old.headers["etag"])
+        self.assertEqual(second.content, old.content)
+        self.assertNotEqual(built.headers["etag"], old.headers["etag"])
+        self.assertLess(took, 0.5)
 
     def test_the_event_loop_stays_free_during_a_build(self):
         """A build that takes 1.5 s runs in a worker thread: /config answers meanwhile within 100 ms."""

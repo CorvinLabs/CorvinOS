@@ -510,7 +510,21 @@ def _rels(meta: Dict[str, Any], cap: Optional[_Capped] = None) -> Dict[str, List
 
 
 #: why an entity row was skipped - a closed set, counted per build and served as ``kb.skipped_reasons``
-SKIP_REASONS = ("no_path", "not_found", "outside_kb", "not_markdown", "too_large", "unreadable", "frontmatter")
+SKIP_REASONS = ("no_path", "not_found", "outside_kb", "not_markdown", "too_large", "unreadable", "frontmatter",
+                "duplicate")
+#: a build stops (``graph_state: "error"``, ``error_reason: "budget_exceeded"``, recorded once, cached for its ETag) when
+#: it has read more than this many bytes of entity files or run longer than this many seconds. The operator KB (2 153
+#: entities) reads ~25 MB in ~1.2 s.
+BUILD_BYTES_BUDGET = 256 * 1024 * 1024
+BUILD_TIME_BUDGET_S = 30.0
+
+
+class BuildBudgetExceeded(RuntimeError):
+    """A build read more than :data:`BUILD_BYTES_BUDGET` bytes or ran longer than :data:`BUILD_TIME_BUDGET_S`."""
+
+
+class BuildInProgress(RuntimeError):
+    """Another request is building this index and no earlier index is cached (HTTP 503, Retry-After)."""
 #: at most this many trailing parts of a stored absolute path are tried against the served root
 _MAX_SUFFIX_PARTS = 16
 _WIN_ABS_RE = re.compile(r"^[A-Za-z]:[\\/]|^\\\\")
@@ -547,23 +561,24 @@ class _Locator:
         self.old_root: Optional[Tuple[str, ...]] = None
 
     def candidates(self, raw: str):
-        """Yields ``(path, mapped, old_root_if_accepted)``."""
+        """Yields ``(path, kind, old_root_if_accepted)``; kind = ``direct`` | ``old_root`` | ``suffix``. ``old_root``
+        is only ever set from a row whose uid or frontmatter id matched (see :func:`_read_meta`)."""
         absolute, parts = _path_parts(raw)
         if not absolute:
             if parts:
-                yield (self.root if ".." in parts else self.repo).joinpath(*parts), False, None
+                yield (self.root if ".." in parts else self.repo).joinpath(*parts), "direct", None
             return
         for base in (self.repo, self.root):                # already under the served KB
             bparts = _path_parts(str(base))[1]
             if parts[:len(bparts)] == bparts:
-                yield base.joinpath(*parts[len(bparts):]), False, None
+                yield base.joinpath(*parts[len(bparts):]), "direct", None
                 return
         tried: set = set()
         if self.old_root is not None and parts[:len(self.old_root)] == self.old_root:
             rest = parts[len(self.old_root):]
             if rest and ".." not in rest:
                 tried.add(rest)
-                yield self.root.joinpath(*rest), True, None
+                yield self.root.joinpath(*rest), "old_root", None
         n = len(parts)
         for i in range(max(0, n - _MAX_SUFFIX_PARTS), n):  # longest suffix first; never the empty one
             rest = parts[i:]
@@ -571,7 +586,7 @@ class _Locator:
                 continue
             cand = self.root.joinpath(*rest)
             if os.path.lexists(cand):
-                yield cand, True, parts[:i]
+                yield cand, "suffix", parts[:i]
 
 
 _NAME_ID_PREFIX = {"decision": "ADR", "concept": "CONCEPT", "idea": "IDEA", "plan": "PLAN", "review": "REVIEW",
@@ -596,70 +611,120 @@ def _id_from_name(name: str, type_: str) -> Optional[Tuple[str, int]]:
     return (pre, int(m.group(1))) if m else None
 
 
-def _same_entity(meta: Dict[str, Any], row: Dict[str, Any], target: Path) -> bool:
-    """Whether the mapped file *target* is the row's entity: the uid when the row has one; else the frontmatter id;
-    else - a legacy file without an id in its frontmatter - the id its file name gives (the engine's rule)."""
+def _identity(meta: Dict[str, Any], row: Dict[str, Any], target: Path) -> Optional[str]:
+    """How the mapped file *target* is known to be the row's entity: ``"strong"`` (the uid, or - for a row without
+    uid - the frontmatter id), ``"name"`` (a legacy file without an id: only the id its file name gives, which every
+    file of that name shares), or None (another entity)."""
     if row.get("uid"):
-        return str(meta.get("uid") or "") == str(row["uid"])
+        return "strong" if str(meta.get("uid") or "") == str(row["uid"]) else None
     want = _id_key(row.get("id"))
     if want is None:
-        return False
+        return None
     if meta.get("id"):
-        return _id_key(meta.get("id")) == want
-    return _id_from_name(target.name, str(row.get("type") or "")) == want
+        return "strong" if _id_key(meta.get("id")) == want else None
+    return "name" if _id_from_name(target.name, str(row.get("type") or "")) == want else None
 
 
-def _read_file(repo_root: Path, target: Path) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
-    """The frontmatter of *target* under ``load_document``'s rules, or ``(None, reason)``."""
+class _Build:
+    """State of one build: the locator, a parse memo (each resolved file is read and parsed at most once), the files
+    already given to an entity (one entity per file) and the work budget."""
+
+    def __init__(self, repo: Path, root: Path) -> None:
+        self.root = root
+        self.loc = _Locator(repo, root)
+        self.memo: Dict[Path, Tuple[Optional[Dict[str, Any]], Optional[str]]] = {}
+        self.used: set = set()
+        self.bytes_left = BUILD_BYTES_BUDGET
+        self.deadline = time.monotonic() + BUILD_TIME_BUDGET_S
+
+    def charge(self, n: int) -> None:
+        self.bytes_left -= n
+        if self.bytes_left < 0 or time.monotonic() > self.deadline:
+            raise BuildBudgetExceeded("the anchor index build exceeded its work budget")
+
+
+def _read_file(ctx: "_Build", target: Path) -> Tuple[Optional[Dict[str, Any]], Optional[str], Optional[Path]]:
+    """``(frontmatter, None, resolved)`` of *target* under ``load_document``'s rules, or ``(None, reason, resolved)``.
+    A resolved file is parsed at most once per build (memo)."""
     from .routes import plugins_corvin_knowledge_api as kg  # noqa: PLC0415 - shared reader rules
 
     try:
         resolved = target.resolve(strict=True)
     except (OSError, RuntimeError):
-        return None, "not_found"
-    if not resolved.is_relative_to(repo_root):
-        return None, "outside_kb"
-    if resolved.suffix != ".md" or not resolved.is_file():
-        return None, "not_markdown"
-    try:
-        if resolved.stat().st_size > kg._DOC_MAX_BYTES:
-            return None, "too_large"
-        text = resolved.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
-        return None, "unreadable"
-    meta, _body, err = kg._split_frontmatter(text)
-    if err:
-        return None, "frontmatter"
-    return meta, None
+        return None, "not_found", None
+    if resolved in ctx.memo:
+        meta, why = ctx.memo[resolved]
+        return meta, why, resolved
+    if not resolved.is_relative_to(ctx.root):
+        out: Tuple[Optional[Dict[str, Any]], Optional[str]] = (None, "outside_kb")
+    elif resolved.suffix != ".md" or not resolved.is_file():
+        out = (None, "not_markdown")
+    else:
+        try:
+            size = resolved.stat().st_size
+            if size > kg._DOC_MAX_BYTES:
+                out = (None, "too_large")
+            else:
+                ctx.charge(size)
+                text = resolved.read_text(encoding="utf-8")
+                meta, _body, err = kg._split_frontmatter(text)
+                out = (None, "frontmatter") if err else (meta, None)
+        except (OSError, UnicodeDecodeError):
+            out = (None, "unreadable")
+    ctx.memo[resolved] = out
+    return out[0], out[1], resolved
 
 
-def _read_meta(repo_root: Path, row: Dict[str, Any], locator: Optional[_Locator] = None
-               ) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
-    """``(frontmatter, None)`` of the row's entity file, or ``(None, reason)`` (skipped)."""
+#: _read_meta's answer for a legacy row (no uid, no frontmatter id) found only by the free suffix search: it is retried
+#: after the other rows, through the index-time root that a uid/id-verified row fixed - or counted ``outside_kb``
+_DEFER = "defer"
+
+
+def _read_meta(ctx: "_Build", row: Dict[str, Any], *, retry: bool = False
+               ) -> Tuple[Optional[Dict[str, Any]], Optional[str], Optional[Path]]:
+    """``(frontmatter, None, file)`` of the row's entity file, or ``(None, reason, None)`` (skipped / deferred)."""
     raw_path = row.get("path")
     if not raw_path or not isinstance(raw_path, str):
-        return None, "no_path"
-    loc = locator or _Locator(repo_root, repo_root)
+        return None, "no_path", None
+    loc = ctx.loc
     reason: Optional[str] = None
-    for target, mapped, inferred_root in loc.candidates(raw_path):
-        meta, why = _read_file(repo_root, target)
+    deferred = False
+    for target, kind, inferred_root in loc.candidates(raw_path):
+        if retry and kind == "suffix":
+            continue                                   # a retry may only use the verified index-time root
+        if kind == "direct":
+            try:
+                res = target.resolve(strict=True)
+            except (OSError, RuntimeError):
+                res = None
+            if res is not None and res in ctx.used:
+                return None, "duplicate", None         # one entity per file: never parsed again
+            meta, why, resolved = _read_file(ctx, target)
+            return (meta, None, resolved) if meta is not None else (None, why, None)
+        meta, why, resolved = _read_file(ctx, target)
         if meta is None:
             reason = reason or why
-            if not mapped:
-                return None, why
             continue
-        if mapped and not _same_entity(meta, row, target):
+        if resolved in ctx.used:
+            continue
+        ident = _identity(meta, row, target)
+        if ident is None:
             continue                                   # same file name, another entity: never served as this row
-        if inferred_root is not None and loc.old_root is None:
+        if ident == "name" and kind != "old_root":
+            deferred = True                            # a name alone proves nothing outside the verified root
+            continue
+        if ident == "strong" and inferred_root is not None and loc.old_root is None:
             loc.old_root = inferred_root
-        return meta, None
+        return meta, None, resolved
+    if deferred and not retry:
+        return None, _DEFER, None
     # nothing under the served root is this entity: a stored path that exists is a file OUTSIDE the KB
     try:
         if os.path.lexists(raw_path):
-            return None, "outside_kb"
+            return None, "outside_kb", None
     except (OSError, ValueError):
         pass
-    return None, reason if reason in ("too_large", "unreadable", "frontmatter", "not_markdown") else "not_found"
+    return None, reason if reason in ("too_large", "unreadable", "frontmatter", "not_markdown") else "not_found", None
 
 
 def _payload(repo: Path, kb_key: str, anchor_repo: Optional[str], graph_state: str,
@@ -668,17 +733,38 @@ def _payload(repo: Path, kb_key: str, anchor_repo: Optional[str], graph_state: s
 
     rows = [r for r in kg._read_jsonl(repo / "kb" / "graph" / "entities.jsonl") if (r.get("uid") or r.get("id"))]
     root = repo.resolve(strict=True)
-    locator = _Locator(repo, root)
+    ctx = _Build(repo, root)
     entities: List[Dict[str, Any]] = []
-    skipped = anchors = 0
+    skipped = 0
     reasons = {k: 0 for k in SKIP_REASONS}
     cap = _Capped()
-    for row in rows:
-        meta, why = _read_meta(root, row, locator)
-        if meta is None:
-            skipped += 1
-            reasons[why or "unreadable"] += 1
-            continue
+    budget_exceeded = False
+    found: List[Tuple[Dict[str, Any], Dict[str, Any]]] = []
+    deferred: List[Dict[str, Any]] = []
+    try:
+        for row in rows:
+            meta, why, resolved = _read_meta(ctx, row)
+            if why == _DEFER:
+                deferred.append(row)
+                continue
+            if meta is None:
+                skipped += 1
+                reasons[why or "unreadable"] += 1
+                continue
+            ctx.used.add(resolved)
+            found.append((row, meta))
+        for row in deferred:
+            meta, why, resolved = _read_meta(ctx, row, retry=True)
+            if meta is None:
+                skipped += 1
+                reasons[why or "outside_kb"] += 1
+                continue
+            ctx.used.add(resolved)
+            found.append((row, meta))
+    except BuildBudgetExceeded:
+        budget_exceeded = True
+        found = []
+    for row, meta in found:
         ev = _evidence(meta)
         ent = {
             "key": row.get("uid") or row.get("id"),
@@ -695,22 +781,24 @@ def _payload(repo: Path, kb_key: str, anchor_repo: Optional[str], graph_state: s
             "parent": (_strings(meta.get("epic")) or _strings(meta.get("initiative")) or [None])[0],
             "rels": _rels(meta, cap),
         }
-        anchors += len(ent["paths"]) + len(ent["docs"]) + len(ent["commits"])
-        if ev:
-            anchors += sum(1 for k in ("call_site", "e2e_test", "commit") if ev[k])
         entities.append(ent)
-    if graph_state != "ok":
+    error_reason: Optional[str] = None
+    if budget_exceeded:
+        state, error_reason = "error", "budget_exceeded"
+    elif graph_state != "ok":
         state = graph_state
     elif entities:
         state = "ok"
-    else:
+    elif rows:
         # rows exist but not one entity file could be read: never an innocent-looking empty index
-        state = "error" if rows else "empty"
+        state, error_reason = "error", "all_skipped"
+    else:
+        state = "empty"
     payload: Dict[str, Any] = {
         "kb": {"project": kb_key, "anchor_repo": anchor_repo, "graph_state": state,
                "built_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-               "entities": len(entities), "anchors": anchors, "skipped": skipped, "skipped_reasons": reasons,
-               "capped": cap.dropped},
+               "entities": len(entities), "anchors": _served_anchors(entities), "skipped": skipped,
+               "skipped_reasons": reasons, "capped": cap.dropped, "error_reason": error_reason},
         "etag": etag_value,
         "truncated": False,
         "entities": entities,
@@ -721,9 +809,22 @@ def _payload(repo: Path, kb_key: str, anchor_repo: Optional[str], graph_state: s
             ent["paths"], ent["docs"], ent["commits"], ent["evidence"] = [], [], [], None
             ent["former_ids"] = []
             ent["rels"] = {k: [] for k in _REL_KEYS}
+        payload["kb"]["anchors"] = _served_anchors(entities)         # what is served: 0 once the lists are dropped
         if _size(payload) > MAX_PAYLOAD_BYTES:
             raise PayloadTooLarge(f"the anchor index stays above {MAX_PAYLOAD_BYTES} bytes without its anchor lists")
-    return payload, {"entities": len(entities), "anchors": anchors, "skipped": skipped, "all_skipped": bool(rows) and not entities}
+    return payload, {"entities": len(entities), "anchors": payload["kb"]["anchors"], "skipped": skipped,
+                     "all_skipped": error_reason is not None}
+
+
+def _served_anchors(entities: List[Dict[str, Any]]) -> int:
+    """paths + docs + commits + the evidence call site, e2e test and commit that are SERVED."""
+    n = 0
+    for ent in entities:
+        n += len(ent["paths"]) + len(ent["docs"]) + len(ent["commits"])
+        ev = ent.get("evidence")
+        if ev:
+            n += sum(1 for k in ("call_site", "e2e_test", "commit") if ev.get(k))
+    return n
 
 
 def _size(payload: Dict[str, Any]) -> int:
@@ -800,7 +901,7 @@ def build(tenant_id: str, project: str) -> Dict[str, Any]:
 def _empty(kb_key: str, state: str) -> Dict[str, Any]:
     return {"kb": {"project": kb_key, "anchor_repo": None, "graph_state": state, "built_at": None,
                    "entities": 0, "anchors": 0, "skipped": 0, "skipped_reasons": {k: 0 for k in SKIP_REASONS},
-                   "capped": 0},
+                   "capped": 0, "error_reason": None},
             "etag": None, "truncated": False, "entities": []}
 
 
@@ -827,10 +928,20 @@ def serve(tenant_id: str, project: str, if_none_match: Optional[str] = None) -> 
     tag = etag(repo, project, map_bytes)
     if _etag_matches(if_none_match, tag):
         return 304, tag, None
-    with _build_lock(tenant_id, project):
+    lock = _build_lock(tenant_id, project)
+    if not lock.acquire(blocking=False):
+        # another request is building: never park a worker thread on the lock - serve the earlier index (its own
+        # ETag, so the client revalidates later) or ask the client to retry
+        c = cached(tenant_id, project)
+        if c is not None and isinstance(c.get("payload"), dict):
+            return 200, c["etag"], c["payload"]
+        raise BuildInProgress("the anchor index of this knowledge base is being built")
+    try:
         c = cached(tenant_id, project)
         if c is not None and c["etag"] == tag:
             if c.get("too_large"):
                 raise PayloadTooLarge("the anchor index of this knowledge base is too large to serve")
             return 200, tag, c["payload"]
         return 200, tag, _build_and_store(tenant_id, project, repo, state, tag, map_bytes)
+    finally:
+        lock.release()

@@ -2744,13 +2744,19 @@ served. `kb index` stores ABSOLUTE paths of the folder it ran in, so a copied or
 served one: a stored path under the served root is used as is, otherwise the index-time root is inferred once from the
 longest trailing part of a stored path that exists under the served root and every row is mapped by its relative part
 (`_Locator`; when that inferred root misses, the suffix search runs again). A MAPPED candidate counts only when its
-frontmatter names the same entity as the row (uid, else id) — a row whose file lies outside the KB is never served with
-an in-KB file that merely shares its name; it is counted `outside_kb`. Every candidate then passes the same containment
+frontmatter names the same entity as the row (uid, else frontmatter id) — a row whose file lies outside the KB is never
+served with an in-KB file that merely shares its name; it is counted `outside_kb`. A legacy file without uid and id is
+matched only by the id its file name gives, and only through the index-time root a uid/id-verified row fixed (such rows
+are retried after the others; never through the free suffix search). Each resolved file is read and parsed at most
+once per build and gives at most one entity (further rows: `duplicate`). Every candidate then passes the same containment
 rules (a symlink out is still refused). An unreadable or
 escaping file is counted in `kb.skipped`, never fatal, with its reason in `kb.skipped_reasons` (`no_path`, `not_found`,
-`outside_kb`, `not_markdown`, `too_large`, `unreadable`, `frontmatter`); a graph with rows of which NONE could be read
-answers `graph_state: "error"` (cached like any build, audit outcome `error`) instead of an empty-looking index. `kb.anchors` counts the served
-`paths` + `docs` + `commits` + evidence files/commit. `project` is required (422 without; `corvin` = the tenant's own
+`outside_kb`, `not_markdown`, `too_large`, `unreadable`, `frontmatter`, `duplicate`); a graph with rows of which NONE
+could be read answers `graph_state: "error"`, `error_reason: "all_skipped"` (cached like any build, audit outcome
+`error`) instead of an empty-looking index. A build that reads more than 256 MiB of entity files or runs longer than
+30 s stops: `graph_state: "error"`, `error_reason: "budget_exceeded"`, no entities, recorded once and cached for that
+ETag. `kb.anchors` (and the audit field
+`anchors`) counts what is SERVED: `paths` + `docs` + `commits` + evidence call site/e2e test/commit — 0 when truncated. `project` is required (422 without; `corvin` = the tenant's own
 KB); a project this tenant does not have is 404 `no such project`; the KB path comes from the tenant's registry only.
 A project KB is indexed under its graph lock first, like `/graph`. Without a usable graph: 200 with `entities: []` and
 `graph_state` `missing`/`error` (no ETag, nothing cached, nothing recorded). A graph file above 32 MB: 413. Each
@@ -2763,7 +2769,9 @@ remembered in the cache for that ETag (no rebuild per request). The cache read l
 relations.jsonl, sha256 of the stored repo map)` — never from frontmatter, so a hand edit shows after the next
 `kb index`. The builder version (`BUILDER_VERSION`, now `nav2`) is bumped whenever the derivation or the payload shape
 changes, so an older cache is never served; clients must accept any `nav<N>` prefix. `If-None-Match` equal (also weak or in a list) → 304, no body. A build happens only on a request whose ETag
-differs from the cached one — never on a timer — under one lock per (tenant, KB), in `asyncio.to_thread`. The cache is
+differs from the cached one — never on a timer — under one lock per (tenant, KB), in `asyncio.to_thread`. A request
+that finds the lock taken never waits on it (no parked worker thread): it gets the earlier cached index with its own
+ETag, or 503 with `Retry-After: 5` when none exists. The cache is
 `<tenant_home>/global/ide_nav/<kb_key>/anchors.json` (`mkstemp` + `os.replace`, `0o600`; a linked `ide_nav` or
 `<kb_key>` folder is refused and the build is served uncached). Derived and deletable; L36 erasure removes it with the
 tenant home. Measured 2026-12-16 on a copy of the operator KB (2 153 entities, 7 828 anchors): build 1.18–1.26 s,

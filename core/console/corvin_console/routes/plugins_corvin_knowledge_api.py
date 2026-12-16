@@ -537,6 +537,9 @@ async def get_anchors(request: Request, session: Any = Depends(require_session),
         raise HTTPException(status_code=413, detail=f"the knowledge graph is too large to read: {exc}") from None
     except kb_nav_index.PayloadTooLarge:
         raise HTTPException(status_code=413, detail="the anchor index of this knowledge base is too large to serve") from None
+    except kb_nav_index.BuildInProgress:
+        raise HTTPException(status_code=503, detail="the anchor index is being built; retry shortly",
+                            headers={"Retry-After": "5"}) from None
     headers = {"Cache-Control": "private, no-cache"}
     if tag:
         headers["ETag"] = tag

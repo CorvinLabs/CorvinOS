@@ -191,6 +191,75 @@ class AnchorIndexBuilder(NavCase):
         self.assertEqual(payload["kb"]["skipped_reasons"]["outside_kb"], 1, payload["kb"])
         self.assertEqual(payload["kb"]["skipped"], 1)
 
+    def test_a_legacy_row_from_another_source_root_is_not_served_by_its_file_name(self):
+        """Same id and same legacy file name on both sides (no uid, no frontmatter id): the row whose file lies outside
+        the KB is never served with the in-KB file - also when it comes FIRST in the graph."""
+        kb = fx.Kb(self.tmp / f"bound-legacy2-{os.getpid()}", self.bound.engine)
+        shutil.copytree(self.bound.repo, kb.repo, symlinks=True)
+        (kb.repo / "decisions" / "0466-x.md").write_text("---\ntitle: in-KB\npaths: [inkb/only.py]\n---\nb\n",
+                                                         encoding="utf-8")
+        kb.index()
+        other = self.tmp / f"OtherRoot-{os.getpid()}" / "decisions"
+        other.mkdir(parents=True)
+        (other / "0466-x.md").write_text("---\ntitle: other source\npaths: [other/thing.py]\n---\nb\n", encoding="utf-8")
+        p = kb.repo / "kb" / "graph" / "entities.jsonl"
+        alien = json.dumps({"uid": None, "id": "ADR-0466", "type": "decision", "title": "other source",
+                            "status": "accepted", "path": str(other / "0466-x.md")}) + "\n"
+        p.write_text(alien + p.read_text(encoding="utf-8"), encoding="utf-8")       # the outside row FIRST
+        with self.sandbox() as (_c, _h), mock.patch.dict(os.environ, {"CORVIN_KB_REPO": str(kb.repo)}):
+            from corvin_console import kb_nav_index  # noqa: PLC0415 - the sandbox's module
+
+            payload = kb_nav_index.build(TENANT_A, "corvin")
+        legacy = [e for e in payload["entities"] if e["id"] == "ADR-0466"]
+        self.assertEqual([(e["title"], e["paths"]) for e in legacy], [("in-KB", ["inkb/only.py"])])
+        self.assertEqual(payload["kb"]["skipped_reasons"]["outside_kb"], 1, payload["kb"])
+        self.assertNotIn("other source", json.dumps(payload))
+
+    def test_one_file_named_by_many_rows_is_parsed_once(self):
+        """Ten rows naming one ~480 KB file of 44 000 paths: parsed once, served once, the rest counted duplicate."""
+        kb = fx.Kb(self.tmp / f"bound-dup-{os.getpid()}", self.bound.engine)
+        shutil.copytree(self.bound.repo, kb.repo, symlinks=True)
+        f = kb.file_of(self.ids["concept"]["id"])
+        text = f.read_text(encoding="utf-8")
+        f.write_text(text.replace('paths: ["core/console/tests/**"]\n',
+                                  "paths:\n" + "".join(f"  - p{i}\n" for i in range(44000)), 1), encoding="utf-8")
+        kb.index()
+        p = kb.repo / "kb" / "graph" / "entities.jsonl"
+        rows = [json.loads(x) for x in p.read_text(encoding="utf-8").splitlines() if x.strip()]
+        concept = next(r for r in rows if r["id"] == self.ids["concept"]["id"])
+        p.write_text("".join(json.dumps(r) + "\n" for r in rows + [concept] * 9), encoding="utf-8")
+        with self.sandbox() as (_c, _h), mock.patch.dict(os.environ, {"CORVIN_KB_REPO": str(kb.repo)}):
+            from corvin_console import kb_nav_index  # noqa: PLC0415 - the sandbox's module
+
+            t0 = time.perf_counter()
+            payload = kb_nav_index.build(TENANT_A, "corvin")
+            took = time.perf_counter() - t0
+        print(f"\n10 rows on one big file: {took:.2f} s")
+        self.assertEqual([e["id"] for e in payload["entities"]].count(self.ids["concept"]["id"]), 1)
+        self.assertEqual(payload["kb"]["skipped_reasons"]["duplicate"], 9)
+        self.assertLess(took, 4.0)
+
+    def test_a_build_over_its_work_budget_ends_in_error_once(self):
+        """Above the byte budget the build stops: graph_state error / budget_exceeded, no entities, recorded once and
+        cached for its ETag (the next request is not a new build)."""
+        kb = fx.Kb(self.tmp / f"bound-budget-{os.getpid()}", self.bound.engine)
+        shutil.copytree(self.bound.repo, kb.repo, symlinks=True)
+        kb.index()
+        with self.sandbox() as (clients, home), mock.patch.dict(os.environ, {"CORVIN_KB_REPO": str(kb.repo)}):
+            from corvin_console import kb_nav_index  # noqa: PLC0415 - the sandbox's module
+
+            with mock.patch.object(kb_nav_index, "BUILD_BYTES_BUDGET", 400):
+                client = clients[TENANT_A][0]
+                first, second = self.anchors(client), self.anchors(client)
+            recs = fx.chain_records(home, TENANT_A, "kb.nav_index_built")
+        for r in (first, second):
+            self.assertEqual(r.status_code, 200, r.text[:200])
+            body = r.json()
+            self.assertEqual((body["kb"]["graph_state"], body["kb"]["error_reason"]), ("error", "budget_exceeded"))
+            self.assertEqual(body["entities"], [])
+        self.assertEqual(first.headers["etag"], second.headers["etag"])
+        self.assertEqual([x["details"]["outcome"] for x in recs], ["error"])
+
     def test_a_missed_inferred_root_falls_back_to_the_suffix_search(self):
         """Rows indexed under two different folders: once the first row fixes the inferred root, a row under that root
         whose relative part does not exist here is still found by its shorter suffix."""
