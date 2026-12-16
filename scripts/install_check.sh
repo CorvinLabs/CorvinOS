@@ -325,7 +325,7 @@ _ck_unit() {  # _ck_unit NAME ID FLAG [expect_home]
 }
 
 # ── autostart (the console must come back at boot / login on its own) ───────
-# Operator rule: there is no opt-out in the installer (ADR-2349).
+# Operator rule: there is no opt-out in the installer (ADR-2350).
 # Linux: systemd user unit, enabled (WantedBy=default.target) + linger, so it starts at
 #        BOOT without a login; no systemd user session: an XDG autostart entry (login).
 # macOS: LaunchAgent with RunAtLoad + KeepAlive, not disabled, loaded (starts at LOGIN).

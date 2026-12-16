@@ -264,7 +264,7 @@ def test_shim_passes_portable_forms(tmp_path):
     assert res.rc == 0 and "Darwin x86_64" in res.out, res.out
 
 
-# --------------------------------------------------------------------------- autostart (ADR-2349): the LaunchAgent
+# --------------------------------------------------------------------------- autostart (ADR-2350): the LaunchAgent
 def _agent(home, co, **over):
     """The LaunchAgent a finished corvin-install leaves (service_manager.DarwinServiceManager._generate_plist)."""
     import plistlib

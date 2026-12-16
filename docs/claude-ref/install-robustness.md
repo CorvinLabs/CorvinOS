@@ -29,7 +29,7 @@ Exit codes of `--check`: `0` healthy (WARN allowed), `1` at least one FAIL, `2` 
 
 Audit chain (`tenants/*/global/forge/audit.jsonl*`), session ledgers, tenants and all user data. A truncated chain or a tripwire-refused boot is REPORTED (`NEED_MANUAL`); no flag, no env var changes that. Permission repair touches modes/owner only, never content. Foreign processes (port 8765) are never killed.
 
-## Autostart: always on (ADR-2349)
+## Autostart: always on (ADR-2350)
 
 CorvinOS must come back by itself on every system; the installer has no switch to turn that off (`--autostart` is accepted and does nothing). `--check` / `-Check` detects a broken registration, the convergent run and `--repair` / `-Repair` fix it, and `install.sh` ends with a proof (the same checks again; "AUTOSTART NOT REGISTERED (<ids>)" and exit 3 when something is still wrong).
 

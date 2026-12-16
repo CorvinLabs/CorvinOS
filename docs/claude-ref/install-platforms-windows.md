@@ -50,7 +50,7 @@ Mirrors the POSIX contract (`install.sh --check`, `--repair`); the Linux agent's
 
 Checks (`PASS` / `WARN` / `FAIL`; only FAIL is repaired; the ids use the same groups as `install.sh --check`, see `install-robustness.md`): `home.dir`, `uv.binary`, `tool.env` (tool Python starts; a dangling venv fails), `tool.editable` (receipt points at THIS checkout), `tool.entrypoints`, `node.runtime` (starts, matches `.nvmrc`), `spa.dist` (index.html and every referenced asset exist), `svc.autostart` (the task exists, is not Disabled, has an enabled trigger, runs this install's launcher, the launcher exists, its exe and `CORVIN_HOME` match; no task is a FAIL unless the Startup-folder launcher below is valid, then a WARN), `env.lock`, `shell.path` (uv bin on the user PATH, listed once), `http.healthz`, `env.execution_policy` (Group Policy scopes), `env.long_paths`.
 
-## Autostart (ADR-2349)
+## Autostart (ADR-2350)
 
 The console is always registered to start at logon: the Scheduled Task `\CorvinOS\CorvinOS-AutoRestart` (At log on of
 this user, hidden `wscript` launcher, no admin rights). If Task Scheduler refuses the registration (group policy) the

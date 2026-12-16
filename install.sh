@@ -649,7 +649,7 @@ _fix_perms() {
 }
 if [ "$NEED_PERMS" = 1 ]; then _fix_perms; fi
 
-# Autostart repairs that need no re-provisioning (ADR-2349: the console is ALWAYS registered
+# Autostart repairs that need no re-provisioning (ADR-2350: the console is ALWAYS registered
 # to start by itself; there is no opt-out). A repair that fails here escalates to the
 # provisioning below, which rewrites the unit / LaunchAgent. Backups first.
 if [ "$NEED_LINGER" = 1 ]; then

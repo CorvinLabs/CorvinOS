@@ -1,4 +1,4 @@
-"""CorvinOS is ALWAYS registered to start by itself (ADR-2349): detection in `install.sh --check`,
+"""CorvinOS is ALWAYS registered to start by itself (ADR-2350): detection in `install.sh --check`,
 repair in the convergent run, reachability from `corvin diagnose install`.
 
 Everything here runs the REAL scripts (install.sh, scripts/install_check.sh) as subprocesses against a

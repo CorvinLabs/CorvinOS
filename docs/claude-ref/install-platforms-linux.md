@@ -12,7 +12,7 @@ logs in `/tmp/ci-distro-logs/`. Fast offline tests: `tests/test_install_prefligh
 second `./install.sh` (idempotence). No systemd in these containers: the console is started by
 `install.sh` itself.
 
-## Autostart (ADR-2349)
+## Autostart (ADR-2350)
 
 The console is always registered to start by itself; there is no switch to turn that off.
 

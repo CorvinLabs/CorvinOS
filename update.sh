@@ -532,7 +532,7 @@ if [ "$SYSTEMD" = 1 ]; then
         _quiet "re-registering services" corvin-install --yes || warn "service registration incomplete — run: corvin-install --yes"
     fi
     [ -f "$SRC/scripts/setup.sh" ] && { bash "$SRC/scripts/setup.sh" --no-autostart >>"$LOG" 2>&1 || true; }
-    # linger: without it the console only starts once somebody logs in after a reboot (ADR-2349)
+    # linger: without it the console only starts once somebody logs in after a reboot (ADR-2350)
     if command -v loginctl >/dev/null 2>&1 && [ "$(loginctl show-user "$(id -un)" -p Linger 2>/dev/null | sed -n 's/^Linger=//p')" = no ]; then
         loginctl enable-linger "$(id -un)" >>"$LOG" 2>&1 || warn "linger is off - the console will not start at boot; run: sudo loginctl enable-linger $(id -un)"
     fi

@@ -483,7 +483,7 @@ def test_check_output_follows_the_same_contract_as_install_sh_check(box: Box) ->
     assert not re.search(r"^\s*\[(ok|warn)\]", out, re.M), "the old Windows-only format must be gone"
 
 
-# --------------------------------------------------------------------------- autostart (ADR-2349)
+# --------------------------------------------------------------------------- autostart (ADR-2350)
 def _startup_launcher(box: Box) -> Path:
     return Path(pj(box.appdata, "Microsoft\\Windows\\Start Menu\\Programs\\Startup\\CorvinOS-Autostart.vbs"))
 

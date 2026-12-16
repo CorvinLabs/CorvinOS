@@ -45,7 +45,7 @@ with "Not a git repository" for a checkout without `.git` (a downloaded ZIP), wh
 die in the repair step on every platform; and on a Mac without the Command Line Tools its `git rev-parse`
 runs the git stub.
 
-### Autostart (ADR-2349)
+### Autostart (ADR-2350)
 
 The console is always registered as the LaunchAgent `~/Library/LaunchAgents/com.corvin.webui.plist`
 (`RunAtLoad` + `KeepAlive`); `corvin-install` writes it, `update.sh` re-registers it when it is gone.
