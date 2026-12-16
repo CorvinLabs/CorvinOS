@@ -458,7 +458,7 @@ def _anchor_repo(tenant_id: str, kb_key: str, map_bytes: bytes) -> Optional[str]
 
 
 def etag(repo: Path, kb_key: str, repo_map_bytes: bytes) -> str:
-    """``"nav1-" + 16 hex`` of sha256(builder version, kb key, size + mtime_ns of entities.jsonl and
+    """``"<BUILDER_VERSION>-" + 16 hex`` (today ``"nav2-..."``) of sha256(builder version, kb key, size + mtime_ns of entities.jsonl and
     relations.jsonl, sha256 of the stored repo map). Never reads frontmatter."""
     h = hashlib.sha256()
     h.update(BUILDER_VERSION.encode())
@@ -1269,9 +1269,20 @@ def serve(tenant_id: str, project: str, if_none_match: Optional[str] = None) -> 
         # another request is building: never park a worker thread on the lock - serve the earlier index (its own
         # ETag, so the client revalidates later) or ask the client to retry
         c = cached(tenant_id, project)
+        if c is not None and c.get("too_large") and c["etag"] == tag:
+            _raise_too_large(c.get("kind") or "payload")
         if (c is not None and isinstance(c.get("payload"), dict)
                 and c["etag"].startswith(f'"{BUILDER_VERSION}-')):    # never an older builder's shape
             return 200, c["etag"], c["payload"]
+        # the cache folder may be unwritable: the in-memory fallback holds the same answer
+        with _UNCACHED_LOCK:
+            hit = _UNCACHED.get((tenant_id, project))
+        if hit is not None:
+            mem_tag, mem_payload, _size_b, too_large = hit
+            if too_large and mem_tag == tag:
+                _raise_too_large(too_large)
+            if isinstance(mem_payload, dict) and mem_tag.startswith(f'"{BUILDER_VERSION}-'):
+                return 200, mem_tag, mem_payload
         raise BuildInProgress("the anchor index of this knowledge base is being built")
     try:
         c = cached(tenant_id, project)

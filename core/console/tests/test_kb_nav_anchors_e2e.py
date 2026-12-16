@@ -510,6 +510,49 @@ class AnchorsRoute(NavCase):
         self.assertEqual([x["details"]["outcome"] for x in recs], ["error"])
         self.assertEqual(after.json()["kb"]["graph_state"], "ok")
 
+    def _link_nav(self, home):
+        nav = home / "tenants" / TENANT_A / "global" / "ide_nav"
+        elsewhere = home / "elsewhere"
+        elsewhere.mkdir()
+        nav.parent.mkdir(parents=True, exist_ok=True)
+        os.symlink(elsewhere, nav)
+
+    def test_with_the_lock_held_the_in_memory_answer_stands_in(self):
+        """Cache folder unwritable (linked): the answer lives only in memory. A request that finds the build lock taken
+        gets that answer (its own ETag) instead of a 503."""
+        with self.sandbox() as (clients, home):
+            from corvin_console import kb_nav_index  # noqa: PLC0415 - the sandbox's module
+
+            self._link_nav(home)
+            client = clients[TENANT_A][0]
+            first = self.anchors(client)
+            lock = kb_nav_index._build_lock(TENANT_A, "corvin")
+            self.assertTrue(lock.acquire(blocking=False))
+            try:
+                busy = self.anchors(client)
+            finally:
+                lock.release()
+        self.assertEqual(first.status_code, 200)
+        self.assertEqual(busy.status_code, 200, busy.text[:200])
+        self.assertEqual(busy.headers["etag"], first.headers["etag"])
+        self.assertEqual(busy.content, first.content)
+
+    def test_with_the_lock_held_an_in_memory_too_large_verdict_is_413(self):
+        with self.sandbox() as (clients, home):
+            from corvin_console import kb_nav_index  # noqa: PLC0415 - the sandbox's module
+
+            self._link_nav(home)
+            client = clients[TENANT_A][0]
+            with mock.patch.object(kb_nav_index, "MAX_PAYLOAD_BYTES", 300):
+                first = self.anchors(client)
+                lock = kb_nav_index._build_lock(TENANT_A, "corvin")
+                self.assertTrue(lock.acquire(blocking=False))
+                try:
+                    busy = self.anchors(client)
+                finally:
+                    lock.release()
+        self.assertEqual((first.status_code, busy.status_code), (413, 413), busy.text[:200])
+
     def test_an_older_builders_cache_is_not_served_while_the_lock_is_held(self):
         """With a build running, only a cache of the CURRENT builder may stand in; an older one is 503, never served."""
         with self.sandbox() as (clients, home):

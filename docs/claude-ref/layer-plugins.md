@@ -2803,7 +2803,9 @@ relations.jsonl, sha256 of the stored repo map)` — never from frontmatter, so 
 changes, so an older cache is never served; clients must accept any `nav<N>` prefix. `If-None-Match` equal (also weak or in a list) → 304, no body. A build happens only on a request whose ETag
 differs from the cached one — never on a timer — under one lock per (tenant, KB), in `asyncio.to_thread`. A request
 that finds the lock taken never waits on it (no parked worker thread): it gets the earlier cached index with its own
-ETag when that cache was written by the CURRENT builder version, else 503 with `Retry-After: 5`. The cache is
+ETag when that cache was written by the CURRENT builder version - from disk, or from the in-memory fallback when
+the cache folder cannot be written (a remembered too-large verdict for the current ETag is 413) - else 503 with
+`Retry-After: 5`. The cache is
 `<tenant_home>/global/ide_nav/<kb_key>/anchors.json` (`mkstemp` + `os.replace`, `0o600`; a linked `ide_nav` or
 `<kb_key>` folder is refused and the build is served uncached). When the cache cannot be written (read-only or full
 disk, a linked folder) the payload is kept in memory for its ETag — per (tenant, KB), at most 16 entries and 64 MiB — so
