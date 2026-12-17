@@ -171,7 +171,7 @@ def test_unmapped_profile_voice_falls_back_to_nova(monkeypatch, fake_openai):
     """A profile voice that is NOT an OpenAI voice name (e.g. an edge neural
     voice) cannot be sent to OpenAI — fall back to nova, never send a doomed
     request."""
-    monkeypatch.setattr(V, "_summarize_for_speech", lambda text, lang: "Kurz.")
+    monkeypatch.setattr(V, "_summarize_for_speech", lambda text, lang, **kw: "Kurz.")
     monkeypatch.setattr(V, "_resolve_tts_provider", lambda: "openai")
     monkeypatch.setattr(V, "_resolve_tts_voice", lambda lang: "de-DE-KatjaNeural")
     monkeypatch.setattr(V.console_audit, "action_performed", lambda **k: None)

@@ -123,10 +123,35 @@ export interface VoiceProviderStatus {
   detail: string;
 }
 
+/** One provider's voice for the plan's language (server: tts_voice_table.py). */
+export interface VoicePlanStep {
+  provider: string;
+  voice: string;
+  model: string;
+  accent_hint: boolean;
+  /** true: a voice of this language; false: the provider has none (skipped); null: unknown. */
+  native: boolean | null;
+  ready: boolean;
+}
+
+/** Which voice speaks a language on this install, in chain order. */
+export interface VoicePlan {
+  lang: string;
+  language: string;
+  /** query · operator_pin · configured_default · last_resort */
+  source: string;
+  /** The provider expected to speak it; "" = none ready (the last resort applies). */
+  speaks_with: string;
+  steps: VoicePlanStep[];
+  last_resort: string;
+}
+
 export interface VoiceStatusResponse {
   stt: Record<string, VoiceProviderStatus>;
   tts: Record<string, VoiceProviderStatus>;
   offline_voice?: OfflineVoiceStatus | null;
+  /** Absent on a backend older than 2026-12-16. */
+  voice_plan?: VoicePlan | null;
 }
 
 export async function getVoiceStatus(signal?: AbortSignal): Promise<VoiceStatusResponse> {
