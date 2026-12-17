@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+### Added — the voice summary follows the answer's language; CorvinOS registers itself to start by itself; code navigation anchors (2026-12-17)
+- **`/voice/tts` accepts `lang: "auto"`** (IDE plugins). The language is read from the ANSWER text with an all-language detector, then the
+  caller's `lang_hint`, the configured default and English; the spoken summary, the voice and `X-Corvin-Lang` use that one language.
+  `core.language` stays the fallback: it misreads Polish and Czech as Portuguese and Turkish, Swedish and Finnish as German.
+- **Summaries are made and spoken in the user's language** (one language-to-voice table, one decision per summary) and **one owner speaks a
+  voice summary** when several clients watch the same chat.
+- **The installer registers CorvinOS to start by itself** (systemd user manager through linger, launchd, scheduled task); `--check` detects a
+  broken registration and `--repair` fixes it.
+- **Anchors endpoint and repo map for IDE navigation** (read-only), with the "Open in VS Code" link.
+
 ### Fixed — set up the CorvinOS checkout itself as a project; `kb` commands the path gate accepts; Node on Windows on ARM (2026-12-13)
 - **A checkout with its own, git-ignored Corvin home can be adopted.** Opening the CorvinOS folder in an IDE and choosing "Set up project"
   answered "This is Corvin's own data; projects cannot live here." for every layout where `CORVIN_HOME` is `<checkout>/.corvin`. Now that
