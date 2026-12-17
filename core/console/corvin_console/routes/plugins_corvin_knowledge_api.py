@@ -578,6 +578,31 @@ async def get_anchors(request: Request, session: Any = Depends(require_session),
     return JSONResponse(payload, headers=headers)
 
 
+@router.get("/code-anchors")
+async def get_code_anchors(session: Any = Depends(require_session),
+                           project: str = Query(..., max_length=28, pattern=_PROJECT_PATTERN),
+                           repo: Optional[str] = Query(default=None, max_length=100, pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]*$"),
+                           path: Optional[str] = Query(default=None, max_length=1024),
+                           entity: Optional[str] = Query(default=None, max_length=64, pattern=r"^[A-Za-z0-9:_.-]+$"),
+                           line: int = Query(default=0, ge=0, le=10_000_000)) -> Dict[str, Any]:
+    """ADR-2355: the line-level anchors of ONE file (``repo`` + ``path``, optionally one ``line``) or of ONE entity
+    (``entity`` = id or uid) in one of THIS tenant's knowledge bases. Exactly one of the two questions per call (422
+    otherwise). Reads the derived ``kb/anchors/anchors.jsonl``; a KB without one answers ``state: missing`` with no
+    rows. Read-only, not audited (like ``/anchors``), off the event loop."""
+    from .. import kb_code_anchors  # noqa: PLC0415
+
+    if (entity is None) == (path is None) or (path is not None and repo is None):
+        raise HTTPException(status_code=422, detail="ask for one entity, or for one file with repo and path")
+    tenant_id = getattr(session, "tenant_id", "_default")
+
+    def _answer() -> Dict[str, Any]:
+        config = _scoped_config(tenant_id, project)
+        return kb_code_anchors.lookup(Path(config["repo_path"]).expanduser(), project,
+                                      repo=repo, path=path, entity=entity, line=line)
+
+    return await asyncio.to_thread(_answer)
+
+
 @router.get("/ide-nav/repos")
 async def get_ide_nav_repos(session: Any = Depends(require_session)) -> Dict[str, Any]:
     """The tenant's repo map, or the seeded default (``stored: false``; nothing written, no build)."""

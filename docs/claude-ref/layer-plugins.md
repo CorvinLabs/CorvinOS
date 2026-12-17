@@ -2851,6 +2851,37 @@ an absolute path, a credential, a body, an assignee or a member id · rebuild on
 frontmatter · run the build on the event loop · write the repo map without a committed record · edit `kb.py` /
 `kb_lib.py` / `kb_model.py` for this feature · relay the repo-map PUT through the plugin.
 
+### IDE navigation: line-level code anchors (ADR-2355)
+
+`/anchors` binds an entity to FILES (the paths its frontmatter lists). `/code-anchors` binds it to LINES: one row per
+(entity, repo, path, line range, kind, commit), derived by `Corvin-Knowledge/scripts/code_anchors.py build` from
+commit binding (frontmatter `commits:`, `done_evidence`, and commit messages that name the id), `git blame`, ids written
+on a code line, `paths:`, and declared `anchors:` entries. The console only READS the finished index.
+
+| Piece | Where |
+|---|---|
+| Reader, per-KB in-memory parse keyed by file size and mtime, row validation | `core/console/corvin_console/kb_code_anchors.py` (`lookup`) |
+| `GET /v1/console/plugins/corvin-knowledge/code-anchors?project=<id>` + (`entity=<id or uid>` \| `repo=<Repo>&path=<rel>[&line=<n>]`) (session) | `routes/plugins_corvin_knowledge_api.py::get_code_anchors` |
+| The derived index (generated, git-ignored, rebuilt by the operator or a timer) | `<KB>/kb/anchors/anchors.jsonl` + `meta.json` |
+
+Exactly one question per call (422 otherwise). A KB with no index answers 200 `state: missing` with no rows; a symlinked
+index is `state: refused`; an index above 128 MiB is `too_large`. Rows are `{e,u,t,r,p,s,n,k,c?,via?,q?,sym?}` -
+`s`/`n` the first line and the count at the index's HEAD (`s = 0`: file level), `k` one of `declared mention blame
+evidence path touched`, `c` the binding commit, `sym` the enclosing symbol, `q` a quality flag (`ambiguous`, `former`,
+`stale`, `edited`, `shifted`, `unpinned`, `gone`, `rewritten`). A row whose repo, path or commit is not a plain relative
+value is dropped and counted in `kb.dropped`; at most 2 000 rows answer one question (`truncated`). Reads are not audited.
+The index describes the repositories' committed HEAD (`meta.json` names it per repo): an uncommitted edit shifts the
+lines in the editor, which is why a row also carries the symbol and the commit.
+
+**Proof.** `core/console/tests/test_kb_code_anchors_e2e.py`: two tenants, 422/404, missing/refused index, hostile rows,
+the cap, a rebuilt file replacing the cached parse, and (when `code_anchors.py` sits next to the engine, or
+`CORVIN_CODE_ANCHORS_SCRIPT` names it) the whole chain KB + git -> index -> HTTP over a throwaway repository whose
+mentioned line moves when a header is added later. A route change needs a console restart.
+
+**Must NOT do:** build or rebuild the index in the console · read a path from a row (a row is data; the IDE resolves it
+inside its own folders) · take the KB path, tenant or project from the request · serve an absolute or `..` path · audit
+reads · edit `kb.py` / `kb_lib.py` / `kb_model.py` for this feature.
+
 ### "Open in VS Code" from the reader and the task drawer (ADR-2353 decision 6, T-0607)
 
 | Piece | Where |
