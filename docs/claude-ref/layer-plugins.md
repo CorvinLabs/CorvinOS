@@ -2862,7 +2862,7 @@ on a code line, `paths:`, and declared `anchors:` entries. The console only READ
 |---|---|
 | Reader, per-KB in-memory parse keyed by file size and mtime, row validation | `core/console/corvin_console/kb_code_anchors.py` (`lookup`) |
 | `GET /v1/console/plugins/corvin-knowledge/code-anchors?project=<id>` + (`entity=<id or uid>` \| `repo=<Repo>&path=<rel>[&line=<n>]`) (session) | `routes/plugins_corvin_knowledge_api.py::get_code_anchors` |
-| The derived index (generated, git-ignored, rebuilt by the operator or a timer) | `<KB>/kb/anchors/anchors.jsonl` + `meta.json` |
+| The derived index (generated, git-ignored, rebuilt by the projector's slow loop) | `<KB>/kb/anchors/anchors.jsonl` + `meta.json` |
 
 Exactly one question per call (422 otherwise). A KB with no index answers 200 `state: missing` with no rows; a symlinked
 index is `state: refused`; an index above 128 MiB is `too_large`. Rows are `{e,u,t,r,p,s,n,k,c?,via?,q?,sym?}` -
@@ -2873,12 +2873,24 @@ value is dropped and counted in `kb.dropped`; at most 2 000 rows answer one ques
 The index describes the repositories' committed HEAD (`meta.json` names it per repo): an uncommitted edit shifts the
 lines in the editor, which is why a row also carries the symbol and the commit.
 
+**Kept current (T-0613).** The projector's slow loop (`kb_projection.periodic`, every 600 s, on a bound KB that contains
+`origin/main`) calls `line_index_kick`: it starts `<KB>/scripts/code_anchors.py build --if-stale` as a detached, lower-priority process
+(`nice -n 10` / `BELOW_NORMAL_PRIORITY_CLASS`) with the KB's minimal environment and output in `kb/anchors/build.log`, and never waits for
+it. The script exits at once when no repository HEAD moved and the KB's own files (minus `kb/audit.jsonl`, `kb/_meta/`, `kb/graph/`,
+`kb/anchors/`) are unchanged, and holds a pid lock (`kb/anchors/.build.lock`; a lock whose process is gone is taken over). Nothing starts
+for a project KB (no code from a project folder runs in the console), for a KB without the script, or while `host_saturated()`. The result
+of the last kick is in the periodic output (`line_index`: `started` / `running` / `skipped` with the reason).
+
+**Agents (T-0615).** `Corvin-Knowledge/scripts/kb_anchors_query.py` (`at`, `of`, `context`, `status`) is read-only - no process, no
+network, no write - so the path gate's Python check passes it without a pin; `code_anchors.py` (git) stays refused.
+`tests/security/test_kb_anchors_query_path_gate.py` runs both through the real hook and fails if the query module ever starts a process.
+
 **Proof.** `core/console/tests/test_kb_code_anchors_e2e.py`: two tenants, 422/404, missing/refused index, hostile rows,
 the cap, a rebuilt file replacing the cached parse, and (when `code_anchors.py` sits next to the engine, or
 `CORVIN_CODE_ANCHORS_SCRIPT` names it) the whole chain KB + git -> index -> HTTP over a throwaway repository whose
 mentioned line moves when a header is added later. A route change needs a console restart.
 
-**Must NOT do:** build or rebuild the index in the console · read a path from a row (a row is data; the IDE resolves it
+**Must NOT do:** build the index on the console's event loop or wait for a build in the projector · start a project KB's script · read a path from a row (a row is data; the IDE resolves it
 inside its own folders) · take the KB path, tenant or project from the request · serve an absolute or `..` path · audit
 reads · edit `kb.py` / `kb_lib.py` / `kb_model.py` for this feature.
 

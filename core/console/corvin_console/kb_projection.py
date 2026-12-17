@@ -20,6 +20,9 @@ Every ``PERIODIC_S`` (not every tick) ``periodic`` runs the KB's slower loops
 a bootstrap-graded ``learned-experience`` skill for each active guidance file and
 retires the skill of retired guidance — reporting back through ``kb guidance ack``,
 so ``kb.py`` stays the only writer of KB files.
+After them it starts the bound KB's line index build (ADR-2355, ``line_index_kick``:
+``scripts/code_anchors.py build --if-stale``, detached and never waited for; the index is a
+derived, git-ignored cache under ``kb/anchors/``, not a KB file).
 
 The KB is located by ``CORVIN_KB_REPO`` or, by default, the ``Corvin-Knowledge``
 checkout next to this repo — the default applies only to a process on the
@@ -44,6 +47,7 @@ import hashlib
 import json
 import logging
 import os
+import shutil
 import subprocess
 import sys
 import threading
@@ -1255,6 +1259,42 @@ def guidance_bridge(tenant_id: str, repo: Path) -> dict[str, Any]:
     return {"minted": minted, "retired": retired, **({"failed": failed} if failed else {})}
 
 
+
+#: ADR-2355: the bound knowledge base's line index (``kb/anchors/anchors.jsonl``) is rebuilt by its own ``scripts/code_anchors.py
+#: build --if-stale`` - started from the slow loop, in the background, never waited for. The script exits at once when no repository
+#: HEAD moved and holds its own lock, so a running build is never doubled; this map only avoids starting a second process meanwhile.
+_line_index_procs: dict[str, subprocess.Popen] = {}
+
+
+def line_index_kick(tenant_id: str, repo: Path, *, busy: bool = False) -> dict[str, Any]:
+    """Start ``code_anchors.py build --if-stale`` for the BOUND knowledge base (never a project's: no code from a project folder runs in
+    the console, ADR-2316 Decision 8). Detached, lower priority, the KB's minimal environment, output in ``kb/anchors/build.log``."""
+    script = repo / "scripts" / "code_anchors.py"
+    if not script.is_file():
+        return {"skipped": "this knowledge base has no scripts/code_anchors.py"}
+    if busy:
+        return {"skipped": "the host is saturated"}
+    running = _line_index_procs.get(tenant_id)
+    if running is not None and running.poll() is None:
+        return {"running": running.pid}
+    log_dir = repo / "kb" / "anchors"
+    log_dir.mkdir(parents=True, exist_ok=True)
+    cmd = [sys.executable, "-I", str(script), "build", "--if-stale"]
+    kwargs: dict[str, Any] = {}
+    if os.name == "nt":
+        kwargs["creationflags"] = getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0) | getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    else:
+        nice = shutil.which("nice")
+        if nice:
+            cmd = [nice, "-n", "10", *cmd]
+        kwargs["start_new_session"] = True
+    with open(log_dir / "build.log", "w", encoding="utf-8") as fh:
+        proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=fh, stderr=subprocess.STDOUT, cwd=str(repo),
+                                env=_guarded_env(repo, "kb-line-index", False), close_fds=True, **kwargs)
+    _line_index_procs[tenant_id] = proc
+    return {"started": proc.pid}
+
+
 def periodic(tenant_id: str, *, force: bool = False) -> dict[str, Any]:
     """The KB's slow loops, every PERIODIC_S (T-0044/T-0049). Serialised with sync and
     transitions — all of them commit to the KB."""
@@ -1284,6 +1324,15 @@ def periodic(tenant_id: str, *, force: bool = False) -> dict[str, Any]:
             out["skills"] = guidance_bridge(tenant_id, repo)
         except Exception as exc:  # noqa: BLE001 — SkillForge unavailable: report, retry next period
             out["skills"] = {"error": f"{type(exc).__name__}: {exc}"[:300]}
+    try:
+        from corvin_console.loop_health import host_saturated as _saturated  # noqa: PLC0415
+        busy = _saturated()
+    except Exception:  # noqa: BLE001
+        busy = False
+    try:
+        out["line_index"] = line_index_kick(tenant_id, repo, busy=busy)
+    except Exception as exc:  # noqa: BLE001 - a derived index never stops the slow loops
+        out["line_index"] = {"error": f"{type(exc).__name__}: {exc}"[:300]}
     _periodic_out[tenant_id] = {**out, "at": now}
     _save(tenant_id, dict(_state.get(tenant_id) or status(tenant_id)))
     return out

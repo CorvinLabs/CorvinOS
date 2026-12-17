@@ -284,6 +284,11 @@ re-set by a reviewed commit — change them only with the operator. The projecto
 every few minutes but never pushes: `git -C /home/shumway/projects/Corvin-Knowledge pull --rebase && git push origin main`
 before reporting a KB change as published. → [layer-10-path-gate.md](docs/claude-ref/layer-10-path-gate.md) § Pinned trusted tool
 
+**Code <-> knowledge, by line (ADR-2355)** — before changing a file, ask what decides it: `python3 /home/shumway/projects/Corvin-Knowledge/scripts/kb_anchors_query.py context CorvinOS:<path>[:<line>]`
+(the bound ADRs/tasks with status, supersession and the core of each Decision); `... at <repo>:<path>[:line] --json`, `... of <ID> --json`
+(where an entry is in code), `... status` (which HEADs the index describes). Read-only, so the path gate lets an agent run it; the index is
+rebuilt by the console's projector.
+
 **Find knowledge first** (before writing anything new — duplicates are the failure this KB exists to prevent):
 - `kb find <words…> [--type decision|concept|…|task] [--status in_progress]` — exact id first, then ranked text match
 - `kb show <id|uid>` — path, status, links, **backlinks**, children, an ADR's derived `realization` (is it built?)
