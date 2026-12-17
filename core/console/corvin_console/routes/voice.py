@@ -1448,6 +1448,21 @@ def _openai_tts_base_url_rejected(base_url: str, tenant_id: str) -> "str | None"
     return None
 
 
+def _say_model_denied_recently(model: str) -> bool:
+    """say.py's marker for a model the key was refused (HTTP 400/404) in the last hour; False when say.py cannot be imported."""
+    try:
+        return bool(_say_module._model_denied_recently(model))
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _say_mark_model_denied(model: str) -> None:
+    try:
+        _say_module._mark_model_denied(model)
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def _try_openai_tts(text: str, lang: str, voice: "str | None",
                     tenant_id: str = "_default",
                     chosen: "dict[str, str] | None" = None) -> "bytes | None":
@@ -1508,6 +1523,10 @@ def _try_openai_tts(text: str, lang: str, voice: "str | None",
     base_url, api_version, model = _openai_tts_endpoint()
     models = list(_vt.openai_models(_openai_tts_pinned_model(), base_url))
     model = models[0]
+    pinned_model = bool(_openai_tts_pinned_model())
+    # a model this key was refused a moment ago (say.py keeps the same marker): not asked again
+    while len(models) > 1 and model != models[-1] and _say_model_denied_recently(model):
+        model = models[models.index(model) + 1]
     if base_url:
         reason = _openai_tts_base_url_rejected(base_url, tenant_id)
         if reason is not None:
@@ -1535,6 +1554,12 @@ def _try_openai_tts(text: str, lang: str, voice: "str | None",
                 **({"base_url": base_url} if base_url else {}),
             )
         while True:
+            # A model that would speak this language with an English accent (tts-1 for German) steps aside for the native edge voice
+            # that say.py tries next (tts_voice_table.defers_to_native); say.py brings the accented one back after edge, before any
+            # offline voice of another language. Not a failure of the tier: nothing is recorded.
+            if _vt.defers_to_native(model, lang, pinned=pinned_model):
+                _log.info("in-process OpenAI TTS deferred: model %s would speak '%s' with an accent; the native voice goes first", model, lang)
+                return None
             try:
                 response = client.audio.speech.create(
                     model=model,
@@ -1550,6 +1575,7 @@ def _try_openai_tts(text: str, lang: str, voice: "str | None",
                 # language, next model; not a verdict on the tier.
                 if (getattr(e, "status_code", None) in _vt.OPENAI_MODEL_RETRY_STATUSES
                         and model != models[-1]):
+                    _say_mark_model_denied(model)
                     model = models[models.index(model) + 1]
                     continue
                 raise
@@ -1711,6 +1737,41 @@ def _say_provider(stderr: str) -> str:
     return f"say.py:{tier}" if tier in _SAY_TIERS else "say.py"
 
 
+# Why a tier did not speak, from say.py's own stderr lines, as a CLOSED vocabulary (``tier=reason``): the plugin and the Voice panel can say
+# "edge=TimeoutError" instead of nothing. Content-free by say.py's contract (type names and statuses only); matched against fixed shapes
+# because the values land in an HTTP header.
+_SAY_SKIP_PATTERNS = (
+    (re.compile(r"no OPENAI_API_KEY"), "openai=no_key"),
+    (re.compile(r"skipping OpenAI TTS — caller reports"), "openai=unreachable"),
+    (re.compile(r"openai package not installed"), "openai=not_installed"),
+    (re.compile(r"OpenAI TTS model \S+ unavailable \(status=(\d{3})\)"), "openai=model_unavailable_{0}"),
+    (re.compile(r"OpenAI TTS deferred"), "openai=accent_deferred"),
+    (re.compile(r"OpenAI TTS failed: ([A-Za-z0-9_]{1,40})"), "openai={0}"),
+    (re.compile(r"edge-tts not installed"), "edge=not_installed"),
+    (re.compile(r"edge-tts has no voice for"), "edge=no_voice"),
+    (re.compile(r"edge-tts produced empty output"), "edge=empty"),
+    (re.compile(r"edge-tts failed: ([A-Za-z0-9_]{1,40})"), "edge={0}"),
+    (re.compile(r"no Piper voice for '[^']*' on disk"), "piper=no_model"),
+    (re.compile(r"piper binary not found"), "piper=not_installed"),
+    (re.compile(r"piper-tts Python API failed \(([A-Za-z0-9_]{1,40})\)"), "piper={0}"),
+    (re.compile(r"disabled by CORVIN_TTS_LOCAL_ONLY"), "cloud=local_only"),
+)
+
+
+def _say_skips(stderr: str) -> str:
+    """The tiers say.py passed over and why, as ``openai=model_unavailable_404;edge=TimeoutError`` (at most six, in order, no repeats)."""
+    seen: list[str] = []
+    for line in (stderr or "").splitlines():
+        for rx, tpl in _SAY_SKIP_PATTERNS:
+            m = rx.search(line)
+            if m:
+                item = tpl.format(*m.groups())
+                if item not in seen:
+                    seen.append(item)
+                break
+    return ";".join(seen[:6])
+
+
 _SAY_CHOICE_RE = re.compile(r"^say\.py: (voice|model|last_resort)=([A-Za-z0-9_.:-]{1,80})\s*$")
 
 
@@ -1761,7 +1822,8 @@ def _serve_tts_response(rec: session_auth.SessionRecord, body: TtsRequest,
                 "X-Corvin-TTS-Format": mime,
                 "X-Corvin-TTS-Provider": provider}
     for key, header in (("lang_source", "X-Corvin-Lang-Source"), ("voice", "X-Corvin-TTS-Voice"),
-                        ("model", "X-Corvin-TTS-Model"), ("last_resort", "X-Corvin-TTS-Last-Resort")):
+                        ("model", "X-Corvin-TTS-Model"), ("last_resort", "X-Corvin-TTS-Last-Resort"),
+                        ("skipped", "X-Corvin-TTS-Skipped")):
         if meta.get(key):
             _headers[header] = str(meta[key]).encode("latin-1", "replace").decode("latin-1")
     if _voice_file:
@@ -2051,7 +2113,7 @@ def _voice_tts_sync(
 
     return _serve_tts_response(rec, body, data, _say_provider(proc.stderr),
                                {"lang": lang, "lang_source": lang_source,
-                                **_say_choice(proc.stderr)})
+                                **_say_choice(proc.stderr), "skipped": _say_skips(proc.stderr)})
 
 
 _AUTO_LANG_DETECT_CHARS = 6000

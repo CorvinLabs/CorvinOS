@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+### Fixed — a German answer was read with an English accent (2026-12-17)
+- **The accented OpenAI model no longer comes before the native voice.** A key whose project cannot use `gpt-4o-mini-tts` fell back to `tts-1` with
+  the English-native voice `nova`, which reads every language but English with an English accent. The OpenAI tier now steps aside for the native edge
+  voice (`tts_voice_table.defers_to_native`) and the accented model returns only after edge, before an offline voice of another language; a pinned
+  model or provider is left alone, and a refused model is remembered for an hour.
+- **`X-Corvin-TTS-Skipped`** on `POST /voice/tts`: which tiers were passed over and why (closed vocabulary), so a client can explain a wrong voice.
+- **The offline voice of the language is fetched while the network works** (say.py), not only after the first wrong-language fallback; not under
+  `CORVIN_TTS_LOCAL_ONLY` or `CORVIN_VOICE_NO_AUTO_MODELS=1`.
+
 ### Fixed — a chat's cost now includes its subagents (2026-12-17)
 - **`GET /chat/sessions/{sid}/efficiency` priced the main loop only.** Subagent spend (the Task/Agent tool) was missing: the transcript reader that
   was meant to add it was never wired. The turn now stores the CLI's own whole-process cost (`turn_usage.cli_cost`: `total_cost_usd` and `modelUsage`,

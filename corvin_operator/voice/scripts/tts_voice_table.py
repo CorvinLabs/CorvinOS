@@ -202,6 +202,30 @@ def supports_instructions(model: str) -> bool:
     return (model or "").strip().lower().startswith("gpt-4o")
 
 
+def is_accented(model: str, lang: str) -> bool:
+    """True when *model* speaks *lang* with an English accent.
+
+    OpenAI's voices are English-native; what makes them sound native in another language
+    is the ``instructions`` accent hint, which only the ``gpt-4o`` family takes. A model
+    without it (the ``tts-1`` family) reads German, French, Chinese ... with an English
+    accent: audible, and exactly what a key whose project cannot use ``gpt-4o-mini-tts``
+    (HTTP 400/404) falls back to. English itself is never accented.
+    """
+    base = (lang or "").strip().lower().split("-")[0].split("_")[0]
+    return bool(base) and base != "en" and not supports_instructions(model)
+
+
+def defers_to_native(model: str, lang: str, *, pinned: bool = False) -> bool:
+    """Should the OpenAI tier step aside for *model* and *lang*?
+
+    Yes when the model would only speak the language with an accent, the language has a
+    NATIVE edge voice, and the operator did not pin the model (a pinned model is their
+    instruction). The accented OpenAI voice is then a LATER fallback - after edge, before
+    an offline voice of another language - never the first choice.
+    """
+    return (not pinned) and is_accented(model, lang) and edge_voice(lang) is not None
+
+
 def openai_models(pinned_model: str = "", base_url: str = "") -> tuple[str, ...]:
     """The models to try, in order: the operator's pin alone; ``tts-1`` alone on an
     operator-chosen endpoint; otherwise :data:`OPENAI_MODELS`."""

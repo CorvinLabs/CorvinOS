@@ -325,9 +325,49 @@ def _openai_voice_for(lang: str, voice: str | None = None) -> str:
 _CHOSEN: dict[str, str] = {}
 
 
+# The OpenAI tier set itself aside this call for a native edge voice (see _try_openai, allow_accent): main() tries it again as a LATER fallback
+# when nothing native spoke.
+_OPENAI_ACCENT_DEFERRED = {"hit": False}
+# Whether the OpenAI tier may use a model that speaks the language with an accent in THIS pass of the chain. main() sets it per pass (False for
+# the first, True for the late one); a direct caller never sets it, and the default is the old behaviour. Module state rather than a new call
+# argument, so a caller that replaces `_try_openai` with the old five-argument shape keeps working.
+_CHAIN_ALLOW_ACCENT = {"on": True}
+
+# A key whose project cannot use a model answers HTTP 400/404 for it every time; remembering that for a while saves the failed round-trip on every
+# summary. Per model, one hour, next to the other voice state (never a pin: it expires, and a different key is tried again).
+_MODEL_DENIED_TTL_S = 3600.0
+
+
+def _model_denied_marker(model: str) -> Path:
+    safe = "".join(c if (c.isalnum() or c in "._-") else "_" for c in (model or ""))[:60] or "model"
+    return VOICE_CONFIG_DIR / f".openai-model-denied-{safe}"
+
+
+def _model_denied_recently(model: str) -> bool:
+    try:
+        m = _model_denied_marker(model)
+        return m.exists() and time.time() - m.stat().st_mtime < _MODEL_DENIED_TTL_S
+    except OSError:
+        return False
+
+
+def _mark_model_denied(model: str) -> None:
+    try:
+        m = _model_denied_marker(model)
+        m.parent.mkdir(parents=True, exist_ok=True)
+        m.touch()
+    except OSError:
+        pass
+
+
 def _try_openai(out_path: Path, text: str, lang: str, voice: str | None,
-                timeout_s: "float | None" = None) -> bool:
-    """Attempt OpenAI TTS. Returns True on success, False on any failure."""
+                timeout_s: "float | None" = None, allow_accent: "bool | None" = None) -> bool:
+    """Attempt OpenAI TTS. Returns True on success, False on any failure.
+
+    ``allow_accent=False`` (None: whatever main() set for this pass, True for a direct caller): a model that would speak *lang* with an English accent
+    (``tts-1`` for a non-English language, tts_voice_table.defers_to_native) is not used while a native edge voice exists -
+    the tier steps aside and main() tries it again after edge, before any voice of another language. A model the operator
+    pinned is never set aside, and a direct caller keeps the old behaviour (``allow_accent`` defaults to True)."""
     if timeout_s is None:
         # Length-scaled, not flat: see _PROVIDER_TIMEOUT_PER_1K_S. A direct
         # caller (test, voice-doctor) must get the same budget main() computes,
@@ -343,6 +383,8 @@ def _try_openai(out_path: Path, text: str, lang: str, voice: str | None,
     # call with no restart. Skipping is only ever a fallback decision — a
     # PINNED provider must still fail loudly (see _CANDIDATES/CORVIN_SAY_NO_FALLBACK
     # in main()), which is why this returns False rather than raising.
+    if allow_accent is None:
+        allow_accent = _CHAIN_ALLOW_ACCENT["on"]
     if (os.environ.get("CORVIN_TTS_OPENAI_UNREACHABLE") or "").strip() == "1":
         sys.stderr.write(
             "say.py: skipping OpenAI TTS — caller reports the endpoint is "
@@ -377,6 +419,9 @@ def _try_openai(out_path: Path, text: str, lang: str, voice: str | None,
         os.environ.get("CORVIN_TTS_OPENAI_MODEL") or "",
         os.environ.get("CORVIN_TTS_OPENAI_BASE_URL") or os.environ.get("OPENAI_BASE_URL") or ""))
     model = models[0]
+    pinned_model = bool((os.environ.get("CORVIN_TTS_OPENAI_MODEL") or "").strip())
+    while len(models) > 1 and model != models[-1] and _model_denied_recently(model):
+        model = models[models.index(model) + 1]            # a model this key was refused a moment ago: not asked again
     # https-only, loopback excepted — a base URL is where the API KEY is sent.
     # The console validates this too (and additionally asks the L35 egress
     # gate, which this standalone script has no access to), but say.py is also
@@ -395,6 +440,11 @@ def _try_openai(out_path: Path, text: str, lang: str, voice: str | None,
     # Retry with exponential backoff on RateLimitError (429)
     max_retries = 2
     for attempt in range(max_retries + len(models)):
+        if not allow_accent and _voice_table.defers_to_native(model, lang, pinned=pinned_model):
+            sys.stderr.write(
+                f"say.py: OpenAI TTS deferred - model {model} would speak '{lang}' with an accent; a native voice goes first\n")
+            _OPENAI_ACCENT_DEFERRED["hit"] = True
+            return False
         try:
             # max_retries=0: disable SDK retries to protect the outer 25s route
             # budget (VOICE-10). We handle RateLimitError with manual backoff.
@@ -447,6 +497,7 @@ def _try_openai(out_path: Path, text: str, lang: str, voice: str | None,
                 sys.stderr.write(
                     f"say.py: OpenAI TTS model {model} unavailable "
                     f"(status={getattr(e, 'status_code', '')}) — trying {models[models.index(model) + 1]}\n")
+                _mark_model_denied(model)
                 model = models[models.index(model) + 1]
                 continue
             # CONTENT-FREE: SDK exception str()s can embed the request payload —
@@ -1024,6 +1075,27 @@ def _looks_like_swapped_args(out_path_arg: str) -> bool:
     return has_ws and stripped.endswith((".", "!", "?", "…"))
 
 
+def _maybe_prefetch_offline_voice(lang: str, local_only: bool) -> None:
+    """After any tier spoke a non-English language: make sure an OFFLINE voice of that language is on its way.
+
+    The wrong-language last resort (an English Piper voice reading German) happens exactly when the network tiers are unreachable AND no
+    offline voice of the language exists - and the fetch used to start only AFTER that first miss. Here it starts while the network works
+    (detached, at most once per _MISSING_MODEL_REQUEST_INTERVAL_S, see _request_missing_piper_model). Never under CORVIN_TTS_LOCAL_ONLY
+    (no download is asked for there) and never with CORVIN_VOICE_NO_AUTO_MODELS=1. Best effort: never raises.
+    """
+    try:
+        base = (lang or "").strip().lower().split("-")[0].split("_")[0]
+        if not base or base == "en" or local_only:
+            return
+        if (os.environ.get("CORVIN_VOICE_NO_AUTO_MODELS") or "").strip() == "1":
+            return
+        if _piper_model_exact(lang) is not None:
+            return
+        _request_missing_piper_model(lang)
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def main() -> int:
     if len(sys.argv) < 3:
         sys.stderr.write(
@@ -1045,6 +1117,8 @@ def main() -> int:
             "usage: say.py <out_path> <text> [<lang> [<voice> [<provider>]]]\n"
         )
         return 2
+    _OPENAI_ACCENT_DEFERRED["hit"] = False                  # per call (a long-lived importer runs main() more than once)
+    _CHAIN_ALLOW_ACCENT["on"] = True
     out_path = Path(sys.argv[1]).expanduser()
     text = sys.argv[2]
     lang = sys.argv[3] if len(sys.argv) > 3 else "de"
@@ -1081,7 +1155,7 @@ def main() -> int:
     piper_ready = _piper_model_exact(lang) is not None
     piper_done = {"ran": False}
 
-    def _run(name: str, *, same_language: bool = True) -> bool:
+    def _run(name: str, *, same_language: bool = True, allow_accent: bool = False) -> bool:
         if local_only and name in ("openai", "edge"):
             sys.stderr.write(
                 f"say.py: provider '{name}' disabled by CORVIN_TTS_LOCAL_ONLY\n"
@@ -1103,6 +1177,7 @@ def main() -> int:
             )
             return False
         if name == "openai":
+            _CHAIN_ALLOW_ACCENT["on"] = allow_accent
             return _try_openai(out_path, text, lang, voice_override, timeout_s)
         if name == "edge":
             return _try_edge(out_path, text, lang, timeout_s)
@@ -1133,6 +1208,7 @@ def main() -> int:
         provider (found 2026-09-21 while proving the chain end-to-end).
         """
         sys.stderr.write(f"say.py: provider={name}\n")
+        _maybe_prefetch_offline_voice(lang, local_only)
         if _CHOSEN.get("voice"):
             sys.stderr.write(f"say.py: voice={_CHOSEN['voice']}\n")
         if _CHOSEN.get("model"):
@@ -1148,7 +1224,7 @@ def main() -> int:
         # Preferred provider first; on failure fall through to the auto-chain so
         # voice always works even if the configured provider is temporarily broken
         # (e.g. missing API key, network outage, not installed).
-        if _run(provider):
+        if _run(provider, allow_accent=True):                # a pinned provider is the operator's instruction: no stepping aside
             return _succeeded(provider)
         if strict and provider == "piper" and _run("piper", same_language=False):
             sys.stderr.write(f"say.py: last_resort={_voice_table.LAST_RESORT}\n")
@@ -1171,6 +1247,12 @@ def main() -> int:
     for name in _AUTO_CHAIN:
         if _run(name):
             return _succeeded(name)
+
+    # An accented OpenAI voice (tts-1 for a non-English language) was set aside above for the native edge voice, and nothing native spoke
+    # (edge unreachable, no offline voice of this language): a German answer in an English-accented voice still beats the same answer
+    # in an English OFFLINE voice, so it comes before the last resort - and the marker says it was the accented one.
+    if _OPENAI_ACCENT_DEFERRED["hit"] and _run("openai", allow_accent=True):
+        return _succeeded("openai")
 
     # The documented last resort (tts_voice_table.LAST_RESORT) — the only step
     # that may change the language: no provider could speak it with a voice of

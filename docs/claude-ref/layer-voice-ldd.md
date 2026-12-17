@@ -771,6 +771,21 @@ way to address. Three settings, resolved by `_openai_tts_endpoint()`:
 | `CORVIN_TTS_OPENAI_MODEL` | unset → per language from `tts_voice_table.openai_models()`: `gpt-4o-mini-tts` (with an accent `instructions` hint) then `tts-1` on the public endpoint, `tts-1` alone on a custom base URL (2026-12-16; it was a flat `tts-1`) | on Azure the model IS the operator-chosen **deployment name**; `tts-1` cannot address it. A set value is used alone and is the only model value `_say_env` hands to say.py |
 | `CORVIN_TTS_OPENAI_API_VERSION` | `2024-05-01-preview` | Azure retires data-plane versions on its own schedule |
 
+**An accented OpenAI model goes last, not first (2026-12-17).** `tts-1` takes no accent `instructions` hint, so it reads every language but
+English with an English accent - and it is what a key whose project cannot use `gpt-4o-mini-tts` (HTTP 400/404) falls back to, on any machine, a fresh
+Windows install included. `tts_voice_table.defers_to_native(model, lang, pinned=)` is the one rule: when the model would only speak the language with
+an accent, the language has a native edge voice and the operator did not pin the model, the OpenAI tier steps aside (the in-process tier returns
+nothing and records no failure; say.py logs `OpenAI TTS deferred`). The order for such a language is gpt-4o-mini-tts, edge, an offline voice OF THAT
+language, then the accented OpenAI voice (say.py's late pass), and only then the documented wrong-language last resort. A pinned model
+(`CORVIN_TTS_OPENAI_MODEL`) and a pinned provider are never stepped aside. A model the key was refused is remembered for an hour
+(`.openai-model-denied-<model>` in the voice config dir, per model, never a pin) so the failed round-trip is not paid on every summary. After any
+tier spoke a non-English language with no offline voice of it installed, say.py starts the detached Piper download at once
+(`_maybe_prefetch_offline_voice`; not under `CORVIN_TTS_LOCAL_ONLY`, not with `CORVIN_VOICE_NO_AUTO_MODELS=1`).
+
+`POST /voice/tts` also answers `X-Corvin-TTS-Skipped`: the tiers say.py passed over and why, a closed vocabulary
+(`openai=model_unavailable_404;openai=accent_deferred;edge=TimeoutError;piper=no_model`, at most six, `_say_skips`), so a client can say why a voice
+is not the best one instead of leaving a person with a wrong accent and no clue. The VS Code plugin reads it (`voice-check.mjs`, plugin ADR-0015).
+
 Four things here are load-bearing:
 
 - **Resolved via `provider_keys.resolve_by_env_var`, not bare `os.environ`** —
