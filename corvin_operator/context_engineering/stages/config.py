@@ -19,7 +19,7 @@ logger = logging.getLogger(__name__)
 # Tenants already warned that their hand-authored pipeline omits l10_adapter.
 _WARNED_NO_L10: set = set()
 
-DEFAULT_PIPELINE = ["memory", "context_priority", "graph", "skill", "approach_synthesis",
+DEFAULT_PIPELINE = ["memory", "context_priority", "graph", "code_anchors", "skill", "approach_synthesis",
                     "l10_adapter", "blocker_id"]
 
 # The full "Context Brain" pipeline (ADR-0282/0283) used when the operator turns
@@ -33,6 +33,7 @@ ACTIVE_PIPELINE = [
     {"stage": "memory"},
     {"stage": "context_priority"},  # ADR-2098: dedup + session-repeat tagging
     {"stage": "graph"},
+    {"stage": "code_anchors"},  # ADR-2355: knowledge bound to the code lines the task names
     {"stage": "skill"},
     {"stage": "approach_synthesis"},
     {"stage": "l10_adapter"},  # L10: Context Adapter Skill (ADR-0532 Phase 2b)

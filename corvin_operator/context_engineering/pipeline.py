@@ -600,6 +600,10 @@ def render_brief_to_text(brief: Any, *, include_content: bool = False,
             if _repeat_topics and _topic_key(m) in _repeat_topics:
                 _line += " (bereits in dieser Session erwähnt — ggf. nicht mehr aktuell)"
             lines.append(_line)
+    _bound = getattr(brief, "code_anchors", None) or []
+    if _bound:   # ADR-2355 / T-0617: the decisions bound to the exact code the task names come first among the decisions
+        from .code_anchor_context import render_lines as _render_bound  # noqa: PLC0415
+        lines.extend(_render_bound(_bound))
     rel = getattr(brief, "related_decisions", None) or []
     if rel:
         lines.append("Related decisions (ADRs):")

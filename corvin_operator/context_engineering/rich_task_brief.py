@@ -80,6 +80,7 @@ class RichTaskBrief:
     """When RichTaskBrief was created."""
 
     related_decisions: List[object] = field(default_factory=list)
+    code_anchors: List[dict] = field(default_factory=list)   # ADR-2355: knowledge bound to the code lines the task names
     """Related decisions from GraphTraversal (Phase 5.5b)."""
 
     recommended_skills: List[object] = field(default_factory=list)

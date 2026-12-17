@@ -26,6 +26,7 @@ SCRATCH_KEYS: dict[str, dict[str, str]] = {
     "related_decisions": {"producer": "graph", "kind": "projection", "consumer": "skill,approach_synthesis,blocker_id"},
     "recommended_skills": {"producer": "skill", "kind": "projection", "consumer": "approach_synthesis"},
     "needs": {"producer": "llm_synthesis", "kind": "handoff", "consumer": "toolforge,skillforge"},
+    "code_anchors": {"producer": "code_anchors", "kind": "projection", "consumer": "render_brief_to_text"},
 }
 
 

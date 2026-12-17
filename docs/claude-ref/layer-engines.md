@@ -4670,6 +4670,28 @@ merged) · don't write the seen-topics store into the global memory directory
 · don't drop a repeated match from `mc.matches` — tag and reframe, never
 suppress.
 
+## Code line anchors in the brief (Corvin-Knowledge ADR-2355, T-0617)
+
+**What it closes:** a turn that names a code location ("change `core/x/cache.py:120`") reached the worker without the decisions
+that govern that line, although the knowledge base's line index knows them. The worker then rediscovered - or contradicted - them.
+
+**Mechanism — stage `code_anchors`** (`corvin_operator/context_engineering/stages/code_anchors.py`, `effect=pure`, `trust=builtin`,
+`requires=("memory",)`), in BOTH `DEFAULT_PIPELINE` and `ACTIVE_PIPELINE`, right after `graph`. A tenant with a hand-authored
+`spec.context_engineering.pipeline` must list it itself (the same rule as `l10_adapter`). `code_anchor_context.bound_knowledge` finds up to
+3 locations in the task (`[Repo:]path/with/slash.ext[:line]`; URLs and `..` refused), scans `<KB>/kb/anchors/anchors.jsonl` once (the quoted
+path as a pre-filter, the field compared after parsing; a symlinked index or one above 128 MiB is not read), drops `touched` rows and rows of
+other lines (a file-level row still counts), and renders up to 4 entries per location as "Knowledge bound to <loc>": id, status, title, how the
+line is bound, a superseded entry flagged "follow its successor", and the core of its Decision (500 characters). The section comes before
+"Related decisions". It is part of the brief Gate-1/Gate-2 inspect; nothing is written, no process is started, no KB code is imported.
+
+**Which knowledge base:** `kb_projection.kb_repo(tenant)` - the board's own binding. Where the console module is not importable, only the
+operator tenant (`CORVIN_KB_TENANT`, default `_default`) falls back to `CORVIN_KB_REPO` or the sibling `Corvin-Knowledge`, both checked with
+the same `scripts/kb.py` + `kb/_meta/sources.yaml` markers; another tenant never reads the operator's knowledge base.
+
+**Proof.** `corvin_operator/context_engineering/tests/test_cel_code_anchors_e2e.py` through `build_context` and `render_brief_to_text`: the
+order of bindings, the superseded flag, the Decision core, no `touched`/other-line entry, nothing for a turn without a location, nothing for
+another tenant.
+
 ## Console tier rows naming OpenRouter / Ollama Cloud
 
 A Models-page tier row (`SIMPLE`/`MEDIUM`/`COMPLEX`) whose provider is not Anthropic used to

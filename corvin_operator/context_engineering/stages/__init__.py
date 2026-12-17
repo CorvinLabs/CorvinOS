@@ -34,6 +34,8 @@ from .grades import (  # noqa: E402  (ADR-0285)
 from . import l10_adapter  # noqa: F401,E402
 # Context Source Priority Resolver (ADR-2098) — in DEFAULT_PIPELINE + ACTIVE_PIPELINE
 from . import context_priority_stage  # noqa: F401,E402
+# Code line anchors (Corvin-Knowledge ADR-2355, T-0617) — in DEFAULT_PIPELINE + ACTIVE_PIPELINE
+from . import code_anchors  # noqa: F401,E402
 
 __all__ = [
     "ContextBundle", "StageCtx", "StageTelemetry", "ContextStage", "SCRATCH_KEYS",

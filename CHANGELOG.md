@@ -16,6 +16,8 @@
   Corvin-Knowledge's `scripts/code_anchors.py` builds. The console only reads it. Needs a plugin with the line layer (VS Code, JetBrains).
 - **The line index stays current by itself**: the projector's slow loop starts `code_anchors.py build --if-stale` in the background
   (bound KB only, never waited for, skipped on a saturated host). Agents read it with the read-only `kb_anchors_query.py`.
+- **A turn that names a code line gets the decisions bound to it**: the CEL stage `code_anchors` (default and active pipeline)
+  puts the bound entries - status, superseded flag, the core of the Decision - into the brief.
 
 ### Fixed — set up the CorvinOS checkout itself as a project; `kb` commands the path gate accepts; Node on Windows on ARM (2026-12-13)
 - **A checkout with its own, git-ignored Corvin home can be adopted.** Opening the CorvinOS folder in an IDE and choosing "Set up project"
