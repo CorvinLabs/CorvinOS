@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added — closing work that was delivered before its task was moved (2026-12-17)
+- **`kb task <T> done --retroactive`** (Corvin-Knowledge ADR-2356): a named human closes a never-started code task directly from `open`, with a
+  reason and evidence newer than the task; the closure is marked and no start is invented. The kb engine pin in the path gate moves with it.
+
 ### Added — the voice summary follows the answer's language; CorvinOS registers itself to start by itself; code navigation anchors (2026-12-17)
 - **`/voice/tts` accepts `lang: "auto"`** (IDE plugins). The language is read from the ANSWER text with an all-language detector, then the
   caller's `lang_hint`, the configured default and English; the spoken summary, the voice and `X-Corvin-Lang` use that one language.

@@ -258,6 +258,12 @@ original's uids (REVIEW-0066 M3; `projection.store_ref`/`kb_uid`, docs/claude-re
   `kb task <id> done --evidence call_site=… --evidence e2e_test=… --evidence exit_code=0
   --evidence commit=<sha on origin/main> [--evidence repo=CorvinOS]`. A board drag to *done* sends
   no evidence, so for such a task it answers 409 with the KB's message — close it from the CLI.
+- **Work delivered before its task was moved (ADR-2356):** a code task that was NEVER started closes with
+  `kb task <id> done --retroactive --actor <human> --reason "<what, when, why never started>" --evidence …` (same four evidence keys).
+  Only for a named human (not an agent, not the default actor), only when neither the audit log nor the task file's git history shows an
+  `in_progress`, and only with evidence not older than the task (earlier of author/committer date ≥ `created`). The closure is marked
+  (`done_evidence.retroactive`, `retroactive_reason`, an audit record `open -> done, retroactive: true`, no invented start). A started
+  task is closed the normal way.
 - **Definition of done:** the planned `definition_of_done` is the acceptance criterion and is never
   overwritten; a `dod` sent with a board move to a task that already has one is stored as
   `completion_note`.

@@ -251,6 +251,8 @@ destructive forms; the interpreter class is the sandbox's responsibility.
 
 ## Pinned trusted tool: the one exception to the Python AST gate
 
+_Re-pinned 2026-12-17: `kb.py` carries ADR-2356 (`kb task … --retroactive`); the plugin's vendored engine (Knowledge Graph 1.4.6) and `_KB_ENGINE_PIN` hold the same bytes._
+
 The AST gate (Gate 1, `_python_ast_check`) refuses any `python3 <file>.py` whose file imports `subprocess`, `socket`,
 `importlib`, ... . Corvin-Knowledge's CLI `scripts/kb.py` imports `subprocess` for git, so every agent session was
 locked out of `kb new` / `kb task` / `kb check`. `_PINNED_PYTHON_TOOLS` in `path_gate.py` is the **single** exception:

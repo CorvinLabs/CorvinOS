@@ -329,7 +329,7 @@ first. G4 counts only a review closed by `kb review close` (audited); hand-edite
 SkillForge guidance skills (`kb learn`, `kb guidance`). Agents (`--actor agent:*`) are held to
 `kb/_meta/autonomy.yaml` (A1 drafts, A2 only ready + not human-required — a missing `risk:` IS
 human-required, A3 human only) and circuit breakers (`kb breaker status|reset`, reset is human).
-`kb task … --dod` never replaces a planned definition of done (it becomes `completion_note`).
+A code task that was never started (no `in_progress` in the audit log or the file's history) can be closed by a named human with `kb task <T> done --retroactive --actor <name> --reason … --evidence …` (ADR-2356; evidence must be newer than the task, the closure is marked, an agent is refused). `kb task … --dod` never replaces a planned definition of done (it becomes `completion_note`).
 kb commits like `git commit` does — it holds `index.lock` from its first write to the index swap
 (private index + `commit-tree` + compare-and-swap on the branch ref): no git hook runs for any kb git command, a
 `git add`/`commit` during a kb write fails on the lock (retry), and kb refuses to write while a
