@@ -453,6 +453,7 @@ class VoiceStatusResponse(BaseModel):
     tts: dict[str, ProviderStatus] = Field(default_factory=dict)
     offline_voice: OfflineVoiceStatus | None = None
     voice_plan: VoicePlan | None = None
+    ffmpeg: str = ""
 
 
 def _safe_provider_status(name: str, info: dict) -> ProviderStatus:
@@ -522,6 +523,7 @@ def voice_status(
         tts=tts,
         offline_voice=offline,
         voice_plan=_voice_plan(lang, tts),
+        ffmpeg=_bundled_ffmpeg(),
     )
 
 
@@ -575,6 +577,16 @@ def _voice_plan(query_lang: str | None, tts: dict[str, ProviderStatus]) -> Voice
     except Exception:  # noqa: BLE001
         _log.warning("voice plan failed", exc_info=True)
         return None
+
+
+def _bundled_ffmpeg() -> str:
+    """The ffmpeg this install ships, for a local client that records the microphone and has
+    none on PATH (a fresh Windows or macOS). The route answers loopback sessions only."""
+    try:
+        import imageio_ffmpeg  # noqa: PLC0415
+        return imageio_ffmpeg.get_ffmpeg_exe() or ""
+    except Exception:  # noqa: BLE001 — a status poll must never fail on this
+        return ""
 
 
 def _display_language() -> str:

@@ -175,7 +175,9 @@ def provider_status() -> dict[str, dict]:
         from .local_whisper import (
             _default_local_model,
             _faster_whisper_importable,
+            _looks_truncated,
             _models_dir,
+            _usable_present_model,
             _prefer_faster_whisper,
         )
 
@@ -195,7 +197,13 @@ def provider_status() -> dict[str, dict]:
                 package_installed = False
             model_name = os.environ.get("CORVIN_STT_LOCAL_MODEL", "").strip() or _default_local_model()
             model_path = _models_dir() / f"ggml-{model_name}.bin"
-            model_present = model_path.exists() and model_path.stat().st_size > 0
+            model_present = (model_path.exists() and model_path.stat().st_size > 0
+                             and not _looks_truncated(model_path, model_name))
+            if not model_present:
+                # Another complete model on disk works too: the loader falls back to it.
+                other = _usable_present_model()
+                if other:
+                    model_name, model_present = other, True
             ready = package_installed and model_present
             if ready:
                 detail = f"ready (model {model_name!r})"

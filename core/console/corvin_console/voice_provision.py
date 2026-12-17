@@ -144,29 +144,38 @@ def self_heal(lang: str | None, *, tenant_id: str) -> dict:
 # machine was offline) speech input stayed "not ready" until someone re-ran the
 # installer. The status check now fetches it itself, like the offline voice.
 _STT_MIN_BYTES = 30 * 1024 * 1024      # the smallest tier is ~57 MB; an error page is kilobytes
+_STT_RETRY_S = 60.0                    # a broken-off download is tried again soon: the setup check is waiting
 _stt_job: dict = {"thread": None, "last": None}
 
 
 def _fetch_whisper(model: str, models_dir) -> None:
-    """Download into a private folder, then move: a half-written file never counts as a model."""
+    """Download into a private file, then move: a half-written file never counts as a model.
+
+    urllib, not pywhispercpp's ``requests`` downloader: it trusts the operating system's
+    certificates (a company TLS proxy breaks the other one) and it lets an HTTP error
+    or a short body be told apart from a model."""
     import os  # noqa: PLC0415
     import shutil  # noqa: PLC0415
     import tempfile  # noqa: PLC0415
     from pathlib import Path  # noqa: PLC0415
+    from urllib.request import urlopen  # noqa: PLC0415
 
-    from pywhispercpp.utils import download_model  # noqa: PLC0415
+    from pywhispercpp.utils import _get_model_url  # noqa: PLC0415
 
-    os.environ.setdefault("TQDM_DISABLE", "1")
     models_dir = Path(models_dir)
     models_dir.mkdir(parents=True, exist_ok=True)
-    tmp = Path(tempfile.mkdtemp(prefix=".fetch-", dir=models_dir))
+    fd, name = tempfile.mkstemp(prefix=".fetch-", dir=models_dir)
+    tmp = Path(name)
     try:
-        got = Path(download_model(model, download_dir=str(tmp)))
-        if got.stat().st_size < _STT_MIN_BYTES:
+        with os.fdopen(fd, "wb") as out, urlopen(_get_model_url(model), timeout=60) as resp:  # noqa: S310 - fixed https URL
+            expected = int(resp.headers.get("content-length") or 0)
+            shutil.copyfileobj(resp, out, 1024 * 1024)
+        size = tmp.stat().st_size
+        if size < _STT_MIN_BYTES or (expected and size != expected):
             raise OSError("incomplete download")
-        os.replace(got, models_dir / got.name)
+        os.replace(tmp, models_dir / f"ggml-{model}.bin")
     finally:
-        shutil.rmtree(tmp, ignore_errors=True)
+        tmp.unlink(missing_ok=True)
 
 
 def self_heal_stt(*, tenant_id: str) -> str:
@@ -174,15 +183,15 @@ def self_heal_stt(*, tenant_id: str) -> str:
     Returns "downloading", "ready", or "" (nothing to do / not possible). Never raises."""
     try:
         from stt.local_whisper import (  # type: ignore[import]  # noqa: PLC0415
-            _default_local_model, _first_present_model, _models_dir)
-        if _first_present_model():
+            _default_local_model, _models_dir, _usable_present_model)
+        if _usable_present_model():
             return "ready"
         with _lock:
             thread = _stt_job["thread"]
             if thread is not None and thread.is_alive():
                 return "downloading"
             now = time.monotonic()
-            if _stt_job["last"] is not None and now - _stt_job["last"] < _SELF_HEAL_BACKOFF_S:
+            if _stt_job["last"] is not None and now - _stt_job["last"] < _STT_RETRY_S:
                 return ""
             if _vm is None or _egress_denied(tenant_id):
                 return ""

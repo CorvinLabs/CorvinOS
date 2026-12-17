@@ -561,6 +561,19 @@ def _looks_truncated(model_file: Path, size: str) -> bool:
         return False
 
 
+def _usable_present_model() -> "str | None":
+    """The best model on disk that is not a broken-off download, or None. Any such
+    model makes speech input usable (the loader falls back to it)."""
+    d = _models_dir()
+    try:
+        names = [p.name[len("ggml-"):-len(".bin")] for p in d.glob("ggml-*.bin")
+                 if p.is_file() and p.stat().st_size > 0]
+    except OSError:
+        return None
+    ok = [n for n in names if not _looks_truncated(d / f"ggml-{n}.bin", n)]
+    return max(ok, key=lambda m: (_model_family_rank(m), m)) if ok else None
+
+
 def _plan_model_heal(size: str, model_file: Path, now: float) -> "tuple[bool, str]":
     """Decide whether a failed model load warrants a quarantine+re-download
     self-heal (VOICE-F3).

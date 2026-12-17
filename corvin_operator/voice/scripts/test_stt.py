@@ -721,7 +721,8 @@ class ProviderStatusTests(unittest.TestCase):
         # (>= 16 GB + >= 8 CPU) box. Use _default_local_model() so the fixture
         # name tracks the real pick on every host.
         from stt.local_whisper import _default_local_model
-        (model_dir / f"ggml-{_default_local_model()}.bin").write_bytes(b"fake-model-bytes")
+        with open(model_dir / f"ggml-{_default_local_model()}.bin", "wb") as fh:
+            fh.truncate(1024 ** 3)   # sparse, big enough for every tier: a tiny file is a broken-off download
         fake_pywhispercpp = mock.MagicMock()
         with mock.patch.dict(sys.modules, {
             "pywhispercpp": fake_pywhispercpp,
