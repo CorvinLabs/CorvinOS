@@ -145,7 +145,8 @@ class TestLiveTurnAttach(unittest.TestCase):
                     self.finish.set()
                     tail = _receive_until(late, lambda e: e["type"] == "done")
                     self.assertEqual(tail[-1], {"type": "done", "attached": True, "turn_id": turn_id})
-                    self.assertIn({"type": "result", "text": "Teil 1. Teil 2."}, tail)
+                    # ADR-2349: the result names its turn (the voice claim key).
+                    self.assertIn({"type": "result", "text": "Teil 1. Teil 2.", "turn_id": turn_id}, tail)
 
                 # The owner sees its own turn exactly once (no fan-out echo).
                 owner_tail = _receive_until(owner, lambda e: e["type"] == "done")

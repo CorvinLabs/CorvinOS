@@ -1047,6 +1047,14 @@ class TtsRequest(BaseModel):
     # server; never a path component.
     msg_id: str | None = Field(None, min_length=1, max_length=128,
                                pattern=r"^[A-Za-z0-9_:.-]+$")
+    # ADR-2349 — one owner per spoken summary. A client that speaks a finished chat
+    # turn names the turn (`result.turn_id`); the console lets ONE client speak it:
+    # a refused client gets 204 + `X-Corvin-Voice-Owner: other` and nothing is
+    # synthesised. `origin` says this client sent the turn. Omitted: not arbitrated
+    # (an explicit "Voice summary" click, the welcome greeting, a client that predates it).
+    turn_id: str | None = Field(None, min_length=1, max_length=128,
+                                pattern=r"^[A-Za-z0-9_:.-]+$")
+    origin: bool = Field(False)
     model_config = {"extra": "forbid"}
 
 
@@ -1647,6 +1655,36 @@ def _persist_turn_voice(tenant_id: str, sid: str, text: str,
         return None
 
 
+_VOICE_OWNER_HEADER = "X-Corvin-Voice-Owner"
+
+
+def _claim_voice(rec: session_auth.SessionRecord, sid: str, key: str, origin: bool) -> bool:
+    """True when this client may speak ``key`` (voice_claims.py: the first claim wins; the sender's
+    voice belongs to the sender while it is connected)."""
+    from .. import live_turns as _live_turns  # noqa: PLC0415
+    from .. import voice_claims as _vc  # noqa: PLC0415
+    granted, _reason = _vc.claim(
+        rec.tenant_id, sid, key, origin=origin,
+        sender_connected=lambda token: _live_turns.is_connected(rec.tenant_id, sid, token))
+    return granted
+
+
+class VoiceClaimRequest(BaseModel):
+    sid: str = Field(..., min_length=1, max_length=128, pattern=r"^[A-Za-z0-9_-]+$")
+    key: str = Field(..., min_length=1, max_length=128, pattern=r"^[A-Za-z0-9_:.-]+$")
+    model_config = {"extra": "forbid"}
+
+
+@router.post("/voice/claim")
+async def voice_claim(
+    body: VoiceClaimRequest,
+    rec: Annotated[session_auth.SessionRecord, Depends(require_csrf)],
+) -> dict[str, bool]:
+    """Ask to play audio that already exists (a task recap), once across every client of the chat
+    (ADR-2349). The turn summary does not come here: ``/voice/tts`` arbitrates it with its own request."""
+    return {"granted": _claim_voice(rec, body.sid, body.key, False)}
+
+
 @router.post("/voice/tts")
 async def voice_tts(
     body: TtsRequest,
@@ -1654,6 +1692,9 @@ async def voice_tts(
 ) -> Response:
     """Bounded async wrapper — see _TTS_MAX_CONCURRENCY. The synthesis itself is
     unchanged and still runs in the threadpool, but only once a slot is free."""
+    if body.sid and body.turn_id and not _claim_voice(rec, body.sid, body.turn_id, body.origin):
+        # Another client speaks this turn (ADR-2349): no synthesis, no archive, no second voice.
+        return Response(status_code=204, headers={_VOICE_OWNER_HEADER: "other"})
     wait_timeout = _compute_tts_wait_timeout(len(body.text or ""))
     resp = await _run_with_tts_slot(
         _voice_tts_sync, body, rec,

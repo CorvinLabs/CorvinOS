@@ -52,11 +52,14 @@ import {
   openSessionWorkdir,
   uploadAttachments,
   sendBtwNote,
+  claimVoice,
+  recapClaimKey,
   ApiError,
   type AttachmentMeta,
   type ChatSessionListResponse,
   type ChatSessionSummary,
   type ChatTurn,
+  type VoiceClaim,
 } from "@/lib/api";
 import { useLocation, useNavigate, useParams } from "react-router-dom";
 import { useAuth } from "@/lib/auth";
@@ -900,8 +903,14 @@ function ChatPane({
   const pendingSpeakRef = React.useRef<{
     text: string;
     lang: string;
+    /** The turn this text belongs to and whether this tab sent it (one owner per spoken turn). */
+    claim?: VoiceClaim;
     timer: ReturnType<typeof setTimeout>;
   } | null>(null);
+  // The live-turn id this tab started (`turn_started` goes to the sending socket only). A result
+  // of any other turn was sent by another client of the chat — the IDE chat, a second tab — and
+  // the console lets the sender speak it while it is connected (voice_claims.py, ADR-2349).
+  const ownTurnIdRef = React.useRef<string | null>(null);
   const fallbackSpokenRef = React.useRef(false);
   const firePendingSpeakRef = React.useRef<() => void>(() => {});
 
@@ -990,7 +999,15 @@ function ChatPane({
   useAutoPlayTaskSummaries(sid, {
     enabled: voiceOut,
     idle: voiceState === "idle" && !streaming,
-    play: (summary) => { if (summary.audio_url) void playAudioUrl(summary.audio_url); },
+    // One client of the chat plays a recap (the console inside the IDE and a browser tab are
+    // separate browsers with separate "heard" lists): the server hands it to the first to ask.
+    play: (summary) => {
+      const url = summary.audio_url;
+      if (!url) return;
+      void claimVoice(sid, recapClaimKey(summary.task_id), csrf).then((granted) => {
+        if (granted) void playAudioUrl(url);
+      });
+    },
   });
 
   // ── Session setup: connect WS + load history ──────────────────────────────
@@ -1026,7 +1043,7 @@ function ChatPane({
         // still trickles in late (timer fired early) is not spoken twice.
         fallbackSpokenRef.current = true;
         noteLiveSpoken(sid);
-        playTts(pending.text, pending.lang, sid).catch(() => { /* surface in playTts */ });
+        playTts(pending.text, pending.lang, sid, { claim: pending.claim }).catch(() => { /* surface in playTts */ });
       }
     };
     firePendingSpeakRef.current = firePendingSpeak;
@@ -1035,6 +1052,7 @@ function ChatPane({
     // These side-effects only apply while this ChatPane is mounted (i.e. the
     // user is actually looking at this chat).
     const unsubEvents = subscribeEvents(sid, (evt: StreamEvent) => {
+      if (evt.type === "turn_started" && evt.turn_id) ownTurnIdRef.current = evt.turn_id;
       // ADR-2236: an interim result (a wake-up while background tasks still run) is
       // progress. Speaking it would read out every update and replay the last one.
       if (evt.type === "result" && evt.text && !evt.interim) {
@@ -1057,12 +1075,16 @@ function ChatPane({
         // waiting unconditionally we ARM the client-side fallback above.
         // ONLY update lastTts when we have the FINAL result event (annotation_pending === false),
         // to ensure the Voice TTS speaks from the complete, final output—not an intermediate version.
+        const claim: VoiceClaim | undefined = evt.turn_id
+          ? { turnId: evt.turn_id, origin: evt.turn_id === ownTurnIdRef.current }
+          : undefined;
         if (evt.annotation_pending) {
           if (pendingSpeakRef.current) clearTimeout(pendingSpeakRef.current.timer);
           fallbackSpokenRef.current = false;
           pendingSpeakRef.current = {
             text: evt.text,
             lang,
+            claim,
             // ~25 s safety net: server-side annotation takes at most ~16 s, so
             // well past that the final event is not coming on this socket.
             timer: setTimeout(firePendingSpeak, 25_000),
@@ -1083,7 +1105,7 @@ function ChatPane({
           if (voiceOutRef.current && !alreadySpoken) {
             // The reply is spoken live: its task recap would repeat it.
             noteLiveSpoken(sid);
-            playTts(evt.text, lang, sid).catch(() => { /* surface in playTts */ });
+            playTts(evt.text, lang, sid, { claim }).catch(() => { /* surface in playTts */ });
           }
         }
       }

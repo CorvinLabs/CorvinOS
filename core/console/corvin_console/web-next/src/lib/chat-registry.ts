@@ -139,7 +139,7 @@ export interface StreamEvent {
   client_id?: string;
   /** `done` only: the turn was stopped (e.g. from another tab), not finished. */
   cancelled?: boolean;
-  /** `turn_started` / `turn_attach` / attached `done`: the live turn's id. */
+  /** `turn_started` / `turn_attach` / attached `done` / `result`: the live turn's id (the voice claim key). */
   turn_id?: string;
   /** `done` only: this socket did not start the turn, it attached to it —
    *  its view must reconcile with the persisted record (live_turns.py). */
