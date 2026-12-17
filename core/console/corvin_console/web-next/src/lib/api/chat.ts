@@ -137,7 +137,12 @@ export interface ChatEfficiency {
   cost: {
     total_usd: number | null; per_turn_usd: number | null;
     per_1k_output_tokens_usd: number | null; cache_saving_usd: number | null;
+    /** The complete figure: the CLI's list-price total (subagents included) where the turn has one, else the rate-card main loop. Absent on an older console. */
+    total_all_usd?: number | null;
+    basis?: { cli_reported: number; rate_card: number; unpriced: number };
+    subagents?: { turns: number; output_tokens: number; input_side_tokens: number };
   };
+  includes?: { main_loop: boolean; subagents: boolean; delegated_workers: boolean; side_calls: boolean };
   cache: { hit_rate: number | null };
   code: {
     lines_added: number; lines_removed: number; lines_changed: number;

@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Fixed — a chat's cost now includes its subagents (2026-12-17)
+- **`GET /chat/sessions/{sid}/efficiency` priced the main loop only.** Subagent spend (the Task/Agent tool) was missing: the transcript reader that
+  was meant to add it was never wired. The turn now stores the CLI's own whole-process cost (`turn_usage.cli_cost`: `total_cost_usd` and `modelUsage`,
+  subagents included, per model); the answer carries `cost.total_all_usd`, `cost.basis`, `cost.by_model_cli`, `cost.subagents` and `includes`.
+  Delegated ACS workers and side calls are still not counted, and the answer says so.
+
 ### Added — closing work that was delivered before its task was moved (2026-12-17)
 - **`kb task <T> done --retroactive`** (Corvin-Knowledge ADR-2356): a named human closes a never-started code task directly from `open`, with a
   reason and evidence newer than the task; the closure is marked and no start is invented. The kb engine pin in the path gate moves with it.

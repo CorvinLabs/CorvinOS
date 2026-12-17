@@ -12,7 +12,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { http, HttpResponse } from "msw";
 import { server } from "../fixtures/server";
 import { ChatEfficiencyPanel } from "@/components/chat/ChatEfficiencyPanel";
-import { buildNotes, buildTiles, costBars, fmtPct, fmtUsd, NA } from "@/lib/chat-efficiency";
+import { buildNotes, buildTiles, costBars, fmtPct, fmtUsd, NA, totalCost } from "@/lib/chat-efficiency";
 import type { ChatEfficiency } from "@/lib/api/chat";
 
 function payload(over: Partial<ChatEfficiency> = {}): ChatEfficiency {
@@ -156,5 +156,20 @@ describe("chat-efficiency formatting", () => {
     ] });
     const bars = costBars(d, 40, 48);
     expect(bars.map((b) => b.height)).toEqual([2, 48]);
+  });
+
+  it("the total is the CLI's complete cost (subagents included) when the console gives one, the main loop's otherwise", () => {
+    const old = payload();
+    expect(totalCost(old)).toBe(0.1234);                       // an older console: no total_all_usd
+    expect(buildTiles(old).find((t) => t.id === "total-cost")!.value).toBe("$0.12");
+    const full = payload({ cost: { ...old.cost, total_all_usd: 0.5, basis: { cli_reported: 2, rate_card: 1, unpriced: 0 } } });
+    expect(totalCost(full)).toBe(0.5);
+    const tile = buildTiles(full).find((t) => t.id === "total-cost")!;
+    expect(tile.value).toBe("$0.50");
+    expect(tile.sub).toBe("2 of 3 turns priced by the CLI, 1 by the rate card");
+    expect(buildNotes(full).some((n) => /lower bound/.test(n) && /1 turn was recorded without the CLI's own cost/.test(n))).toBe(true);
+    const unknown = payload({ cost: { ...old.cost, total_all_usd: null, basis: { cli_reported: 0, rate_card: 0, unpriced: 3 } } });
+    expect(totalCost(unknown)).toBeNull();                      // unknown stays unknown, never falls back to a main-loop figure
+    expect(buildTiles(unknown).find((t) => t.id === "total-cost")!.value).toBe("—");
   });
 });

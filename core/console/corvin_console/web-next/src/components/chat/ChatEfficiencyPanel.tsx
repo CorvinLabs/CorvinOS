@@ -11,7 +11,7 @@ import * as React from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChevronDown, ChevronRight, Gauge, Loader2 } from "lucide-react";
 import { getChatEfficiency, type ChatEfficiency } from "@/lib/api/chat";
-import { buildNotes, buildTiles, costBars, fmtCompact, fmtInt, fmtUsd } from "@/lib/chat-efficiency";
+import { buildNotes, buildTiles, costBars, fmtCompact, fmtInt, fmtUsd, totalCost } from "@/lib/chat-efficiency";
 
 export interface ChatEfficiencyPanelProps {
   sid: string;
@@ -64,7 +64,7 @@ export function ChatEfficiencyPanel({ sid, streaming }: ChatEfficiencyPanelProps
           <span className="font-medium">Cost &amp; efficiency</span>
           {open && data && data.coverage.turns > 0 && (
             <span className="ml-auto tabular-nums" data-testid="chat-efficiency-summary">
-              {fmtUsd(data.cost.total_usd)} · {fmtCompact(data.tokens.output)} output tokens
+              {fmtUsd(totalCost(data))} · {fmtCompact(data.tokens.output)} output tokens
             </span>
           )}
         </button>

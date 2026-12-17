@@ -43,7 +43,18 @@ Every ratio divides figures from the **same set of turns**.
 - **Changed lines are what the CLI diff reported.** A truncated diff (200-line bound) makes the figure a lower
   bound (`>=` in the UI); a diff withheld by the credential gate removes the turn from line figures; a Bash
   command that changes files without naming them is not seen.
-- **Not included:** delegated worker runs (ACS) - they are not in the turn log (`includes_delegated_workers: false`).
+- **Subagents are included, from the CLI's own `result` event (2026-12-17).** `result.usage` is the main loop only; `modelUsage` and
+  `total_cost_usd` cover the whole CLI process, subagents included, per model, at list price - measured against the real CLI: one subagent call
+  added 25 690 cache-write tokens to `modelUsage` that `usage` did not hold. Both are CUMULATIVE over the process (a second result after an injected
+  `/btw` holds the sum) and a turn is one process, so the LAST result is the turn's total. `chat_runtime` snapshots it as `turn_usage.cli_cost`
+  (`chat_efficiency.cli_cost_from_result`); the cost block then carries `total_all_usd` (the CLI figure where the turn has one, the rate-card main-loop
+  figure where it does not), `basis` (`cli_reported` / `rate_card` / `unpriced` turn counts), `by_model_cli` and `subagents` (output and input-side
+  tokens beyond the main loop). A turn recorded before 2026-12-17 has no `cli_cost` and is priced from its main loop only - `basis` says how many.
+  Nothing re-reads the CLI's transcripts (they are deleted after about 30 days), and the unwired `chat_efficiency_sources.py` transcript reader
+  was not used. `includes` lists what the total covers: `main_loop`, `subagents`, `delegated_workers: false`, `side_calls: false`.
+- **Not included:** delegated worker runs (ACS; `includes_delegated_workers: false`) - their token split lives only in the audit chain's
+  `engine.span.end` records, which a request must not walk (880 MB) - and the side calls of a turn (voice summary, annotation), which have no per-chat
+  record. 39 ACS runs of web chats exist on the operator install; their spend is not in any chat's figure.
 - **Window:** the whole chat (`window.scope = "chat_lifetime"`). The usage epoch (ADR-0760) is the Models
   page's view and does not apply here.
 - `coverage` in the payload carries the turn counts behind each exclusion; the UI turns them into notes.

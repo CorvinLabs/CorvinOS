@@ -5102,6 +5102,18 @@ def record_side_turn(sess: "WebChatSession", prompt: str, reply: str, *,
         pass
 
 
+def _chat_cost_from_result(evt: Any) -> dict[str, Any] | None:
+    """The CLI-reported whole-process cost of a ``result`` event (``chat_efficiency.cli_cost_from_result``).
+
+    Never raises: a record the turn cannot persist is a turn without a complete-cost figure, not a failed turn.
+    """
+    try:
+        from .chat_efficiency import cli_cost_from_result  # noqa: PLC0415
+        return cli_cost_from_result(evt)
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def _append_turn(sess: "WebChatSession", role: str, parts: list[dict[str, Any]],
                  voice_key_hint: str | None = None, tde_progress: dict[str, Any] | None = None,
                  execution_context: dict[str, Any] | None = None,
@@ -7488,6 +7500,10 @@ async def _stream_turn_impl(
     # no `os_turn.completed` at all and the Model Cost Optimizer never saw
     # them. Binding it up here costs nothing and makes the closure total.
     last_usage: dict[str, Any] | None = None
+    # The CLI's own whole-process cost of this turn (total_cost_usd + modelUsage, subagents included),
+    # from the LAST result event: both are cumulative over the one process a turn spawns. None until a
+    # result reports one - a turn without it is priced from `usage` alone and says so (chat_efficiency).
+    _cli_cost: dict[str, Any] | None = None
     # Requested model; overwritten with the subprocess-confirmed model from
     # the stream-json init event once it arrives.
     _os_model_used = _os_model or ""
@@ -9520,6 +9536,7 @@ async def _stream_turn_impl(
                         _bgs.audit_transition(_bg, _tr)                          # ADR-2236
                 if _bg is not None and (_bg.open_children or _bg.all_children):  # ADR-2236
                     last_usage = evt.get("usage") or {}                          # ADR-2236
+                    _cli_cost = _chat_cost_from_result(evt) or _cli_cost
                     _exec_ctx_builder.set_usage(last_usage)                      # ADR-2236
                     if _bg_held and _this_result.strip():                        # ADR-2236
                         _bg_last_interim = _bg_held                              # ADR-2236
@@ -9556,6 +9573,7 @@ async def _stream_turn_impl(
                 else:
                     result_text = result_text or _this_result or "".join(final_text_parts)
                 last_usage = evt.get("usage") or {}
+                _cli_cost = _chat_cost_from_result(evt) or _cli_cost
                 # Phase 2a: Extract token usage from stream-json result event
                 _exec_ctx_builder.set_usage(last_usage)
                 # annotation_pending tells the client "a second, final result
@@ -9768,6 +9786,8 @@ async def _stream_turn_impl(
                        "cache_read_input_tokens": _raw_count("cache_read_input_tokens"),
                        "cache_creation_input_tokens": _raw_count("cache_creation_input_tokens"),
                    } if last_usage else None)}
+    if _cli_cost:
+        _turn_usage["cli_cost"] = _cli_cost
     yield {"type": "turn_usage", **_turn_usage}
     # ADR-0365 token metrics: the same measured usage, per session, in the tenant's own
     # <tenant_home>/learning/token_metrics.db (the Vibe dashboard's token panel). Imported

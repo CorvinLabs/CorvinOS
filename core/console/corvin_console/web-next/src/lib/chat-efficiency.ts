@@ -53,6 +53,11 @@ export interface Tile {
   help: string;
 }
 
+/** The complete cost where the console gives one (`total_all_usd`), else the main loop's (an older console). */
+export function totalCost(d: ChatEfficiency): number | null {
+  return d.cost.total_all_usd !== undefined ? d.cost.total_all_usd : d.cost.total_usd;
+}
+
 /** The dashboard's metric tiles, in reading order. */
 export function buildTiles(d: ChatEfficiency): Tile[] {
   const c = d.coverage;
@@ -60,9 +65,13 @@ export function buildTiles(d: ChatEfficiency): Tile[] {
   const lineScope = `${c.line_turns} turn${c.line_turns === 1 ? "" : "s"} with a known diff`;
   return [
     {
-      id: "total-cost", label: "Total cost", value: fmtUsd(d.cost.total_usd),
-      sub: `${c.priced} of ${c.turns} turns priced`,
-      help: "Sum over priced turns of input, output, cache-write and cache-read tokens at the model's list price. Turns on a model outside the rate card, or without a complete usage report, are excluded - not counted as $0.",
+      id: "total-cost", label: "Total cost", value: fmtUsd(totalCost(d)),
+      sub: d.cost.basis
+        ? `${d.cost.basis.cli_reported} of ${c.turns} turns priced by the CLI, ${d.cost.basis.rate_card} by the rate card`
+        : `${c.priced} of ${c.turns} turns priced`,
+      help: d.cost.basis
+        ? "The CLI's own list-price total of every turn, subagents included, where the turn recorded it; otherwise the main loop's tokens at the rate card's price. Turns without either are excluded - not counted as $0. Delegated workers (ACS) and the voice-summary calls are not included."
+        : "Sum over priced turns of input, output, cache-write and cache-read tokens at the model's list price. Turns on a model outside the rate card, or without a complete usage report, are excluded - not counted as $0.",
     },
     {
       id: "cost-per-turn", label: "Cost per turn", value: fmtUsd(d.cost.per_turn_usd),
@@ -115,8 +124,10 @@ export function buildNotes(d: ChatEfficiency): string[] {
     notes.push("Some diffs were truncated, so changed lines are a lower bound.");
   if (d.window.history_truncated)
     notes.push("This chat is longer than the analysed history; the oldest turns are not included.");
+  if (d.cost.basis && d.cost.basis.rate_card + d.cost.basis.unpriced > 0)
+    notes.push(`${d.cost.basis.rate_card + d.cost.basis.unpriced} turn${d.cost.basis.rate_card + d.cost.basis.unpriced === 1 ? " was" : "s were"} recorded without the CLI's own cost (older turns): subagents are missing from ${d.cost.basis.rate_card + d.cost.basis.unpriced === 1 ? "it" : "them"}, so the total is a lower bound.`);
   if (!d.includes_delegated_workers)
-    notes.push("Delegated worker runs (ACS) are not part of this chat's turn log and are not included.");
+    notes.push("Delegated worker runs (ACS) and the voice-summary calls are not part of this chat's turn log and are not included.");
   return notes;
 }
 
