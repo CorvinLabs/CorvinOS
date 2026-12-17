@@ -212,6 +212,6 @@ def test_a_short_answer_on_a_german_install_is_not_read_in_the_ide_ui_language(s
 
 def test_read_aloud_segments_follow_the_text_not_the_requested_language(spoken):
     client, calls = spoken
-    r = client.post("/v1/console/voice/segment", json={"text": ANSWERS["de"], "lang": "en", "index": 0})
+    r = client.post("/v1/console/voice/segment", json={"text": ANSWERS["de"], "lang": "en", "index": 0, "sid": "segtest"})
     assert r.status_code == 200, r.text
     assert r.headers["x-corvin-lang"] == "de" and _say_lang(calls) == "de"
