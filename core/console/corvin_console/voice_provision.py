@@ -137,3 +137,78 @@ def self_heal(lang: str | None, *, tenant_id: str) -> dict:
             return st
         _last_self_heal[key] = now
     return provision(lang, tenant_id=tenant_id, sid_fingerprint="system", trigger="self_heal")
+
+
+# ── Speech input (whisper) ──────────────────────────────────────────────────
+# The installer fetches the whisper model once. When that download broke off (or the
+# machine was offline) speech input stayed "not ready" until someone re-ran the
+# installer. The status check now fetches it itself, like the offline voice.
+_STT_MIN_BYTES = 30 * 1024 * 1024      # the smallest tier is ~57 MB; an error page is kilobytes
+_stt_job: dict = {"thread": None, "last": None}
+
+
+def _fetch_whisper(model: str, models_dir) -> None:
+    """Download into a private folder, then move: a half-written file never counts as a model."""
+    import os  # noqa: PLC0415
+    import shutil  # noqa: PLC0415
+    import tempfile  # noqa: PLC0415
+    from pathlib import Path  # noqa: PLC0415
+
+    from pywhispercpp.utils import download_model  # noqa: PLC0415
+
+    os.environ.setdefault("TQDM_DISABLE", "1")
+    models_dir = Path(models_dir)
+    models_dir.mkdir(parents=True, exist_ok=True)
+    tmp = Path(tempfile.mkdtemp(prefix=".fetch-", dir=models_dir))
+    try:
+        got = Path(download_model(model, download_dir=str(tmp)))
+        if got.stat().st_size < _STT_MIN_BYTES:
+            raise OSError("incomplete download")
+        os.replace(got, models_dir / got.name)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def self_heal_stt(*, tenant_id: str) -> str:
+    """Fetch the whisper model when the engine is installed but no model is on disk.
+    Returns "downloading", "ready", or "" (nothing to do / not possible). Never raises."""
+    try:
+        from stt.local_whisper import (  # type: ignore[import]  # noqa: PLC0415
+            _default_local_model, _first_present_model, _models_dir)
+        if _first_present_model():
+            return "ready"
+        with _lock:
+            thread = _stt_job["thread"]
+            if thread is not None and thread.is_alive():
+                return "downloading"
+            now = time.monotonic()
+            if _stt_job["last"] is not None and now - _stt_job["last"] < _SELF_HEAL_BACKOFF_S:
+                return ""
+            if _vm is None or _egress_denied(tenant_id):
+                return ""
+            model, models_dir = _default_local_model(), _models_dir()
+            _stt_job["last"] = now
+
+            def _work() -> None:
+                ok = False
+                try:
+                    _fetch_whisper(model, models_dir)
+                    ok = True
+                except Exception as e:  # noqa: BLE001
+                    _log.warning("speech input model download failed: %s", type(e).__name__)
+                try:
+                    kw = dict(tenant_id=tenant_id, sid_fingerprint="system", action="voice.model_provision",
+                              target_kind="voice_model", target_id=f"whisper-{model}")
+                    if ok:
+                        console_audit.action_performed(**kw, trigger="self_heal")
+                    else:
+                        console_audit.action_failed(**kw, reason="download-failed")
+                except Exception:  # noqa: BLE001
+                    _log.warning("voice model audit failed", exc_info=True)
+
+            _stt_job["thread"] = threading.Thread(target=_work, name="stt-model", daemon=True)
+            _stt_job["thread"].start()
+            return "downloading"
+    except Exception:  # noqa: BLE001 — a status poll must never fail on this
+        _log.warning("speech input model check failed", exc_info=True)
+        return ""

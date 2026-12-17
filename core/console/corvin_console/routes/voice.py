@@ -499,6 +499,13 @@ def voice_status(
         except Exception:  # noqa: BLE001
             _log.warning("STT status probe failed", exc_info=True)
 
+    # Speech input: engine there, model missing → fetch it now (the setup check polls this route).
+    local = stt_raw.get("local")
+    if local and local.get("package_installed") and local.get("model_present") is False:
+        from .. import voice_provision  # noqa: PLC0415
+        if voice_provision.self_heal_stt(tenant_id=_rec.tenant_id) == "downloading":
+            stt_raw["local"] = {**local, "detail": "downloading the speech model…"}
+
     tts_raw: dict[str, dict] = {}
     if _SAY_STATUS_OK and _say_module is not None:
         try:

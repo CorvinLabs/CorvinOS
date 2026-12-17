@@ -96,7 +96,8 @@ def _sandbox(tenant_id: str = "_default"):
             from corvin_console import voice_provision
             with mock.patch.object(voice_provision, "self_heal",
                                    return_value=dict(_OFFLINE_READY)) as heal:
-                yield {"client": client, "rec": rec, "self_heal": heal}
+                with mock.patch.object(voice_provision, "self_heal_stt", return_value="") as stt_heal:   # never download in a test
+                    yield {"client": client, "rec": rec, "self_heal": heal, "stt_heal": stt_heal}
         finally:
             for k, v in prev.items():
                 if v is None:
