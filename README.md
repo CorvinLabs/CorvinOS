@@ -133,8 +133,8 @@ and nothing ever prompts for a password.
 ./install.sh --lan                          # allow pairing over LAN
 ./install.sh --with-claude-code             # also install the Claude Code CLI (not installed by default)
 ./install.sh --preset minimal               # console only
-./install.sh --autostart                    # start the console at login
-./install.sh --always-on                    # run as a service that survives reboot
+./install.sh --autostart                    # accepted, nothing to do: the console is ALWAYS registered to start by itself (boot on Linux, login on macOS)
+./install.sh --always-on                    # additionally run as a SYSTEM service (needs sudo; survives a reboot with nobody logged in)
 ./install.sh --check                        # read-only health check: one line per check, exit 0 healthy / 1 problems / 2 cannot decide
 ./install.sh --repair                       # rebuild whatever is unhealthy (configs are backed up first); your data is never touched
 ```
@@ -148,6 +148,11 @@ and nothing ever prompts for a password.
 .\install.ps1 -Check                         # read-only health check, same lines as install.sh --check (exit 0 / 1 / 2)
 .\install.ps1 -Repair                        # rebuild what is unhealthy (a backup first); your data is never touched
 ```
+
+CorvinOS always starts by itself: a systemd user unit plus linger on Linux (it starts at boot, before any login), an
+XDG autostart entry where there is no systemd user session, a LaunchAgent on macOS and a Scheduled Task at logon
+(Startup-folder launcher as fallback) on Windows. There is no switch to turn it off; `--check` / `-Check` reports a
+missing, disabled or half-written registration (`svc.*`) and the install / `--repair` run fixes it.
 
 What was tested where, per system (Linux distributions, macOS, Windows), and what only real hardware can prove: [Linux](docs/claude-ref/install-platforms-linux.md) · [macOS](docs/claude-ref/install-platforms-macos.md) · [Windows](docs/claude-ref/install-platforms-windows.md).
 

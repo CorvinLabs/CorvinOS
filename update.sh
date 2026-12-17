@@ -532,6 +532,13 @@ if [ "$SYSTEMD" = 1 ]; then
         _quiet "re-registering services" corvin-install --yes || warn "service registration incomplete — run: corvin-install --yes"
     fi
     [ -f "$SRC/scripts/setup.sh" ] && { bash "$SRC/scripts/setup.sh" --no-autostart >>"$LOG" 2>&1 || true; }
+    # linger: without it the console only starts once somebody logs in after a reboot (ADR-2350)
+    if command -v loginctl >/dev/null 2>&1 && [ "$(loginctl show-user "$(id -un)" -p Linger 2>/dev/null | sed -n 's/^Linger=//p')" = no ]; then
+        loginctl enable-linger "$(id -un)" >>"$LOG" 2>&1 || warn "linger is off - the console will not start at boot; run: sudo loginctl enable-linger $(id -un)"
+    fi
+elif [ "$OS" = Darwin ] && [ -x "$TOOL_PY" ] && [ ! -f "$HOME/Library/LaunchAgents/com.corvin.webui.plist" ]; then
+    # The LaunchAgent is what starts the console at login: gone (deleted, profile reset) = re-register it.
+    _quiet "re-registering the LaunchAgent" corvin-install --yes || warn "LaunchAgent registration incomplete - run: corvin-install --yes"
 fi
 
 # python3 for the fallback proof below. On a Mac without the Command Line Tools

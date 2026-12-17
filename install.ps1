@@ -1069,6 +1069,30 @@ function Test-ScheduledTaskActionCurrent {
            (([string]$have.Arguments).Trim().ToLowerInvariant() -eq ([string]$Wanted.Arguments).Trim().ToLowerInvariant())
 }
 
+# "" when the task will really start at logon; otherwise what is wrong. A task that exists
+# but is Disabled (Task Scheduler UI, a cleanup tool, group policy) or lost its trigger starts
+# nothing at logon, and until 2026-12-15 -Check called such a task healthy.
+function Get-ScheduledTaskArmProblem {
+    param($Task)
+    if (-not $Task) { return "there is no task" }
+    if ([string]$Task.State -eq "Disabled") { return "the task is disabled" }
+    $triggers = @($Task.Triggers)
+    if ($triggers.Count -eq 0) { return "the task has no trigger" }
+    if (@($triggers | Where-Object { $_.Enabled -ne $false }).Count -eq 0) { return "every trigger of the task is disabled" }
+    return ""
+}
+
+# The fallback when the Scheduled Task cannot be registered (group policy, a locked-down image):
+# a launcher in the user's Startup folder. It is the same hidden .vbs the task would run, so it
+# needs no rights beyond writing into the profile. Named differently from the task launcher so
+# a repair backup of both never overwrites one with the other.
+function Get-StartupLauncherPath {
+    $dir = ""
+    if ($env:APPDATA) { $dir = Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs\Startup" }
+    if (-not $dir) { return "" }
+    return (Join-Path $dir "CorvinOS-Autostart.vbs")
+}
+
 # -----------------------------------------------------------------------------
 # -Check (read-only diagnosis) and -Repair (rebuild what is unhealthy)
 # -----------------------------------------------------------------------------
@@ -1206,9 +1230,26 @@ function Get-InstallChecks {
         }
     }
 
-    # autostart_task: exists, runs THIS install's launcher, the launcher's target exists
+    # autostart_task: exists, is enabled and has a trigger, runs THIS install's launcher, the
+    # launcher's target exists. A missing task is a FAIL (autostart is not optional); a valid
+    # Startup-folder launcher (the documented fallback) keeps it at a warning.
+    $startupLauncher = Get-StartupLauncherPath
+    $startupOk = $false
+    if ($startupLauncher -and (Test-Path -LiteralPath $startupLauncher)) {
+        $startupText = ""
+        try { $startupText = [string](Get-Content -LiteralPath $startupLauncher -Raw -ErrorAction Stop) } catch { }
+        $startupExe = [regex]::Match($startupText, '(?i)([A-Za-z]:\\[^"]*?corvinos-serve\.exe)')
+        $startupHome = [regex]::Match($startupText, 'CORVIN_HOME""\)\s*=\s*""([^"]*)""')
+        $startupOk = ($startupText -match 'WScript\.Shell') -and
+            (-not $startupExe.Success -or (Test-Path -LiteralPath $startupExe.Groups[1].Value)) -and
+            (-not $startupHome.Success -or ($startupHome.Groups[1].Value.TrimEnd('\') -eq $CorvinHome.TrimEnd('\')))
+    }
     if (-not (Get-Command Get-ScheduledTask -ErrorAction SilentlyContinue)) {
-        & $add "svc.autostart" "warn" "the Task Scheduler cmdlets are not available here" ""
+        if ($startupOk) {
+            & $add "svc.autostart" "warn" "the Task Scheduler cmdlets are not available here; the Startup-folder launcher $startupLauncher starts the console at logon" ""
+        } else {
+            & $add "svc.autostart" "warn" "the Task Scheduler cmdlets are not available here (cannot tell whether the console starts at logon)" ""
+        }
     } else {
         $task = $null
         $taskName = "CorvinOS-AutoRestart"
@@ -1223,14 +1264,21 @@ function Get-InstallChecks {
         }
         $vbs = Join-Path $CorvinHome ("bin\" + $taskName + ".vbs")
         if (-not $task) {
-            & $add "svc.autostart" "warn" "no autostart task: the console will not restart at logon" "run install.ps1"
+            if ($startupOk) {
+                & $add "svc.autostart" "warn" "no autostart task; the Startup-folder launcher $startupLauncher starts the console at logon instead" ""
+            } else {
+                & $add "svc.autostart" "fail" "no autostart task and no Startup-folder launcher: the console will not start at logon" "run install.ps1 (registers the task; falls back to the Startup folder when policy blocks it)"
+            }
         } else {
             $wanted = [pscustomobject]@{ Execute = "wscript.exe"; Arguments = ('//B "' + $vbs + '"') }
             $vbsText = ""
             if (Test-Path -LiteralPath $vbs) { try { $vbsText = [string](Get-Content -LiteralPath $vbs -Raw -ErrorAction Stop) } catch { } }
             $exeInVbs = [regex]::Match($vbsText, '(?i)([A-Za-z]:\\[^"]*?corvinos-serve\.exe)')
             $homeInVbs = [regex]::Match($vbsText, 'CORVIN_HOME""\)\s*=\s*""([^"]*)""')
-            if (-not (Test-ScheduledTaskActionCurrent -Existing $task -Wanted $wanted)) {
+            $armProblem = Get-ScheduledTaskArmProblem -Task $task
+            if ($armProblem) {
+                & $add "svc.autostart" "fail" "task $taskName will not start at logon: $armProblem" $reinstall
+            } elseif (-not (Test-ScheduledTaskActionCurrent -Existing $task -Wanted $wanted)) {
                 & $add "svc.autostart" "fail" "task $taskName runs a launcher other than $vbs (checkout moved?)" $reinstall
             } elseif (-not $vbsText) {
                 & $add "svc.autostart" "fail" "the launcher $vbs is missing" $reinstall
@@ -1238,8 +1286,10 @@ function Get-InstallChecks {
                 & $add "svc.autostart" "fail" "the launcher starts $($exeInVbs.Groups[1].Value), which no longer exists" $reinstall
             } elseif ($homeInVbs.Success -and ($homeInVbs.Groups[1].Value.TrimEnd('\') -ne $CorvinHome.TrimEnd('\'))) {
                 & $add "svc.autostart" "fail" "the launcher sets CORVIN_HOME=$($homeInVbs.Groups[1].Value), this install uses $CorvinHome" $reinstall
+            } elseif ($startupOk) {
+                & $add "svc.autostart" "warn" "$taskName ($($task.State)) is fine, but a Startup-folder launcher ($startupLauncher) also starts a console at logon (the second one cannot bind the port)" "run install.ps1 (removes the redundant launcher)"
             } else {
-                & $add "svc.autostart" "ok" "$taskName ($($task.State))" ""
+                & $add "svc.autostart" "ok" "$taskName ($($task.State), starts at logon)" ""
             }
         }
     }
@@ -1366,6 +1416,8 @@ function Invoke-InstallRepair {
             foreach ($f in @(Get-ChildItem -LiteralPath (Join-Path $CorvinHome "bin") -Filter "CorvinOS-AutoRestart*.vbs" -ErrorAction SilentlyContinue)) {
                 & $backup $f.FullName
             }
+            $sl = Get-StartupLauncherPath
+            if ($sl) { & $backup $sl }
         } catch { }
         $null = $actions.Add("the autostart launcher and task will be re-registered")
     }
@@ -2256,6 +2308,7 @@ Write-Step "Registering autostart task"
 $taskName = "CorvinOS-AutoRestart"
 $taskPath = "\CorvinOS\"
 $autostartReady = $false
+$autostartVia = "task"
 if ($DryRun) {
     Write-Log -Message "[DRY RUN] Would register scheduled task $taskPath$taskName" -Level "Info"
 } else {
@@ -2280,6 +2333,9 @@ if ($DryRun) {
         $serveCmd = Get-Command corvinos-serve -ErrorAction SilentlyContinue
         if ($existingTask -and $existingIsHidden -and -not $serveCmd) {
             Write-Log -Message "Scheduled task $taskName already exists (state: $($existingTask.State)); corvinos-serve is not on PATH, so it cannot be refreshed" -Level "Info"
+            if ([string]$existingTask.State -eq "Disabled") {
+                try { $null = Enable-ScheduledTask -TaskName $taskName -TaskPath $taskPath -ErrorAction Stop; Write-Log -Message "Scheduled task $taskName was disabled -- enabled it again" -Level "Warn" } catch { }
+            }
             $autostartReady = $true
         } else {
             if (-not $serveCmd) {
@@ -2292,11 +2348,14 @@ if ($DryRun) {
             # logons. Without it, every single logon hijacks the default browser.
             # Always rewritten: the wrapper bakes in the exe path, the port and CORVIN_HOME of THIS run.
             $action = New-HiddenConsoleAction -TaskName $taskName -ExePath $serveCmd.Source -ServePort $Port
-            if ($existingTask -and $existingIsHidden -and (Test-ScheduledTaskActionCurrent -Existing $existingTask -Wanted $action)) {
+            $armProblem = if ($existingTask) { Get-ScheduledTaskArmProblem -Task $existingTask } else { "" }
+            if ($existingTask -and $existingIsHidden -and -not $armProblem -and (Test-ScheduledTaskActionCurrent -Existing $existingTask -Wanted $action)) {
                 Write-Log -Message "Scheduled task $taskName already exists and is current (state: $($existingTask.State)); launcher refreshed" -Level "Info"
                 $autostartReady = $true
             } else {
-            if ($existingTask) {
+            if ($existingTask -and $armProblem) {
+                Write-Log -Message "Scheduled task $taskName will not start at logon ($armProblem) -- re-registering it" -Level "Warn"
+            } elseif ($existingTask) {
                 Write-Log -Message "Scheduled task $taskName points at a stale launcher -- re-registering it" -Level "Warn"
             }
             $trigger = New-ScheduledTaskTrigger -AtLogOn -User "$env:USERDOMAIN\$env:USERNAME"
@@ -2329,9 +2388,34 @@ if ($DryRun) {
             }
         }
     } catch {
-        # Non-fatal: group policy commonly blocks task registration.
+        # Non-fatal: group policy commonly blocks task registration. Autostart is not optional,
+        # so fall back to a launcher in the user's Startup folder (no rights needed).
         Write-Log -Message "Could not register autostart task: $($_.Exception.Message)" -Level "Warn"
-        Write-Log -Message "Start the console manually with: corvinos-serve" -Level "Info"
+        try {
+            $startupLauncher = Get-StartupLauncherPath
+            $serveFb = Get-Command corvinos-serve -ErrorAction SilentlyContinue
+            if (-not $startupLauncher -or -not $serveFb) { throw "no Startup folder or corvinos-serve not on PATH" }
+            $null = New-HiddenConsoleAction -TaskName $taskName -ExePath $serveFb.Source -ServePort $Port
+            $null = New-Item -ItemType Directory -Force -Path (Split-Path -Parent $startupLauncher) -ErrorAction Stop
+            Copy-Item -LiteralPath (Join-Path (Join-Path $CorvinHome "bin") "$taskName.vbs") -Destination $startupLauncher -Force -ErrorAction Stop
+            $autostartReady = $true
+            $autostartVia = "startup"
+            Write-Log -Message "Autostart registered through the Startup folder instead: $startupLauncher" -Level "Success"
+        } catch {
+            Write-Log -Message "Could not register the Startup-folder launcher either: $($_.Exception.Message)" -Level "Warn"
+            Write-Log -Message "Start the console manually with: corvinos-serve" -Level "Info"
+        }
+    }
+    # The task is what starts the console; a Startup-folder launcher beside a working task would
+    # start a second console at every logon (it loses the port race and exits).
+    if ($autostartReady -and $autostartVia -eq "task") {
+        try {
+            $redundant = Get-StartupLauncherPath
+            if ($redundant -and (Test-Path -LiteralPath $redundant)) {
+                Remove-Item -LiteralPath $redundant -Force -ErrorAction Stop
+                Write-Log -Message "Removed the redundant Startup-folder launcher $redundant (the task starts the console)" -Level "Info"
+            }
+        } catch { }
     }
 }
 
@@ -2627,10 +2711,12 @@ if ($script:ConsoleReady) {
     # The USERNAME filter matters on a multi-session host: without it an
     # elevated shell stops every user's console.
     Write-Host "   Stop it:     taskkill /F /T /FI `"USERNAME eq $env:USERNAME`" /IM corvinos-serve.exe" -ForegroundColor White
-    if ($autostartReady) {
+    if ($autostartReady -and $autostartVia -eq "startup") {
+        Write-Host "   Restarts automatically at logon (Startup-folder launcher; the Scheduled Task could not be registered)." -ForegroundColor White
+    } elseif ($autostartReady) {
         Write-Host "   Restarts automatically at logon (task $taskPath$taskName)." -ForegroundColor White
     } else {
-        Write-Host "   No autostart: after the next logon start it with corvinos-serve." -ForegroundColor Yellow
+        Write-Host "   AUTOSTART NOT REGISTERED: after the next logon start it with corvinos-serve; run install.ps1 -Check for the cause." -ForegroundColor Yellow
     }
     if ($NoBrowser) {
         Write-Host ""

@@ -145,6 +145,10 @@ PY
             exit 0 ;;
         enable)  lbl="${1##*/}"; rm -f "$STATE/disabled/$lbl"; exit 0 ;;
         disable) lbl="${1##*/}"; : >"$STATE/disabled/$lbl"; exit 0 ;;
+        print-disabled)   # what launchd keeps for `launchctl disable`: one `"label" => disabled` line per label
+            printf 'disabled services = {\n'
+            for f in "$STATE"/disabled/*; do [ -e "$f" ] && printf '\t"%s" => disabled\n' "$(basename "$f")"; done
+            printf '}\n'; exit 0 ;;
         print)
             lbl="${1##*/}"; [ -e "$STATE/loaded/$lbl" ] || { echo "Could not find service \"$lbl\" in domain for port" >&2; exit 113; }
             printf '%s = {\n\tstate = running\n}\n' "$1"; exit 0 ;;

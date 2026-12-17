@@ -26,6 +26,7 @@
 CK_PASS=0; CK_FAIL=0; CK_WARN=0
 CK_QUIET="${CK_QUIET:-0}"
 NEED_UV=0; NEED_TOOL=0; NEED_NODE=0; NEED_SPA=0; NEED_UNITS=0; NEED_WATCHDOG=0
+NEED_LINGER=0; NEED_ENABLE=0; NEED_XDG=0; NEED_LAUNCHD_ENABLE=0
 NEED_PERMS=0; NEED_PROVISION=0; NEED_RESTART=0; NEED_MANUAL=0; NEED_PORT_CLAIM=0
 CK_FAILED_IDS=""
 
@@ -78,6 +79,9 @@ ck_init() {
     CK_TOOLBIN="$(uv tool dir --bin 2>/dev/null || true)"; [ -n "$CK_TOOLBIN" ] || CK_TOOLBIN="$HOME/.local/bin"
     CK_SPA="$CK_REPO/core/console/corvin_console/web-next"
     CK_UNITDIR="$HOME/.config/systemd/user"
+    CK_XDG_AUTOSTART="${XDG_CONFIG_HOME:-$HOME/.config}/autostart/corvin-webui.desktop"
+    CK_PLIST="$HOME/Library/LaunchAgents/com.corvin.webui.plist"
+    CK_LABEL="com.corvin.webui"
     CK_PORT=8765
     CK_URL="http://127.0.0.1:$CK_PORT"
     CK_MARKER="$CK_HOME/.install-complete"
@@ -320,19 +324,118 @@ _ck_unit() {  # _ck_unit NAME ID FLAG [expect_home]
     return 0
 }
 
+# ── autostart (the console must come back at boot / login on its own) ───────
+# Operator rule: there is no opt-out in the installer (ADR-2350).
+# Linux: systemd user unit, enabled (WantedBy=default.target) + linger, so it starts at
+#        BOOT without a login; no systemd user session: an XDG autostart entry (login).
+# macOS: LaunchAgent with RunAtLoad + KeepAlive, not disabled, loaded (starts at LOGIN).
+# Windows: install.ps1 (a Scheduled Task at logon, a Startup-folder launcher as fallback).
+
+# XDG autostart entry text for the console (the one place the expected content is defined;
+# install.sh writes exactly this, the check compares against it).
+_ck_serve_bin() {  # the tool directory's entry point; any corvinos-serve on PATH when that does not exist (yet)
+    if [ -x "$CK_TOOLBIN/corvinos-serve" ]; then printf '%s' "$CK_TOOLBIN/corvinos-serve"
+    else _sb="$(command -v corvinos-serve 2>/dev/null || true)"; printf '%s' "${_sb:-$CK_TOOLBIN/corvinos-serve}"; fi
+}
+
+ck_xdg_entry() {
+    printf '[Desktop Entry]\nType=Application\nName=CorvinOS console\n'
+    printf 'Comment=Starts the CorvinOS console at login (written by install.sh)\n'
+    printf 'Exec=env "CORVIN_HOME=%s" "%s" --no-browser\n' "$CK_HOME" "$(_ck_serve_bin)"
+    printf 'Terminal=false\nX-GNOME-Autostart-enabled=true\nX-Corvin-Managed=install.sh\n'
+}
+
+ck_linger() {
+    _lu="$(_ck_me)"
+    if ! command -v loginctl >/dev/null 2>&1; then
+        _ck WARN svc.linger "loginctl not found - cannot tell whether the console starts at boot before anyone logs in (it still starts at login)"
+        return
+    fi
+    if ! _ck_to 10 loginctl list-users >/dev/null 2>&1; then
+        _ck WARN svc.linger "systemd-logind is not reachable - cannot tell whether the console starts at boot before anyone logs in (it still starts at login)"
+        return
+    fi
+    _lg="$(_ck_to 10 loginctl show-user "$_lu" -p Linger 2>/dev/null | sed -n 's/^Linger=//p')"
+    if [ "$_lg" = yes ]; then _ck PASS svc.linger "linger is on for '$_lu': the console starts at boot, before any login"
+    else
+        _ck FAIL svc.linger "linger is '${_lg:-off}' for '$_lu': the console only starts once somebody logs in after a reboot" "loginctl enable-linger $_lu (./install.sh does it)"
+        NEED_LINGER=1
+    fi
+}
+
+ck_xdg_autostart() {
+    _xf="$CK_XDG_AUTOSTART"
+    if [ ! -f "$_xf" ]; then
+        _ck FAIL svc.autostart "no systemd user session here and no autostart entry $_xf - the console will not start by itself after a login" "./install.sh (writes the entry)"
+        NEED_XDG=1; return
+    fi
+    if [ "$(ck_xdg_entry)" != "$(cat "$_xf" 2>/dev/null)" ]; then
+        _ck FAIL svc.autostart "$_xf differs from what this install would write (checkout, CORVIN_HOME or the tool directory moved?)" "./install.sh (rewrites the entry; the old file is backed up first)"
+        NEED_XDG=1; return
+    fi
+    if [ ! -x "$(_ck_serve_bin)" ]; then
+        _ck FAIL svc.autostart "$_xf starts $(_ck_serve_bin), which does not exist" "./install.sh (re-installs the tool environment)"
+        NEED_XDG=1; return
+    fi
+    _ck PASS svc.autostart "$_xf (starts the console at login; no systemd user session on this machine)"
+}
+
+ck_launchd() {
+    _lid="$(id -u 2>/dev/null || echo 0)"
+    if [ ! -f "$CK_PLIST" ]; then
+        _ck FAIL svc.launchd_plist "LaunchAgent $CK_PLIST is missing - the console will not start at login" "./install.sh (re-registers the LaunchAgent; an old file is backed up first)"
+        NEED_UNITS=1; return
+    fi
+    _lf="$(sed 's/^[[:space:]]*//' "$CK_PLIST" 2>/dev/null | tr -d '\n\r\t')"
+    _lbad=""
+    case "$_lf" in *"<key>RunAtLoad</key><true/>"*) ;; *) _lbad="no RunAtLoad=true (it would not start at login)" ;; esac
+    case "$_lf" in *"<key>KeepAlive</key><true/>"*) ;; *) [ -n "$_lbad" ] || _lbad="no KeepAlive=true (a crashed console would stay down)" ;; esac
+    _lprog="$(printf '%s' "$_lf" | sed -n 's#.*<key>Program</key><string>\([^<]*\)</string>.*#\1#p')"
+    [ -n "$_lprog" ] || _lprog="$(printf '%s' "$_lf" | sed -n 's#.*<key>ProgramArguments</key><array><string>\([^<]*\)</string>.*#\1#p')"
+    _lprog="$(printf '%s' "$_lprog" | sed 's/&amp;/\&/g; s/&lt;/</g; s/&gt;/>/g')"
+    if [ -z "$_lbad" ] && [ -n "$_lprog" ] && [ ! -x "$_lprog" ]; then _lbad="it starts '$_lprog', which does not exist or is not executable"; fi
+    _lh="$(printf '%s' "$_lf" | sed -n 's#.*<key>CORVIN_HOME</key><string>\([^<]*\)</string>.*#\1#p')"
+    if [ -z "$_lbad" ] && [ -n "$_lh" ] && [ "$_lh" != "$CK_HOME" ]; then _lbad="it pins CORVIN_HOME=$_lh but this checkout's runtime root is $CK_HOME (two audit chains would result)"; fi
+    if [ -n "$_lbad" ]; then
+        _ck FAIL svc.launchd_plist "$CK_PLIST: $_lbad" "./install.sh (re-registers the LaunchAgent; the old file is backed up first)"
+        NEED_UNITS=1
+    else _ck PASS svc.launchd_plist "$CK_PLIST (RunAtLoad + KeepAlive, starts ${_lprog:-the console})"; fi
+    if ! command -v launchctl >/dev/null 2>&1; then
+        _ck WARN svc.launchd_loaded "launchctl not found - cannot tell whether the LaunchAgent is enabled and loaded"; return
+    fi
+    if _ck_to 10 launchctl print-disabled "gui/$_lid" 2>/dev/null | grep -E "\"$CK_LABEL\"[[:space:]]*=>[[:space:]]*(disabled|true)" >/dev/null 2>&1; then
+        _ck FAIL svc.launchd_enabled "launchd has $CK_LABEL on its disabled list: the LaunchAgent is ignored at every login" "launchctl enable gui/$_lid/$CK_LABEL (./install.sh does it)"
+        NEED_LAUNCHD_ENABLE=1; NEED_RESTART=1
+    else _ck PASS svc.launchd_enabled "$CK_LABEL is not on launchd's disabled list"; fi
+    if _ck_to 10 launchctl print "gui/$_lid/$CK_LABEL" >/dev/null 2>&1 || _ck_to 10 launchctl print "user/$_lid/$CK_LABEL" >/dev/null 2>&1; then
+        _ck PASS svc.launchd_loaded "$CK_LABEL is loaded"
+    else
+        _ck FAIL svc.launchd_loaded "$CK_LABEL is not loaded in this session (it starts at the next login; the console is not supervised now)" "./install.sh (launchctl bootstrap)"
+        NEED_RESTART=1
+    fi
+}
+
 ck_units() {
+    if [ "$(uname -s 2>/dev/null)" = Darwin ]; then ck_launchd; return; fi
     if ! _ck_have_systemd; then
-        _ck SKIP svc.systemd "no systemd user session here (macOS launchd / other init / no login session) - units are not used"
+        _ck SKIP svc.systemd "no systemd user session here (container, WSL1, other init, no login session) - units are not used"
+        if [ "$(uname -s 2>/dev/null)" = Linux ]; then ck_xdg_autostart; fi
         return
     fi
     _ck PASS svc.systemd "systemd user session reachable"
     if _ck_unit corvin-webui svc.webui NEED_UNITS home; then
         _en="$(_ck_to 10 systemctl --user is-enabled corvin-webui.service 2>/dev/null || true)"
-        case "$_en" in
-            enabled|enabled-runtime|static|alias) _ck PASS svc.webui_enabled "corvin-webui.service is $_en" ;;
-            *) _ck FAIL svc.webui_enabled "corvin-webui.service is '${_en:-unknown}' - it will not come back after a reboot/login" "./install.sh (systemctl --user enable corvin-webui.service)"
-               NEED_UNITS=1 ;;
-        esac
+        if ! grep -q '^WantedBy=default.target' "$CK_UNITDIR/corvin-webui.service" 2>/dev/null; then
+            _ck FAIL svc.webui_enabled "$CK_UNITDIR/corvin-webui.service has no [Install] WantedBy=default.target - it can never start by itself" "./install.sh (re-registers the unit; the old file is backed up first)"
+            NEED_UNITS=1
+        else
+            case "$_en" in
+                enabled|alias) _ck PASS svc.webui_enabled "corvin-webui.service is $_en (WantedBy=default.target)" ;;
+                *) _ck FAIL svc.webui_enabled "corvin-webui.service is '${_en:-unknown}' - it will not come back after a reboot/login" "systemctl --user enable corvin-webui.service (./install.sh does it)"
+                   NEED_ENABLE=1 ;;
+            esac
+        fi
+        ck_linger
         _ac="$(_ck_to 10 systemctl --user is-active corvin-webui.service 2>/dev/null || true)"
         if [ "$_ac" = active ]; then _ck PASS svc.webui_active "corvin-webui.service is active"
         else
@@ -349,7 +452,20 @@ ck_units() {
                 NEED_RESTART=1
             fi
         fi
+    else
+        ck_linger
     fi
+    # Bridge / adapter units are the operator's to switch (`bridge stop` disables them on
+    # purpose), so they are REPORTED, never force-enabled.
+    _bn=0; _bbad=""
+    for _bu in "$CK_UNITDIR"/corvin-voice-bridge-*.service; do
+        [ -f "$_bu" ] || continue
+        _bn=$((_bn + 1)); _bnm="$(basename "$_bu")"
+        case "$(_ck_to 10 systemctl --user is-enabled "$_bnm" 2>/dev/null || true)" in enabled|alias) ;; *) _bbad="$_bbad $_bnm" ;; esac
+    done
+    if [ "$_bn" = 0 ]; then _ck SKIP svc.bridge_enabled "no bridge/adapter units registered"
+    elif [ -n "$_bbad" ]; then _ck WARN svc.bridge_enabled "not enabled (will not start at boot):$_bbad - operator-managed (bridge stop disables them); enable with: systemctl --user enable$_bbad"
+    else _ck PASS svc.bridge_enabled "$_bn bridge/adapter unit(s) enabled"; fi
     if _ck_unit corvin-watchdog svc.watchdog NEED_WATCHDOG; then
         _en="$(_ck_to 10 systemctl --user is-enabled corvin-watchdog.service 2>/dev/null || true)"
         _ac="$(_ck_to 10 systemctl --user is-active corvin-watchdog.service 2>/dev/null || true)"

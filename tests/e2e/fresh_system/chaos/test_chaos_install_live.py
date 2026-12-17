@@ -297,6 +297,8 @@ SC = [
     Sc("unit_binary_missing", 'sed -i "s#^ExecStart=\\"[^\\"]*\\"#ExecStart=\\"/nonexistent/python\\"#" "$U/corvin-webui.service"; systemctl --user daemon-reload; systemctl --user restart corvin-webui.service; true', ["svc.webui_unit"], live=True),
     Sc("unit_wrong_corvin_home", 'sed -i "s#CORVIN_HOME=[^\\"]*#CORVIN_HOME=/tmp/wrong-home#" "$U/corvin-webui.service"; systemctl --user daemon-reload; true', ["svc.webui_unit"], live=True),
     Sc("webui_disabled", 'systemctl --user disable corvin-webui.service', ["svc.webui_enabled"], live=True),
+    Sc("linger_off", 'loginctl disable-linger "$(id -un)" 2>/dev/null || sudo -n loginctl disable-linger "$(id -un)"', ["svc.linger"], live=True, how="repair"),
+    Sc("webui_unit_without_install_section", 'sed -i "/^\\[Install\\]/,\\$d" "$U/corvin-webui.service"; systemctl --user daemon-reload', ["svc.webui_enabled"], live=True),
     Sc("webui_stopped", 'systemctl --user stop corvin-watchdog.service corvin-webui.service', ["svc.webui_active", "http.console"]),
     Sc("tenant_yaml_mode_0664", 'mkdir -p "$CH/tenants/_default/global"; printf "spec:\\n  web_chat: {}\\n" > "$CH/tenants/_default/global/tenant.corvin.yaml"; chmod 664 "$CH/tenants/_default/global/tenant.corvin.yaml"', ["home.tenant_yaml"], live=True),
     Sc("home_owned_by_root", 'chown -R root:root "$CH/config" "$CH/global"', ["home.owner"], live=True, root=True, how="repair"),
@@ -328,7 +330,8 @@ def run_standard(box: Box, sc: Sc):
         pre = health(box)
         res.check("break_is_real", bool(pre) or sc.id in ("uv_deleted", "uv_corrupted", "node_missing", "node_corrupted", "entrypoint_deleted",
                                                           "entrypoint_not_executable", "webui_disabled", "tenant_yaml_mode_0664", "home_owned_by_root",
-                                                          "home_dir_not_writable", "unit_deleted", "watchdog_unit_deleted", "unit_wrong_corvin_home"),
+                                                          "home_dir_not_writable", "unit_deleted", "watchdog_unit_deleted", "unit_wrong_corvin_home",
+                                                          "webui_unit_without_install_section", "linger_off"),
                   "the break left a green install (harness bug?)" if not pre else "; ".join(pre)[:300])
     got, out = repair(box, res, sc.how)
     probs = health(box)
