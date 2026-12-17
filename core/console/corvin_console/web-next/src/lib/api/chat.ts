@@ -152,6 +152,7 @@ export interface ChatEfficiency {
     cost_per_changed_line_usd: number | null;
   };
   models: { model: string; turns: number; priced_turns: number; cost_usd: number | null; output_tokens: number }[];
+  model_share?: { model: string; answers: number; share: number | null; cost_usd: number | null }[];
   unpriced_models: string[];
   includes_delegated_workers: boolean;
   price_basis: string;

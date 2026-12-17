@@ -388,6 +388,10 @@ _MODEL_PRICING_USD_PER_1K: dict[str, tuple[float, float]] = {
     # Top tier — more expensive than Opus. Absent until 2026-09-15, which
     # silently EXCLUDED every turn on these models from the cost totals
     # rather than pricing it (see _price_for_model returning None).
+    # Own keys: without them the 5.2 ids matched the "claude-fable-5" prefix
+    # and were priced at $10/$50 instead of $8/$40.
+    "claude-fable-5-2": (0.008, 0.040),
+    "claude-mythos-5-2": (0.008, 0.040),
     "claude-fable-5-1": (0.010, 0.050),
     "claude-fable-5": (0.010, 0.050),
     "claude-mythos-5-1": (0.010, 0.050),
@@ -400,8 +404,12 @@ _MODEL_PRICING_USD_PER_1K: dict[str, tuple[float, float]] = {
     "claude-opus-4-7": (0.005, 0.025),
     "claude-opus-4-6": (0.005, 0.025),
     # Own key so the price is stated, not inherited by prefix from Sonnet 5.
-    # Haiku 5.5 has no verified published rate yet: left out on purpose, so its
-    # turns are reported unpriced instead of priced at a guess.
+    # Haiku 5.5: the rate for prompts up to 100K tokens. Longer prompts cost
+    # $0.50/$2.50, but a turn's usage is the SUM over its API requests and
+    # does not say how long each prompt was, so the base rate is used and such
+    # a turn is priced low rather than high (the CLI's own cost, where a turn
+    # carries it, is exact).
+    "claude-haiku-5-5": (0.0001, 0.0005),
     "claude-sonnet-5-5": (0.002, 0.010),
     "claude-sonnet-5": (0.002, 0.010),
     "claude-sonnet-4-6": (0.003, 0.015),
@@ -440,6 +448,9 @@ _CACHE_READ_MULTIPLIER = 0.1
 _CACHE_READ_USD_PER_1K: dict[str, float] = {
     "claude-opus-5-5": 0.0002,
     "claude-fable-5-1": 0.00025,
+    "claude-fable-5-2": 0.0002,
+    "claude-mythos-5-2": 0.0002,
+    "claude-sonnet-5-5": 0.0001,
 }
 
 

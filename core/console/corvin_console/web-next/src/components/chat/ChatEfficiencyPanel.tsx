@@ -140,16 +140,17 @@ function Dashboard({ data }: { data: ChatEfficiency }) {
         </figure>
       )}
 
-      {data.models.length > 1 && (
+      {(data.model_share?.length ?? 0) > 0 && (
         <table className="w-full text-[11px]" data-testid="chat-efficiency-models">
           <thead className="text-left text-muted-foreground">
-            <tr><th className="font-normal">Model</th><th className="text-right font-normal">Turns</th><th className="text-right font-normal">Cost</th></tr>
+            <tr><th className="font-normal">Model</th><th className="text-right font-normal">Answers</th><th className="text-right font-normal">Share</th><th className="text-right font-normal">Cost</th></tr>
           </thead>
           <tbody className="tabular-nums">
-            {data.models.map((m) => (
+            {(data.model_share ?? []).map((m) => (
               <tr key={m.model}>
                 <td className="truncate pr-2">{m.model}</td>
-                <td className="text-right">{fmtInt(m.turns)}</td>
+                <td className="text-right">{fmtInt(m.answers)}</td>
+                <td className="text-right">{m.share === null ? "—" : `${Math.round(m.share * 100)}%`}</td>
                 <td className="text-right">{fmtUsd(m.cost_usd)}</td>
               </tr>
             ))}

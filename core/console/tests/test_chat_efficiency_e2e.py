@@ -181,6 +181,25 @@ class ComputeTests(unittest.TestCase):
         self.assertEqual(r["coverage"]["turns"], ce.MAX_TURN_ROWS + 25)
         self.assertEqual(r["rows"][-1]["ts"], float(ce.MAX_TURN_ROWS + 24))
 
+    def test_model_share_counts_answers_and_adds_subagent_cost_to_its_model(self):
+        cli = {"total_usd": 0.5, "models": [{"model": SONNET, "cost_usd": 0.4, "output": 10},
+                                            {"model": "claude-haiku-5-5", "cost_usd": 0.1, "output": 5}]}
+        a = _turn()
+        a["turn_usage"]["cli_cost"] = cli
+        r = ce.compute_chat_efficiency([a, _turn(), _turn(model=OPUS)])
+        by = {m["model"]: m for m in r["model_share"]}
+        self.assertEqual((by[SONNET]["answers"], by[OPUS]["answers"], by["claude-haiku-5-5"]["answers"]), (2, 1, 0))
+        self.assertAlmostEqual(by[SONNET]["share"], 2 / 3)
+        self.assertEqual(by["claude-haiku-5-5"]["share"], 0)
+        self.assertAlmostEqual(sum(m["cost_usd"] for m in r["model_share"]), r["cost"]["total_all_usd"])
+
+    def test_current_models_have_their_own_rate_not_a_predecessors(self):
+        from core.learning.model_selection_learner import _turn_cost_usd, model_price_per_1k
+        self.assertEqual(model_price_per_1k("claude-haiku-5-5"), (0.0001, 0.0005))
+        self.assertEqual(model_price_per_1k("claude-fable-5-2"), (0.008, 0.040))
+        for model, read in (("claude-sonnet-5-5", 0.10), ("claude-opus-5-5", 0.20), ("claude-fable-5-2", 0.20)):
+            self.assertAlmostEqual(_turn_cost_usd(model_price_per_1k(model), 0, 0, 0, 1_000_000, model), read)
+
     def test_contract_flags(self):
         r = ce.compute_chat_efficiency([_turn()], history_truncated=True)
         self.assertEqual(r["schema"], 1)

@@ -155,6 +155,13 @@ def _is_assistant_turn(rec: Any) -> bool:
             and not any(rec.get(f) for f in _NON_TURN_FLAGS))
 
 
+def _model_share(share: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
+    """Most used first. ``share`` = this model's part of the answers that name a model (the parts add up to 1)."""
+    named = sum(b["answers"] for b in share.values())
+    return [{**b, "share": _ratio(b["answers"], named)}
+            for b in sorted(share.values(), key=lambda b: (-b["answers"], b["model"]))]
+
+
 def compute_chat_efficiency(turns: Iterable[Any], *, history_truncated: bool = False) -> dict[str, Any]:
     """Aggregate cost / token / cache / code-line metrics over one chat's persisted turns."""
     n_turns = n_measured = n_priced = n_no_usage = n_incomplete = 0
@@ -171,6 +178,15 @@ def compute_chat_efficiency(turns: Iterable[Any], *, history_truncated: bool = F
     lower_bound = False
     by_model: dict[str, dict[str, Any]] = {}
     unpriced: set[str] = set()
+    # per model: how many answers it gave (main loop) and what it cost in all (subagent use included)
+    share: dict[str, dict[str, Any]] = {}
+
+    def _share(name: str) -> dict[str, Any]:
+        return share.setdefault(name, {"model": name, "answers": 0, "cost_usd": 0.0})
+
+    def _add_cost(name: str, usd: Optional[float]) -> None:
+        b = _share(name)
+        b["cost_usd"] = (b["cost_usd"] + usd) if (usd is not None and b["cost_usd"] is not None) else None
     rows: list[dict[str, Any]] = []
     first_ts = last_ts = None
     # complete-cost accounting (cli_cost): turns the CLI priced itself, subagents included
@@ -196,6 +212,14 @@ def compute_chat_efficiency(turns: Iterable[Any], *, history_truncated: bool = F
         added, removed, trunc = _turn_lines(rec.get("parts"))
         cli = tu.get("cli_cost") if isinstance(tu, dict) else None
         cli_total_usd = _num(cli.get("total_usd")) if isinstance(cli, dict) else None
+        if model:
+            _share(model)["answers"] += 1
+        cli_split = [m for m in cli.get("models") or [] if isinstance(m, dict) and m.get("model")] \
+            if cli_total_usd is not None else []
+        for m in cli_split:
+            _add_cost(str(m["model"]), _num(m.get("cost_usd")))
+        if cli_total_usd is not None and not cli_split and model:
+            _add_cost(model, cli_total_usd)
         row: dict[str, Any] = {"ts": ts, "model": model or None, "cost_usd": None, "cost_all_usd": cli_total_usd,
                                "cost_all_basis": "cli_reported" if cli_total_usd is not None else None,
                                "lines_added": added, "lines_removed": removed,
@@ -252,11 +276,15 @@ def compute_chat_efficiency(turns: Iterable[Any], *, history_truncated: bool = F
         if price is None:
             if model:
                 unpriced.add(model)
+                if cli_total_usd is None:
+                    _add_cost(model, None)
         else:
             cost = _turn_cost(price, u, model)
             if cli_total_usd is None:
                 rate_noncli_cost += cost
                 n_rate_noncli += 1
+                if model:
+                    _add_cost(model, cost)
                 row["cost_all_usd"] = cost
                 row["cost_all_basis"] = "rate_card"
             n_priced += 1
@@ -331,6 +359,7 @@ def compute_chat_efficiency(turns: Iterable[Any], *, history_truncated: bool = F
             "cost_per_changed_line_usd": _ratio(line_priced_cost, line_priced_changed),
         },
         "models": models,
+        "model_share": _model_share(share),
         "unpriced_models": sorted(unpriced),
         "includes_delegated_workers": False,
         "includes": {"main_loop": True, "subagents": n_cli > 0, "delegated_workers": False,
