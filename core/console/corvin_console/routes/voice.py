@@ -2212,9 +2212,14 @@ def _voice_tts_language(body: TtsRequest, rec: session_auth.SessionRecord):
         found = _answer_language(body.text, body.lang_hint)
         if found:
             return _vl.VoiceLanguageDecision(_vl.normalise(found), "answer_text", "voice_detector")
-        pin_default = _vl._profile_languages(profile)
-        return _vl.resolve(answer_text=body.text, caller_hint=body.lang_hint or "",
-                           configured_default=pin_default[1] or pin_default[0])
+        # The answer names no language ("Erledigt."): the user's own words and the
+        # configured language come BEFORE the hint. The hint is the IDE's UI language -
+        # an English VS Code on a German machine read such answers with the English voice.
+        decision = _vl.resolve_for_chat(tenant_id=rec.tenant_id, sid=body.sid, answer_text=body.text,
+                                        caller_hint="", profile_module=profile)
+        if decision.source == "last_resort" and _vl.normalise(body.lang_hint or ""):
+            return _vl.VoiceLanguageDecision(_vl.normalise(body.lang_hint), "caller_hint", "")
+        return decision
     hint = body.lang if "lang" in body.model_fields_set else ""
     if body.system_generated:
         # Pre-localised system text is spoken as written: its own language
@@ -3286,6 +3291,10 @@ def _voice_segment_sync(
 
     _seg_text = segments[body.index][:_TTS_PROVIDER_CHAR_LIMIT]
 
+    # The voice follows the text being read; the request's language is only used when the
+    # whole answer names none (a short segment alone often cannot).
+    seg_lang = _answer_language(body.text, body.lang) or body.lang
+
     with tempfile.NamedTemporaryFile(prefix="corvin_seg_", suffix=".opus", delete=False) as fh:
         out_path = Path(fh.name)
     try:
@@ -3297,7 +3306,7 @@ def _voice_segment_sync(
             # segment past the provider limit makes say.py exit non-zero -> 204,
             # and playFull reads 204 as end-of-playlist, so ONE oversized
             # segment silently truncates the whole read-aloud from there on.
-            _say_cmd(out_path, _seg_text, body.lang),
+            _say_cmd(out_path, _seg_text, seg_lang),
             capture_output=True, text=True, encoding="utf-8", errors="replace",
             # Length-scaled from the SAME clamped string that is synthesized, not
             # from the unclamped segment — see _tts_timeout_for.
@@ -3334,7 +3343,7 @@ def _voice_segment_sync(
     name = _persist_turn_voice(rec.tenant_id, body.sid, body.text, data, mime,
                                suffix=f"-f{body.index:02d}")
     headers = {"Content-Length": str(len(data)),
-               "X-Corvin-Lang": body.lang,
+               "X-Corvin-Lang": seg_lang,
                "X-Corvin-TTS-Format": mime,
                "X-Corvin-Voice-Segments": str(total),
                "X-Corvin-Voice-Index": str(body.index)}

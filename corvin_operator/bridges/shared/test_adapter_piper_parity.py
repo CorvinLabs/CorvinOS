@@ -151,9 +151,8 @@ def test_stem_table_model_beats_wrong_language_config(_voice_cfg):
     assert adapter._piper_model_for("en") == str(en_model)
 
 
-def test_last_resort_cross_language_fallback_is_logged(_voice_cfg, monkeypatch):
-    """The any-configured-model fallback survives as the LAST tier only, and
-    it must be logged (visible degradation) — parity with say.py."""
+def test_another_languages_model_is_never_used(_voice_cfg, monkeypatch):
+    """Only a German model configured: an English request gets NO model, and says so."""
     cfg_dir, _models = _voice_cfg
     de_model = cfg_dir / "de.onnx"
     de_model.write_text("x", encoding="utf-8")
@@ -163,10 +162,8 @@ def test_last_resort_cross_language_fallback_is_logged(_voice_cfg, monkeypatch):
     )
     lines: list[str] = []
     monkeypatch.setattr(adapter, "log", lambda *a: lines.append(" ".join(map(str, a))))
-    assert adapter._piper_model_for("en") == str(de_model)
-    assert any("wrong-language" in ln for ln in lines), (
-        f"cross-language fallback must be logged, got: {lines!r}"
-    )
+    assert adapter._piper_model_for("en") is None
+    assert any("no Piper model for 'en'" in ln for ln in lines), lines
 
 
 def test_stem_table_matches_say_py_ssot():

@@ -11709,9 +11709,8 @@ def _piper_model_for(lang: str) -> str | None:
     Resolution order: exact-language env override (NO cross-language
     CORVIN_PIPER_MODEL_DE fallback — that spoke German for every language),
     then config.json exact lang / primary tag (no lang_default/any fallback
-    at this tier), then the installer stem table, then — last resort, logged,
-    never silent — any configured model (wrong-language speech beats total
-    silence only offline).
+    at this tier), then the installer stem table. A model of another language is
+    never used.
     """
     lc = (lang or "de").lower()
     env_key = f"CORVIN_PIPER_MODEL_{lc.upper().replace('-', '_')}"
@@ -11730,10 +11729,7 @@ def _piper_model_for(lang: str) -> str | None:
         cfg = {}
 
     # Language-exact config lookups only ("en-us" also tries its "en" primary
-    # tag — the installer writes primary-tag keys). Cross-language fallback is
-    # a deliberate last resort BELOW the stem table (see say.py history: an
-    # any-model tier above the stem table shadowed a correct same-language
-    # model on disk).
+    # tag — the installer writes primary-tag keys).
     path_str = (
         cfg.get(f"piper_model_{lc}")
         or cfg.get(f"piper_model_{lc.split('-')[0]}")
@@ -11747,16 +11743,8 @@ def _piper_model_for(lang: str) -> str | None:
         if model.exists():
             return str(model)
 
-    # Last resort — ANY configured model; logged so the degradation is visible.
-    any_model = (
-        cfg.get(f"piper_model_{cfg.get('lang_default', 'de')}")
-        or next((v for k, v in cfg.items()
-                 if k.startswith("piper_model_") and v), None)
-    )
-    if any_model and Path(any_model).exists():
-        log(f"piper TTS: no Piper model for '{lang}' — falling back to "
-            f"{Path(any_model).name} (wrong-language speech)")
-        return str(any_model)
+    # No model for THIS language: none. Another language's voice never reads the text.
+    log(f"piper TTS: no Piper model for '{lang}' — not reading it with another language's voice")
     return None
 
 

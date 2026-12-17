@@ -198,3 +198,20 @@ def test_resolver_contract():
     assert _base(vl.resolve(answer_text=ANSWERS["ja"]).lang) == "ja"
     assert vl.resolve(caller_hint="pt-BR").lang == "pt"
     assert vl.resolve().lang == "en"
+
+
+def test_a_short_answer_on_a_german_install_is_not_read_in_the_ide_ui_language(spoken, monkeypatch):
+    """"Erledigt." names no language. An English VS Code must not turn it into an English voice."""
+    client, calls = spoken
+    from corvin_console import voice_language as vl
+    monkeypatch.setattr(vl, "_profile_languages", lambda _p: ("", "de"))    # the installer's seed: German system
+    r = _post(client, "Erledigt.", lang_hint="en")
+    assert _base(r.headers["x-corvin-lang"]) == "de"
+    assert _base(_say_lang(calls)) == "de"
+
+
+def test_read_aloud_segments_follow_the_text_not_the_requested_language(spoken):
+    client, calls = spoken
+    r = client.post("/v1/console/voice/segment", json={"text": ANSWERS["de"], "lang": "en", "index": 0})
+    assert r.status_code == 200, r.text
+    assert r.headers["x-corvin-lang"] == "de" and _say_lang(calls) == "de"

@@ -686,26 +686,11 @@ def _piper_model_for(lang: str) -> Path | None:
         if model.exists():
             return model
 
-    # Last resort — ANY configured model (wrong-language speech beats total
-    # silence only offline; note it on stderr so the degradation is visible).
-    # This tier deliberately sits BELOW the stem table: it used to sit above
-    # it and shadowed a correct same-language model on disk.
-    try:
-        cfg = json.loads((VOICE_CONFIG_DIR / "config.json").read_text(encoding="utf-8"))
-        any_model = (
-            cfg.get(f"piper_model_{cfg.get('lang_default', 'de')}")
-            or next((v for k, v in cfg.items()
-                     if k.startswith("piper_model_") and v), None)
-        )
-        if any_model and Path(any_model).exists():
-            sys.stderr.write(
-                f"say.py: no Piper model for '{lang}' — falling back to "
-                f"{Path(any_model).name} (wrong-language speech)\n"
-            )
-            _request_missing_piper_model(lang)
-            return Path(any_model)
-    except Exception:  # noqa: BLE001
-        pass
+    # No model for THIS language: none. Another language's model must never read the
+    # text (a German answer in an English accent is worse than silence). Fetch the
+    # right one in the background so the next synthesis has it.
+    sys.stderr.write(f"say.py: no Piper model for '{lang}' — not reading it with another language's voice\n")
+    _request_missing_piper_model(lang)
     return None
 
 

@@ -31,20 +31,19 @@ def env(tmp_path, monkeypatch):
     return models
 
 
-def test_wrong_language_fallback_requests_the_right_model_once(env, capsys):
+def test_a_missing_language_is_fetched_once_and_never_read_by_another_voice(env, capsys):
     popen = mock.MagicMock()
     with mock.patch("subprocess.Popen", popen):
-        model = say._piper_model_for("de")
-        assert model is not None and model.name == "en_US-lessac-medium.onnx"
+        assert say._piper_model_for("de") is None      # the English model on disk must not read German
         assert popen.call_count == 1
         argv = popen.call_args.args[0]
         assert argv[:3] == [sys.executable, "-m", "corvinOS.shared.voice_models"] and argv[3] == "de"
         assert popen.call_args.kwargs.get("start_new_session") is True or "creationflags" in popen.call_args.kwargs
-        # the second wrong-voice synthesis within the window does not spawn again
+        # the second miss within the window does not spawn again
         say._piper_model_for("de")
         assert popen.call_count == 1
     err = capsys.readouterr().err
-    assert "wrong-language speech" in err and "fetching the Piper model for 'de'" in err
+    assert "not reading it with another language" in err and "fetching the Piper model for 'de'" in err
     assert (env / ".fetch-requested-de").exists()
 
 
