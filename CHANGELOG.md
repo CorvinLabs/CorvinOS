@@ -11,6 +11,9 @@
 - **The installer registers CorvinOS to start by itself** (systemd user manager through linger, launchd, scheduled task); `--check` detects a
   broken registration and `--repair` fixes it.
 - **Anchors endpoint and repo map for IDE navigation** (read-only), with the "Open in VS Code" link.
+- **Line-level code anchors for IDE navigation** (`GET /v1/console/plugins/corvin-knowledge/code-anchors`, read-only, tenant-scoped): the rows that bind
+  knowledge entries to lines of one file, or an entry to its code locations, from the derived index `kb/anchors/anchors.jsonl` that
+  Corvin-Knowledge's `scripts/code_anchors.py` builds. The console only reads it. Needs a plugin with the line layer (VS Code).
 
 ### Fixed — set up the CorvinOS checkout itself as a project; `kb` commands the path gate accepts; Node on Windows on ARM (2026-12-13)
 - **A checkout with its own, git-ignored Corvin home can be adopted.** Opening the CorvinOS folder in an IDE and choosing "Set up project"
