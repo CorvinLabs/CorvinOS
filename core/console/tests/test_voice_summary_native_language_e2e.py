@@ -387,7 +387,7 @@ def test_no_path_speaks_german_or_chinese_with_an_english_voice(world, client):
             voice = r.headers["x-corvin-tts-voice"]
             assert not voice.lower().startswith(("en-", "en_")), (lang, voice)
     # say.py's edge tier used to answer en-US-AriaNeural for any unlisted language
-    assert world.say._edge_voice_for("sw") is None
+    assert world.say._edge_voice_for("yo") is None
     assert world.say._edge_voice_for("de") == "de-DE-KatjaNeural"
 
 

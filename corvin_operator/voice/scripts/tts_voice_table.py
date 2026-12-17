@@ -89,6 +89,52 @@ _TABLE: dict[str, tuple[str, str, str, Optional[str]]] = {
     "id": ("Indonesian", "Indonesia", "shimmer", "id-ID-GadisNeural"),
     "ms": ("Malay", "Malaysia", "shimmer", "ms-MY-YasminNeural"),
     "uk": ("Ukrainian", "Ukraine", "shimmer", "uk-UA-PolinaNeural"),
+    # Further languages: each voice below was listed by the live Edge service on 2026-12-17
+    # (edge_tts.list_voices), so a language is never read by another language's voice.
+    "sk": ("Slovak", "Slovakia", "shimmer", "sk-SK-ViktoriaNeural"),
+    "bg": ("Bulgarian", "Bulgaria", "shimmer", "bg-BG-KalinaNeural"),
+    "hr": ("Croatian", "Croatia", "shimmer", "hr-HR-GabrijelaNeural"),
+    "sl": ("Slovenian", "Slovenia", "shimmer", "sl-SI-PetraNeural"),
+    "ca": ("Catalan", "Catalonia", "shimmer", "ca-ES-JoanaNeural"),
+    "fa": ("Persian", "Iran", "shimmer", "fa-IR-DilaraNeural"),
+    "lt": ("Lithuanian", "Lithuania", "shimmer", "lt-LT-OnaNeural"),
+    "lv": ("Latvian", "Latvia", "shimmer", "lv-LV-EveritaNeural"),
+    "et": ("Estonian", "Estonia", "shimmer", "et-EE-AnuNeural"),
+    "sr": ("Serbian", "Serbia", "shimmer", "sr-RS-SophieNeural"),
+    "af": ("Afrikaans", "South Africa", "shimmer", "af-ZA-AdriNeural"),
+    "sw": ("Swahili", "Kenya", "shimmer", "sw-KE-ZuriNeural"),
+    "ta": ("Tamil", "India", "shimmer", "ta-IN-PallaviNeural"),
+    "bn": ("Bengali", "India", "shimmer", "bn-IN-TanishaaNeural"),
+    "ur": ("Urdu", "Pakistan", "shimmer", "ur-PK-UzmaNeural"),
+    "is": ("Icelandic", "Iceland", "shimmer", "is-IS-GudrunNeural"),
+    "ka": ("Georgian", "Georgia", "shimmer", "ka-GE-EkaNeural"),
+    "az": ("Azerbaijani", "Azerbaijan", "shimmer", "az-AZ-BanuNeural"),
+    "mk": ("Macedonian", "North Macedonia", "shimmer", "mk-MK-MarijaNeural"),
+    "sq": ("Albanian", "Albania", "shimmer", "sq-AL-AnilaNeural"),
+    "ga": ("Irish", "Ireland", "shimmer", "ga-IE-OrlaNeural"),
+    "cy": ("Welsh", "Wales", "shimmer", "cy-GB-NiaNeural"),
+    "mt": ("Maltese", "Malta", "shimmer", "mt-MT-GraceNeural"),
+    "kk": ("Kazakh", "Kazakhstan", "shimmer", "kk-KZ-AigulNeural"),
+    "ne": ("Nepali", "Nepal", "shimmer", "ne-NP-HemkalaNeural"),
+    "si": ("Sinhala", "Sri Lanka", "shimmer", "si-LK-ThiliniNeural"),
+    "te": ("Telugu", "India", "shimmer", "te-IN-ShrutiNeural"),
+    "mr": ("Marathi", "India", "shimmer", "mr-IN-AarohiNeural"),
+    "gu": ("Gujarati", "India", "shimmer", "gu-IN-DhwaniNeural"),
+    "kn": ("Kannada", "India", "shimmer", "kn-IN-SapnaNeural"),
+    "ml": ("Malayalam", "India", "shimmer", "ml-IN-SobhanaNeural"),
+}
+#: The EXACT locale first, for the edge tier only (the OpenAI model speaks one voice for all regions):
+#: an Austrian German answer gets the Austrian voice, a Canadian French one the Canadian voice.
+#: Same live-list provenance as above; the base voice of the language is the fallback.
+_EDGE_REGIONAL: dict[str, str] = {
+    "de-at": "de-AT-IngridNeural", "de-ch": "de-CH-LeniNeural",
+    "en-gb": "en-GB-HollieNeural", "en-au": "en-AU-NatashaNeural", "en-ca": "en-CA-ClaraNeural",
+    "en-in": "en-IN-NeerjaNeural", "en-ie": "en-IE-EmilyNeural",
+    "es-mx": "es-MX-DaliaNeural", "es-ar": "es-AR-ElenaNeural", "es-us": "es-US-PalomaNeural",
+    "fr-ca": "fr-CA-SylvieNeural", "fr-ch": "fr-CH-ArianeNeural", "fr-be": "fr-BE-CharlineNeural",
+    "pt-pt": "pt-PT-RaquelNeural", "nl-be": "nl-BE-DenaNeural",
+    "zh-hk": "zh-HK-HiuGaaiNeural",
+    "ar-sa": "ar-SA-ZariyahNeural", "ar-ae": "ar-AE-FatimaNeural",
 }
 _ALIASES = {
     "zh": "zh-hans", "zh-cn": "zh-hans", "zh-sg": "zh-hans",
@@ -129,6 +175,9 @@ def language_name(lang: str) -> str:
 def edge_voice(lang: str) -> Optional[str]:
     """The native edge-tts neural voice for *lang*, or None when edge has none — the
     chain then moves on to the next provider for the SAME language."""
+    regional = _EDGE_REGIONAL.get((lang or "").strip().lower().replace("_", "-"))
+    if regional:
+        return regional
     e = _entry(lang)
     return e[3] if e else None
 
