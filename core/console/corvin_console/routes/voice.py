@@ -104,9 +104,11 @@ try:
     # Language detection for Smart Hybrid voice-language resolution (BUG-1.2)
     sys.path.insert(0, str(_VOICE_SCRIPTS))
     from detect_lang import detect_confident as _detect_confident_de_en  # noqa: E402
+    from detect_lang import score as _score_lang_words  # noqa: E402
     _DETECT_LANG_OK = True
 except Exception:  # pragma: no cover
     _detect_confident_de_en = None  # type: ignore[assignment]
+    _score_lang_words = None  # type: ignore[assignment]
     _DETECT_LANG_OK = False
 
 try:
@@ -1126,6 +1128,11 @@ class TtsRequest(BaseModel):
     # behaviour. Pattern-bounded because it becomes a path component downstream.
     sid: str | None = Field(None, min_length=1, max_length=128,
                             pattern=r"^[A-Za-z0-9_-]+$")
+    # Only meaningful with lang="auto" (IDE plugins): the caller's own best guess
+    # (the IDE's display language). It is the fallback when the answer text itself
+    # names no language — never a reason to override a language the text names.
+    lang_hint: str | None = Field(None, min_length=2, max_length=10,
+                                  pattern=r"^[a-zA-Z]{2,8}(-[a-zA-Z0-9]{1,8})*$")
     # System-generated content (e.g. welcome greeting from setup) — when True,
     # TTS skips summarization and goes directly to synthesis. This ensures trusted
     # system-generated strings like localized welcome prompts are never misclassified
@@ -1945,7 +1952,8 @@ def _voice_tts_sync(
         # last-ditch case where summarize.py could not run at all (spawn failure);
         # even then we must not read the whole answer word-for-word, so it is bounded
         # to a spoken size here rather than clamped only at the 4096 provider limit.
-        _summary = _summarize_for_speech(body.text, body.lang, output_lang=_decision.lang)
+        _summary = _summarize_for_speech(body.text, _decision.lang if body.lang.lower() == _AUTO_LANG else body.lang,
+                                         output_lang=_decision.lang)
         if _summary:
             # The bug the live report described: this was a bare
             # `_summary[:_TTS_PROVIDER_CHAR_LIMIT]`, so an oversized LLM summary
@@ -2046,11 +2054,106 @@ def _voice_tts_sync(
                                 **_say_choice(proc.stderr)})
 
 
+_AUTO_LANG_DETECT_CHARS = 6000
+# Scripts that name ONE language we have a voice for. Used only after the
+# function-word detector (detect_lang) was unsure; shared scripts (Cyrillic, Arabic,
+# Han without kana, Latin) are deliberately absent — a script alone never names them.
+_SCRIPT_LANGS: tuple[tuple[str, "re.Pattern[str]"], ...] = (
+    ("ja", re.compile(r"[\u3040-\u30ff]")),      # kana: Japanese only
+    ("ko", re.compile(r"[\uac00-\ud7af]")),      # Hangul
+    ("th", re.compile(r"[\u0e00-\u0e7f]")),      # Thai
+    ("he", re.compile(r"[\u0590-\u05ff]")),      # Hebrew
+    ("hi", re.compile(r"[\u0900-\u097f]")),      # Devanagari
+    ("el", re.compile(r"[\u0370-\u03ff]")),      # Greek
+    ("zh", re.compile(r"[\u4e00-\u9fff]")),      # Han with no kana around it
+)
+
+
+def _script_language(text: str) -> str | None:
+    """The language a text's script alone names, or None. First script with a
+    clear majority of the letters wins; order puts kana before Han on purpose."""
+    letters = [c for c in text if c.isalpha()]
+    if not letters:
+        return None
+    for code, rx in _SCRIPT_LANGS:
+        hits = len(rx.findall(text))
+        if hits and hits * 3 >= len(letters):      # at least a third of the letters
+            return code
+    return None
+
+
+# Languages whose function words overlap so much that the detector's "confident" bar
+# (a distinctive-word margin) often cannot be met. For a VOICE a best guess is better
+# than falling back to the IDE language, so a second, weaker stage takes the clear
+# point leader; a tie between near-identical languages is settled by the caller's hint.
+_GUESS_MIN_HITS = 4
+_GUESS_MIN_LEAD = 2
+_NEAR_TWINS = ({"da", "no"},)
+
+
+def _best_guess_language(sample: str, hint: str | None) -> str | None:
+    if not (_DETECT_LANG_OK and _score_lang_words is not None):
+        return None
+    try:
+        scores = _score_lang_words(sample)
+    except Exception:  # noqa: BLE001
+        return None
+    ranked = sorted(scores.items(), key=lambda kv: -kv[1])
+    if not ranked or ranked[0][1] < _GUESS_MIN_HITS:
+        return None
+    top, top_hits = ranked[0]
+    rivals = [c for c, n in ranked[1:] if n == top_hits]
+    if rivals:
+        tied = {top, *rivals}
+        if any(tied <= twins for twins in _NEAR_TWINS):
+            h = (hint or "").lower().split("-")[0]
+            h = "no" if h in ("nb", "nn") else h
+            return h if h in tied else sorted(tied)[0]
+        return None                                  # an unexplained tie names nothing
+    runner_up = ranked[1][1] if len(ranked) > 1 else 0
+    return top if top_hits - runner_up >= _GUESS_MIN_LEAD else None
+
+
+def _answer_language(answer_text: str, hint: str | None = None) -> str | None:
+    """The language of the ANSWER text, or None when the text names none.
+
+    Function-word detector over every supported language (code blocks stripped) ->
+    an unambiguous script -> the clear point leader of the same word scores
+    (da/no, whose words overlap, are settled by `hint`). `core.language` is NOT used
+    here: it misreads pl/cs as pt and tr/sv/fi as de.
+    """
+    sample = (answer_text or "")[:_AUTO_LANG_DETECT_CHARS]
+    if _DETECT_LANG_OK and _detect_confident_de_en is not None:
+        try:
+            detected = _detect_confident_de_en(sample)
+        except Exception:  # noqa: BLE001 — detection must never break TTS
+            detected = None
+        if detected:
+            return detected
+    scripted = _script_language(sample)
+    if scripted:
+        return scripted
+    return _best_guess_language(sample, hint)
+
+
+_AUTO_LANG = "auto"
+
+
 def _voice_tts_language(body: TtsRequest, rec: session_auth.SessionRecord):
     """The voice_language decision for one /voice/tts request."""
     from .. import voice_language as _vl  # noqa: PLC0415
-    hint = body.lang if "lang" in body.model_fields_set else ""
     profile = _profile_module if _PROFILE_OK else None
+    if body.lang.lower() == _AUTO_LANG:
+        # lang="auto" (IDE plugins): the voice speaks the language of the ANSWER. Not the
+        # operator's pin, not the user's own words, not the IDE's UI language (that is only
+        # the fallback when the answer names none): the text that is actually spoken decides.
+        found = _answer_language(body.text, body.lang_hint)
+        if found:
+            return _vl.VoiceLanguageDecision(_vl.normalise(found), "answer_text", "voice_detector")
+        pin_default = _vl._profile_languages(profile)
+        return _vl.resolve(answer_text=body.text, caller_hint=body.lang_hint or "",
+                           configured_default=pin_default[1] or pin_default[0])
+    hint = body.lang if "lang" in body.model_fields_set else ""
     if body.system_generated:
         # Pre-localised system text is spoken as written: its own language
         # first, never re-decided by a pin or the chat's turns.
@@ -2067,6 +2170,10 @@ def _spoken_language(text: str, decision) -> "tuple[str, str]":
     ``spoken_text``) — a German voice never reads Chinese text."""
     from .. import voice_language as _vl  # noqa: PLC0415
     from core.language import detect_language_detail  # noqa: PLC0415
+    if getattr(decision, "basis", "") == "voice_detector":
+        # decided from the answer by the all-language detector, and the summary was written in exactly that
+        # language (--output-language): the weaker detector below must not move the voice (it reads tr as de).
+        return decision.lang, decision.source
     found = detect_language_detail(text or "")
     if found is not None:
         spoken = _vl.normalise(found.lang)

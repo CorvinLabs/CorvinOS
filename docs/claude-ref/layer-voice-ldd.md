@@ -2348,3 +2348,23 @@ a TTS cap below the measured curve in `tests/test_voice_tts_budget.py` · raise
 `_TTS_TIMEOUT_S` / `CORVIN_TTS_TOTAL_BUDGET_S` on one side of the nesting
 invariant only · accept a plain-ASCII, short-text curl as proof that the chat
 speaks.
+
+## `/voice/tts` with `lang: "auto"` — the voice follows the answer (IDE plugins, 2026-12-17)
+
+IDE plugins (VS Code, JetBrains) send the IDE's display language as `lang`; under the chain of
+`voice_language.py` that is only step 5 (the caller's hint), so a pin or the user's own words come first.
+`TtsRequest.lang` also accepts `"auto"` (+ optional `lang_hint`): the language is read from the ANSWER text,
+never from the pin, the chat's earlier turns or the IDE, and is then used for the summary's
+`--output-language`, the voice and the `X-Corvin-Lang` response header (`X-Corvin-Lang-Source: answer_text`).
+
+Order (`routes/voice.py::_answer_language`, then `voice_language.resolve`): the all-language function-word
+detector `detect_lang.detect_confident` (code blocks stripped) -> an unambiguous script (kana, Hangul, Thai,
+Hebrew, Devanagari, Greek, Han) -> the clear point leader of the same word scores (`da`/`no`, whose words
+overlap, are settled by `lang_hint`) -> `voice_language.resolve` with the answer, `lang_hint`, the configured
+default and the documented last resort `en`. `core.language.detect_language_detail` is deliberately NOT the
+first stage here: it reads pl/cs as pt and tr/sv/fi as de (measured on one natural sentence each), and
+`_spoken_language` does not let it move a voice that the all-language detector decided.
+Not covered: Latin-script languages without a function-word list (for example ro, hu, id, vi) fall to the hint.
+
+Tests: `core/console/tests/test_voice_tts_auto_language_e2e.py` (HTTP, 21 languages + fallbacks) and the
+plugin's `tests/e2e-live-voice-language.test.mjs` (real client, real console, real speech chain).
