@@ -1,0 +1,28 @@
+{
+  "description": "Shared glob cases for kb_nav_index.glob_match_any (ADR-2352). Cases with extension=false must give the same answer as scripts/adr_graph.py _glob_match_any; extension=true cases use the trailing-'/' folder rule or the repo:<Repo>/ selector and are checked against kb_nav_index only. anchor_repo (optional) is the KB's anchor repository.",
+  "cases": [
+    {"rel": "scripts/adr_graph.py", "patterns": ["scripts/adr_graph.py"], "expected": true, "extension": false},
+    {"rel": "scripts/adr_graph.py", "patterns": ["scripts/*.py"], "expected": true, "extension": false},
+    {"rel": "scripts/sub/x.py", "patterns": ["scripts/*.py"], "expected": true, "extension": false},
+    {"rel": "core/plugins/plugin_builder/generators/adr.py", "patterns": ["core/plugins/plugin_builder/**"], "expected": true, "extension": false},
+    {"rel": "core/plugins/plugin_builder", "patterns": ["core/plugins/plugin_builder/**"], "expected": false, "extension": false},
+    {"rel": "core/console/app.py", "patterns": ["core/plugins/**", "docs/*.md"], "expected": false, "extension": false},
+    {"rel": "docs/claude-ref/adr-gate.md", "patterns": ["docs/*.md"], "expected": true, "extension": false},
+    {"rel": "a/b/c.txt", "patterns": ["a/?/c.txt"], "expected": true, "extension": false},
+    {"rel": "a/bb/c.txt", "patterns": ["a/?/c.txt"], "expected": false, "extension": false},
+    {"rel": "file1.py", "patterns": ["file[0-9].py"], "expected": true, "extension": false},
+    {"rel": "filex.py", "patterns": ["file[0-9].py"], "expected": false, "extension": false},
+    {"rel": "core\\console\\x.py", "patterns": ["core/console/*.py"], "expected": true, "extension": true, "note": "backslashes are normalised, as adrs_for_path does before it calls _glob_match_any"},
+    {"rel": "x.py", "patterns": [], "expected": false, "extension": false},
+    {"rel": "core/plugins/registry.py", "patterns": ["core/plugins/"], "expected": true, "extension": true},
+    {"rel": "core/pluginsx/registry.py", "patterns": ["core/plugins/"], "expected": false, "extension": true},
+    {"rel": "repo:Corvin-Marketplace/plugins/a.js", "patterns": ["repo:Corvin-Marketplace/plugins/**"], "expected": true, "extension": true},
+    {"rel": "plugins/a.js", "patterns": ["repo:Corvin-Marketplace/plugins/**"], "expected": false, "extension": true},
+    {"rel": "repo:Corvin-Marketplace/plugins/a.js", "patterns": ["*"], "expected": false, "extension": true},
+    {"rel": "repo:Other/plugins/a.js", "patterns": ["repo:Corvin-Marketplace/plugins/**"], "expected": false, "extension": true},
+    {"rel": "core/x.py", "patterns": ["repo:CorvinOS/core/*.py"], "anchor_repo": "CorvinOS", "expected": true, "extension": true},
+    {"rel": "repo:CorvinOS/core/x.py", "patterns": ["core/*.py"], "anchor_repo": "CorvinOS", "expected": true, "extension": true},
+    {"rel": "repo:CorvinOS/core/x.py", "patterns": ["core/*.py"], "expected": false, "extension": true},
+    {"rel": "repo:Corvin-Marketplace/plugins/x/", "patterns": ["repo:Corvin-Marketplace/plugins/"], "expected": true, "extension": true}
+  ]
+}

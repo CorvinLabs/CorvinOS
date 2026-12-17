@@ -184,6 +184,13 @@ _ALLOWED_FIELDS: dict[str, frozenset[str]] = {
     "aco.boot_heal": frozenset({
         "tenant_id", "sessions_scanned", "sessions_repaired", "total_delta_loss",
     }),
+    # ADR-2352 - IDE navigation. Counts and closed codes only: never a path, a title or an entity id.
+    "kb.nav_index_built": frozenset({
+        "tenant_id", "kb_key", "entities", "anchors", "skipped", "duration_ms", "outcome",
+    }),
+    "kb.nav_repo_map_changed": frozenset({
+        "tenant_id", "entries", "outcome",
+    }),
     "aco.engine_heal": frozenset({
         "tenant_id",
         "engine_ok", "engine_id", "engine_action",
@@ -521,6 +528,24 @@ def forge_intake_item(*, tenant_id: str, report: dict, run_id: str = "") -> None
     if run_id:
         details["run_id"] = run_id
     _emit(event, tenant_id=tenant_id, details=details, severity="WARNING" if event.endswith("refused") else None)
+
+
+def nav_index_built(*, tenant_id: str, kb_key: str, entities: int, anchors: int, skipped: int,
+                    duration_ms: int, outcome: str) -> None:
+    """ADR-2352: one record per anchor-index build. Best-effort - the index is derived and rebuildable, so a
+    refused chain write is logged as an ERROR line and the build is still served. ``outcome``: ok | truncated |
+    error. No path, title or entity id."""
+    _emit("kb.nav_index_built", tenant_id=tenant_id,
+          details={"tenant_id": tenant_id, "kb_key": kb_key, "entities": int(entities), "anchors": int(anchors),
+                   "skipped": int(skipped), "duration_ms": int(duration_ms), "outcome": outcome})
+
+
+def nav_repo_map_changed(*, tenant_id: str, entries: int, outcome: str) -> None:
+    """ADR-2352: the tenant's IDE repo map was replaced. AUDIT-FIRST (``strict=True``): raises
+    :class:`AuditWriteFailed` (HTTP 503) when the record does not commit, and the caller then leaves the file
+    unchanged. Only the entry count - never a name or a remote."""
+    _emit("kb.nav_repo_map_changed", tenant_id=tenant_id,
+          details={"tenant_id": tenant_id, "entries": int(entries), "outcome": outcome}, strict=True)
 
 
 def workflow_attachment_uploaded(*, tenant_id: str, wid: str, att_id: str, size_bytes: int, mime: str,

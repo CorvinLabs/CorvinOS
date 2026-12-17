@@ -403,6 +403,30 @@ describe("Tasks page", () => {
     expect(asked).toEqual(["kini", "kepic", "ktask"]);   // the detail view really calls the endpoint, once per opened item
   });
 
+  it("offers Open in VS Code on a knowledge-base card only, built from its own reference", async () => {
+    const UID = "01M9ZDR59WP80TA8XN760VEKC3";
+    const cards: Item[] = [
+      item("kcard", { title: "KB task - see src/.env:1 and ADR-0264", external_ref: `kb:${UID}@injectinator` }),
+      item("manual", { title: "Manual task naming T-0607 and ADR-0264", description: "core/x.py::fn" }),
+    ];
+    server.use(
+      http.get("/v1/console/task-tracking/items", () => HttpResponse.json({ ...LIST, items: cards })),
+      http.get("/v1/console/task-tracking/items/:id", ({ params }) => HttpResponse.json(DETAIL(cards.find((x) => x.id === params.id)!))),
+      http.get("/v1/console/task-tracking/items/:id/kb-body", () => HttpResponse.json({ id: "T-0607", type: "task", title: "t",
+        status: "open", path: "kb/tasks/T-0607.md", truncated: false, body: "Mentions ADR-0264 and src/.env:1.", links: [], backlinks: [], children: [] })),
+      http.get("/v1/console/task-tracking/items/:id/kb-history", () => HttpResponse.json({ history: [] })),
+    );
+    const kb = renderIt("/app/initiatives?item=kcard");
+    let drawer = await screen.findByTestId("detail-drawer", {}, { timeout: 5000 });
+    const links = within(drawer).getAllByTestId("open-in-vscode");
+    expect(links).toHaveLength(1);
+    expect(links[0].getAttribute("href")).toBe(`vscode://corvinos.corvinos-chat/open?ref=kb%3A${UID}&project=injectinator`);
+    kb.unmount();
+    renderIt("/app/initiatives?item=manual");
+    drawer = await screen.findByTestId("detail-drawer", {}, { timeout: 5000 });
+    expect(within(drawer).queryByTestId("open-in-vscode")).toBeNull();
+  });
+
   it("offers the import on an empty store instead of sample data", async () => {
     let imported = 0;
     server.use(

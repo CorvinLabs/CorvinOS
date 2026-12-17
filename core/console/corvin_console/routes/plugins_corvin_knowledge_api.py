@@ -2,7 +2,7 @@
 Corvin-Knowledge console routes (marketplace plugin panel backend).
 
 Mounted under the console router, so the live paths are
-``/v1/console/plugins/corvin-knowledge/{config,graph,sync,init,cleanup}``.
+``/v1/console/plugins/corvin-knowledge/{config,graph,doc,recent,anchors,ide-nav/repos,sync,init,cleanup}``.
 GETs require a console session; every mutating POST additionally requires
 the CSRF token, like every other console route.
 
@@ -29,7 +29,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, Cookie, Depends, HTTPException, Query, Request, Response
+from fastapi import APIRouter, Body, Cookie, Depends, HTTPException, Query, Request, Response
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 from ..deps import require_csrf, require_session
@@ -92,20 +93,46 @@ class GraphTooLarge(ValueError):
     """A ``kb/graph`` file is larger than :data:`_GRAPH_MAX_BYTES`."""
 
 
+class JsonlRows(list):
+    """The rows of a graph file, plus ``bad_lines``: lines that were skipped because they were not valid UTF-8, not
+    JSON, too deeply nested to parse, not an object, or carried text no response can encode (a lone surrogate)."""
+
+    bad_lines = 0
+
+
 def _parse_jsonl(path: Path) -> List[Dict[str, Any]]:
-    rows: List[Dict[str, Any]] = []
-    with path.open("r", encoding="utf-8") as fh:
-        for line in fh:
-            line = line.strip()
-            if not line:
+    """Read BYTES and decode per line: one invalid UTF-8 byte or one pathologically nested line skips that line
+    (counted in ``bad_lines``) instead of failing every reader of the graph."""
+    rows = JsonlRows()
+    bad = 0
+    with path.open("rb") as fh:
+        for n, raw in enumerate(fh):
+            if n == 0 and raw.startswith(b"\xef\xbb\xbf"):
+                raw = raw[3:]                   # a UTF-8 BOM before the first line (an editor's save)
+            raw = raw.strip()
+            if not raw:
                 continue
             try:
-                row = json.loads(line)
-            except ValueError:
+                row = json.loads(raw.decode("utf-8"))
+            except (UnicodeDecodeError, ValueError, RecursionError):
+                bad += 1
                 continue
-            if isinstance(row, dict):
+            if isinstance(row, dict) and _servable(row):
                 rows.append(row)
+            else:
+                bad += 1
+    rows.bad_lines = bad
     return rows
+
+
+def _servable(row: Dict[str, Any]) -> bool:
+    """Whether a parsed row can be served in a JSON response: a JSON ``\\ud800`` escape yields a lone surrogate that
+    no response can encode, and one such row used to turn every /graph, /doc and anchors request into a 500."""
+    try:
+        json.dumps(row, ensure_ascii=False).encode("utf-8")
+    except (UnicodeEncodeError, ValueError, RecursionError, TypeError):
+        return False
+    return True
 
 
 def _read_jsonl(path: Path) -> List[Dict[str, Any]]:
@@ -419,6 +446,8 @@ def _split_frontmatter(text: str) -> tuple[Dict[str, Any], str, Optional[str]]:
     """``(meta, body, error)``. The frontmatter is text a project folder controls: it is parsed WITHOUT aliases
     (``core.projects.safe_yaml``, REVIEW-0066 M1) - an alias bomb of a few hundred bytes otherwise expands to hundreds of MB in
     the JSON response. Unreadable or refused frontmatter is shown as text (the whole document), with the reason."""
+    if text.startswith("\ufeff"):
+        text = text[1:]          # a UTF-8 BOM, as the engine's kb_lib.read_doc strips it
     if not text.startswith("---"):
         return {}, text, None
     parts = text.split("\n---", 1)
@@ -511,6 +540,70 @@ async def get_document(key: str, session: Any = Depends(require_session),
     tenant_id = getattr(session, "tenant_id", "_default")
     # off the event loop (REVIEW-0066 M2): the project lookup walks that project's .git, the read parses entities.jsonl
     return await asyncio.to_thread(lambda: load_document(_scoped_config(tenant_id, project), key))
+
+
+# ────────────────────────────────────────────────────────
+# IDE NAVIGATION (ADR-2352): read-only anchor index + repo map
+# ────────────────────────────────────────────────────────
+
+_PROJECT_PATTERN = r"^[a-z0-9][a-z0-9-]{0,27}$"
+
+
+@router.get("/anchors")
+async def get_anchors(request: Request, session: Any = Depends(require_session),
+                      project: str = Query(..., max_length=28, pattern=_PROJECT_PATTERN)) -> Response:
+    """The anchor index of one of THIS tenant's knowledge bases (``corvin`` = its own). ``project`` is required
+    (422 without); a project this tenant does not have is 404 ``no such project``. ETag/``If-None-Match`` -> 304.
+    Read-only and not audited (like ``/graph``); a build records ``kb.nav_index_built``. Off the event loop."""
+    from .. import kb_nav_index  # noqa: PLC0415
+
+    tenant_id = getattr(session, "tenant_id", "_default")
+    inm = request.headers.get("if-none-match")
+    try:
+        status, tag, payload = await asyncio.to_thread(kb_nav_index.serve, tenant_id, project, inm)
+    except GraphTooLarge as exc:
+        raise HTTPException(status_code=413, detail=f"the knowledge graph is too large to read: {exc}") from None
+    except kb_nav_index.GraphTooLargeForNav:
+        raise HTTPException(status_code=413, detail="the knowledge graph is too large to read") from None
+    except kb_nav_index.PayloadTooLarge:
+        raise HTTPException(status_code=413, detail="the anchor index of this knowledge base is too large to serve") from None
+    except kb_nav_index.BuildInProgress:
+        raise HTTPException(status_code=503, detail="the anchor index is being built; retry shortly",
+                            headers={"Retry-After": "5"}) from None
+    headers = {"Cache-Control": "private, no-cache"}
+    if tag:
+        headers["ETag"] = tag
+    if status == 304:
+        return Response(status_code=304, headers=headers)
+    return JSONResponse(payload, headers=headers)
+
+
+@router.get("/ide-nav/repos")
+async def get_ide_nav_repos(session: Any = Depends(require_session)) -> Dict[str, Any]:
+    """The tenant's repo map, or the seeded default (``stored: false``; nothing written, no build)."""
+    from .. import kb_nav_index  # noqa: PLC0415
+
+    tenant_id = getattr(session, "tenant_id", "_default")
+    try:
+        return await asyncio.to_thread(kb_nav_index.repo_map, tenant_id)
+    except kb_nav_index.NavStorageRefused as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from None
+
+
+@router.put("/ide-nav/repos")
+async def put_ide_nav_repos(body: Dict[str, Any] = Body(...), session: Any = Depends(require_csrf)) -> Dict[str, Any]:
+    """Replace the tenant's repo map. Audit-first: 503 and the old file unchanged when ``kb.nav_repo_map_changed``
+    does not commit. 422 for userinfo in a remote, a bad name, a foreign ``kb`` or more than 64 entries. Console-only:
+    the IDE plugin never relays this call."""
+    from .. import kb_nav_index  # noqa: PLC0415
+
+    tenant_id = getattr(session, "tenant_id", "_default")
+    try:
+        return await asyncio.to_thread(kb_nav_index.store_repo_map, tenant_id, body)
+    except kb_nav_index.RepoMapInvalid as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
+    except kb_nav_index.NavStorageRefused as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from None
 
 
 _GIT_ENV_KEEP = ("PATH", "HOME", "LANG", "SSH_AUTH_SOCK", "GIT_SSH_COMMAND")

@@ -2723,6 +2723,167 @@ hard refresh.
 containment check · linkify inside code · link an id that does not resolve to exactly one node · put
 the selection in component state instead of the URL.
 
+### IDE navigation: anchor index and repo map (ADR-2352, E-070)
+
+The IDE chat plugin asks "which decisions, concepts and tasks name this file" without one request per entity. The
+console derives that from the same files `kb/graph` is projected from — no second graph, no change to the pinned engine.
+
+| Piece | Where |
+|---|---|
+| Builder, ETag, tenant cache, repo map, glob semantics | `core/console/corvin_console/kb_nav_index.py` |
+| `GET /v1/console/plugins/corvin-knowledge/anchors?project=<id>` (session) | `routes/plugins_corvin_knowledge_api.py::get_anchors` |
+| `GET` / `PUT /v1/console/plugins/corvin-knowledge/ide-nav/repos` (session / CSRF) | `routes/plugins_corvin_knowledge_api.py::get_ide_nav_repos`, `put_ide_nav_repos` |
+| Contract (JSON Schema, reusable by the plugin's tests) | `core/console/tests/fixtures/kb_nav/anchors.schema.json`, `repos.schema.json`, `glob_cases.json` |
+
+**Anchor index.** For every row of `kb/graph/entities.jsonl` the builder reads the entity file's frontmatter under the
+document reader's rules (resolved inside the KB, `.md`, ≤ 512 KB, YAML without aliases) and keeps only `paths`, `docs`,
+`commits`, `renumbered_from` (as `former_ids`), a task's `done_evidence` (`call_site`, `e2e_test`, `commit`, `repo`),
+the parent (`epic`/`initiative`) and the `implements`/`depends_on`/`supersedes` targets (from `links:` and the ADR-0264
+top-level lists). No body, no assignee, no member id; an absolute machine path in a frontmatter list is dropped, never
+served; so is a `repo:<Repo>/` value whose rest is not a plain relative path (it starts with `/`, `\`, `~` or a
+drive, or contains a NUL, `:` or `\` - `repo:X///host/share/x` would become a UNC path in an IDE) and any `repo:` value
+without a valid `<Repo>/`; such repo-qualified drops are counted in `kb.capped`. `kb index` stores ABSOLUTE paths of the folder it ran in, so a copied or moved KB names a folder that is not the
+served one: a stored path under the served root is used as is, otherwise the index-time root is inferred once from the
+longest trailing part of a stored path that exists under the served root and every row is mapped by its relative part
+(`_Locator`; when that inferred root misses, the suffix search runs again). A MAPPED candidate counts only when its
+frontmatter names the same entity as the row (uid, else frontmatter id) — a row whose file lies outside the KB is never
+served with an in-KB file that merely shares its name; it is counted `outside_kb`. A legacy file without uid and id is
+matched only by the id its file name gives, and only through the index-time root a uid/id-verified row fixed (such rows
+are retried after the others; never through the free suffix search). Each resolved file is read and parsed at most
+once per build and gives at most one entity (further rows: `duplicate`). Every candidate then passes the same containment
+rules (a symlink out is still refused). An unreadable or
+escaping file is counted in `kb.skipped`, never fatal, with its reason in `kb.skipped_reasons` (`no_path`, `not_found`,
+`outside_kb`, `not_markdown`, `too_large`, `unreadable`, `frontmatter`, `duplicate`); a graph with rows of which NONE
+could be read answers `graph_state: "error"`, `error_reason: "all_skipped"` (cached like any build, audit outcome
+`error`) instead of an empty-looking index. A build that reads more than 256 MiB of entity files stops: `graph_state:
+"error"`, `error_reason: "budget_exceeded"`, no entities, recorded once and cached for that ETag (the files decide it).
+A build that runs longer than 30 s answers the same but is NOT cached and carries no ETag (the host's load decides it,
+so the next request builds again); it is recorded at most once per ETag. Whether a row's file is `outside_kb` or
+`not_found` is decided from the stored string alone: an absolute path outside the served root (and not under the
+verified index-time root) or a relative one climbing out is `outside_kb` without any filesystem call — no existence
+oracle for host paths, no UNC host contacted. Before ANY filesystem call a stored path whose parts carry `\`
+or `:`, or a part Windows reads as a drive or anchor (`\\host\share`, `C:`), is refused (`outside_kb`), and every
+candidate must stay lexically under the root it was joined to — on a Windows host `root.joinpath("\\evil\share\x")`
+would otherwise BE the SMB path. The time budget is checked per row and per suffix candidate, so rows that match no
+file cannot run past it. A part with an embedded NUL is refused the same way, every filesystem call on a path
+built from row data treats `ValueError`/`TypeError` like a missing file, and a row of untrusted shape (a uid that is
+not text, any error while reading it) is skipped as `unreadable` — one bad row never fails the build. Every frontmatter value is untrusted: a list entry, link `rel`/`to`, evidence field or
+parent is used only when it is text (or a finite number below 10^18, converted safely); maps, lists, booleans, null,
+dates and huge integers are ignored, a single string longer than 2 048 characters is dropped and counted in
+`kb.capped`, and the whole construction of one entity's entry runs inside the per-row guard (`unreadable` on any
+error; a budget stop still ends the build). The graph files are read as bytes and decoded per line (shared with `/graph` and `/doc`): a line that is
+not UTF-8, not JSON, too deeply nested, not an object, or carries text no response can encode (a lone surrogate from a
+`\ud800` escape) is skipped (the anchor index counts it as `unreadable`), and a
+BOM before the first line is ignored; if the read fails anyway the index answers `graph_state: "error"`,
+`error_reason: "graph_unreadable"` - the anchor index reads the graph with its own reader that never turns an
+`OSError` (EACCES, EIO) into an empty graph (only an absent file is empty), and the answer is NOT cached and carries no
+ETag (restoring a permission does not move the file's mtime, so a cached verdict would outlive the fix); recorded at
+most once per ETag. `/graph` keeps its own behaviour. ANY other unexpected failure of a build answers a defined state instead of a 500: `graph_state: "error"`,
+`error_reason: "build_failed"`, no entities, no ETag, no trace or path; not cached (the next request builds again) and
+recorded at most once per ETag. Frontmatter text that cannot be encoded as UTF-8 is dropped and counted in
+`kb.capped`, and so is a row field (title, type, status) that cannot. A hand-edited `repos.json` is untrusted: every
+stored remote passes `normalise_remote` again on read, an invalid one (credentials included) is not served and only
+their count is logged. A UTF-8 BOM before an entity file's frontmatter
+is stripped (as the engine's `kb_lib.read_doc` does) - for the anchor index and for `/doc` alike. Every pattern of the
+repo map and the builder is anchored with `\Z` (`$` matches before a trailing newline), and a remote is never
+silently stripped: surrounding whitespace or a control character is 422. `kb.anchors` (and the audit field
+`anchors`) counts what is SERVED: `paths` + `docs` + `commits` + evidence call site/e2e test/commit — 0 when truncated. `project` is required (422 without; `corvin` = the tenant's own
+KB); a project this tenant does not have is 404 `no such project`; the KB path comes from the tenant's registry only.
+A project KB is indexed under its graph lock first, like `/graph`. Without a usable graph: 200 with `entities: []` and
+`graph_state` `missing`/`error` (no ETag, nothing cached, nothing recorded). A graph file above 32 MB: 413, recorded once and remembered for that
+ETag like a payload that is too large. Each
+frontmatter list (paths, docs, commits, former ids, each relation) keeps at most 1 000 unique entries (linear dedupe);
+the dropped ones are counted in `kb.capped`. A payload above 8 MiB: `truncated: true` and every entity without
+`paths`/`docs`/`commits`/`evidence`/`former_ids`/`rels`; a body STILL above 8 MiB answers 413, recorded once and
+remembered in the cache for that ETag (no rebuild per request). The cache read limit covers everything `_store` writes.
+
+**ETag and cache.** `ETag` = `"nav2-" + 16 hex of sha256(builder version, kb key, size + mtime_ns of entities.jsonl and
+relations.jsonl, sha256 of the stored repo map)` — never from frontmatter, so a hand edit shows after the next
+`kb index`. The builder version (`BUILDER_VERSION`, now `nav2`) is bumped whenever the derivation or the payload shape
+changes, so an older cache is never served; clients must accept any `nav<N>` prefix. `If-None-Match` equal (also weak or in a list) → 304, no body. A build happens only on a request whose ETag
+differs from the cached one — never on a timer — under one lock per (tenant, KB), in `asyncio.to_thread`. A request
+that finds the lock taken never waits on it (no parked worker thread): it gets the earlier cached index with its own
+ETag when that cache was written by the CURRENT builder version - from disk, or from the in-memory fallback when
+the cache folder cannot be written (a remembered too-large verdict for the current ETag is 413) - else 503 with
+`Retry-After: 5`. The cache is
+`<tenant_home>/global/ide_nav/<kb_key>/anchors.json` (`mkstemp` + `os.replace`, `0o600`; a linked `ide_nav` or
+`<kb_key>` folder is refused and the build is served uncached). When the cache cannot be written (read-only or full
+disk, a linked folder) the payload is kept in memory for its ETag — per (tenant, KB), at most 16 entries and 64 MiB — so
+repeated requests neither rebuild nor record again (one record per ETag) — a too-large verdict (413) the same way. Derived and deletable; L36 erasure removes it with the
+tenant home. Measured 2026-12-16 on a copy of the operator KB (2 153 entities, 7 828 anchors): build 1.18–1.26 s,
+1 066 645 response bytes, cached 200 ≈ 22 ms, 304 ≈ 10–20 ms.
+
+**Repo map.** `<tenant_home>/global/ide_nav/repos.json` = `{"version": 1, "repos": [{"name", "remotes", "kb"}]}`, no
+machine path, no credential: a remote is normalised to `host[:port]/owner/repo` (scheme and `.git` removed, host
+lower-cased); any user information (`user:token@`, `git@host:o/r`, `ssh://git@…`) is refused with 422, never stored
+stripped, and the 422 text never repeats the remote. At most 64 entries and 16 remotes each, and at most 64 KiB serialised (what GET reads; a larger map is 422, never
+stored); names per ADR-2351; `kb` is
+`corvin`, a project this tenant has, or null. `GET` without a stored map returns a default computed on the fly
+(`stored: false`, nothing written, no build): `CorvinOS → corvin` for the operator tenant (`CORVIN_KB_TENANT`), then
+every `repo:<Name>/` (and `done_evidence.repo`) found in the anchor caches that already exist, mapped to the KB that
+named it. `anchor_repo` in the anchor payload is the first stored entry whose `kb` is this KB; without a stored map only
+the seeded `CorvinOS → corvin` anchors (a name seeded from a `repo:` prefix is a repository the KB refers to, not the one
+its plain paths are relative to). The PUT is console-only — the plugin never relays it.
+
+**Audit.** `kb.nav_index_built {tenant_id, kb_key, entities, anchors, skipped, duration_ms, outcome}` (`ok` |
+`truncated` | `error`), one per build, best-effort: a refused chain write is an ERROR log line and the build is still
+served — for a tenant other than the process tenant the chain writer refuses it today (`AuditTenantMismatch`).
+`kb.nav_repo_map_changed {tenant_id, entries, outcome}` is AUDIT-FIRST: the complete temp file is written, the record
+must commit (`strict=True`, else 503), only then the file is replaced — so a tenant whose records the writer refuses
+cannot change its map (its seeded default still works). Reads are not audited (like `/graph`, `/doc`). No path, title,
+name or remote in either event; both are registered in `EVENT_SEVERITY`, `_EVENT_ALLOWLIST` and the console's
+`_ALLOWED_FIELDS`.
+
+**Glob semantics.** `kb_nav_index.glob_match_any(rel, patterns, anchor_repo=None)` = `scripts/adr_graph.py`
+`_glob_match_any` (fnmatch, `*` crosses `/`) plus: a trailing `/` names a folder, `repo:<Repo>/` selects the repository
+(`repo:<anchor_repo>/` counts as plain), backslashes are normalised. It is the reference for the IDE's port; the
+console's routes do not match paths themselves.
+
+**Proof.** `core/console/tests/test_kb_nav_index_e2e.py` (fields, containment, one record per build, chain verifies,
+cache mode; `KB_NAV_MEASURE=1 KB_NAV_MEASURE_KB=<copy>` prints the measurement), `test_kb_nav_anchors_e2e.py` (two
+tenants, 404/422/304/413/truncated, new ETag after `kb index`, project graph built first, `/config` answers in < 100 ms
+during a build, contract), `test_kb_nav_repo_map_e2e.py` (seed, CSRF, userinfo, audit-first 503, chain verifies),
+`test_kb_nav_glob_parity.py`. Fixture KBs: `_kb_nav_fixture.py` (copied engine, real `kb new`/`kb index`). A route
+change needs a console restart (`systemctl --user restart corvin-webui`).
+
+**Must NOT do:** read the KB path, tenant or project from the request body, a header or an environment variable · serve
+an absolute path, a credential, a body, an assignee or a member id · rebuild on a timer or compute the ETag from
+frontmatter · run the build on the event loop · write the repo map without a committed record · edit `kb.py` /
+`kb_lib.py` / `kb_model.py` for this feature · relay the repo-map PUT through the plugin.
+
+### "Open in VS Code" from the reader and the task drawer (ADR-2353 decision 6, T-0607)
+
+| Piece | Where |
+|---|---|
+| Link builder (the only place a `vscode://` URI is composed) | `web-next/src/lib/ide-link.ts` (`ideRef`, `vscodeLink`, `vscodeLinkForEntity`, `vscodeLinkForCard`) |
+| The action (renders nothing for a null link) | `web-next/src/components/open-in-vscode.tsx` (`OpenInVsCode`, `data-testid="open-in-vscode"`) |
+| Knowledge reader (also the graph's selected-node pane) | `DocumentPane.tsx` — next to the entity's id, from `entity.id` (its uid, else its id) and the `project` prop |
+| Task detail drawer | `web-next/src/pages/tasks/detail-drawer.tsx` — knowledge-base cards only (not one removed from the KB), from `external_ref` |
+
+The link is `vscode://corvinos.corvinos-chat/open?ref=<encodeURIComponent(ref)>[&project=<id>]` — exactly what the CorvinOS
+Chat extension's URI handler accepts (`ide_chat/vscode/src/kbnav.js::handleUri`: path `/open`, keys `ref` and `project`
+only, `ref` ≤ 2 048 characters and an entity reference). The console emits a strict subset: `ref` is `kb:<ULID>` (preferred,
+unambiguous across knowledge bases) or a bare entity id of the ADR-2351 grammar; `project` is the project the page shows
+(`^[a-z0-9][a-z0-9-]{0,27}$`, omitted for the bound knowledge base). A card's reference is `kb:<uid>@<project>` (the
+projector's form — the same rule as `service.project_of_card`, including the legacy `prj-<id>` label). Anything else — a
+path, a URL or scheme, `..`, a symbol, a commit, a joined-view node key, an invalid project — yields no link at all, never a
+partial one. The target is taken only from the entity's structured fields, never from the document body, a card title or
+model output; an id or a `vscode:` link inside the Markdown gets no action. The console calls nothing on the IDE: the
+browser hands the URI to the OS (its "open this application?" prompt is expected), and the extension only navigates.
+No JetBrains link is generated by the console (ADR-2353 decision 7). Insiders, VSCodium and Cursor use other schemes and
+are not targeted.
+
+**Proof.** `web-next/tests/unit/ide-link.test.ts` (contract, encoding, refusals, and a cross-check that reads the handler's
+path, key allowlist, `URI_REF_MAX`, accepted kinds and the extension id from the plugin checkout — `IDE_CHAT_DIR`, default
+`/tmp/idechat/wt-nav/plugins/buildin/integration/ide_chat`, skipped when absent — and runs every built link through the
+handler's checks with the real `kb-refs.js` grammar), `web-next/tests/unit/open-in-vscode.test.tsx` (one action on the
+entity, none from a hostile body, none for a non-entity key), `tasks-page.test.tsx` ("offers Open in VS Code on a
+knowledge-base card only"). Bundle marker: `scripts/console-deploy.sh --marker 'Open in VS Code'`.
+
+**Must NOT do:** compose a `vscode://` (or any IDE) URI outside `ide-link.ts` · build a link from document text, a title or
+model output · pass a path, `repo:` path, symbol or commit as `ref` · add a key the handler does not accept · generate a
+JetBrains link from the console.
+
 
 ---
 
