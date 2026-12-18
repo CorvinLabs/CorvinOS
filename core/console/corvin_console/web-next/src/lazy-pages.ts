@@ -90,6 +90,10 @@ export const ApiKeysPage = React.lazy(() =>
   import("@/pages/api-keys").then((m) => ({ default: m.ApiKeysPage }))
 );
 
+export const TenantBackupPage = React.lazy(() =>
+  import("@/pages/tenant-backup").then((m) => ({ default: m.TenantBackupPage }))
+);
+
 export const OrgsPage = React.lazy(() =>
   import("@/pages/orgs").then((m) => ({ default: m.OrgsPage }))
 );

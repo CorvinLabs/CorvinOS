@@ -208,6 +208,8 @@ from .routes import (
     panels as panels_route,
     # ADR-0275/0277 — Multi-Instance Cross-Device Learning
     multi_instance as multi_instance_route,
+    # ADR-0001 (local KB) — tenant backup & restore control
+    tenant_backup as tenant_backup_route,
     # ADR-0400 — Task Graph Visualization (Phase 1-2)
     task_graph_api as task_graph_api_route,
     # ADR-0641/0642 — Engine Configuration Console + Model Selector Skill
@@ -376,6 +378,8 @@ router.include_router(features_route.router, tags=["console-settings"])
 router.include_router(feature_status_endpoints.router, tags=["console-settings"])
 router.include_router(multi_instance_sync.router, tags=["console-settings"])
 router.include_router(settings_route.router, tags=["console-settings"])
+# ADR-0001 (local KB) — tenant backup & restore control
+router.include_router(tenant_backup_route.router, tags=["console-settings"])
 # Phase G — user-profile + chat-settings tab
 router.include_router(profile_route.router,      tags=["console-profile"])
 router.include_router(chat_settings_route.router, tags=["console-chat-settings"])

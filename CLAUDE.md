@@ -1210,6 +1210,28 @@ headless run that sets `color_scheme` renders one theme twice.
 
 ---
 
+## Tenant Backup & Restore (ADR-0001, local KB)
+
+Console-native backup (additive, automatable) and restore (re-auth + typed
+confirm, snapshots live state first) of the tenant — grew out of a 2026-12-18
+incident where the only restore path was a hand-maintained shell script
+Claude Code itself could not run (`path_gate` fail-closes on writes into the
+live tenant tree, by design). `restore`/`restart-service` are deliberately
+separate actions — this console IS the process serving the request. The live
+hash chain is excluded via the canonical `tenant_audit_chain()` resolver,
+checked at full recursive depth, never a hand-typed "global/audit.jsonl".
+
+**Must NOT do:** bundle a service restart into `/restore` · widen the
+`https://github.com/<owner>/<repo>` repo-URL allowlist (git treats its URL
+argument as a possible command) · let this feature's cache/snapshots live
+inside a directory it also mirrors (`global/` is itself in scope) · let the
+console's and the backup repo's own `restore-tenant.sh` directory lists
+diverge.
+
+→ Full reference: [tenant-backup-restore.md](docs/claude-ref/tenant-backup-restore.md)
+
+---
+
 ## Console is a Production Surface (ADR-0763, load-bearing)
 
 **Shipped UI is English, carries no ADR ids, and fabricates nothing.** ADR

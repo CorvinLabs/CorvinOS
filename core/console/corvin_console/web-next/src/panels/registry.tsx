@@ -18,7 +18,7 @@ import {
   DashboardPage, SettingsPage,
   ComputePage, BridgesPage, VoicePage, VoiceSummariesPage, ForgePage,
   LddPage, CompliancePage, FilesPage, MemoryPage,
-  SkillManagerPage, ConnectorsPage, ApiKeysPage, OrgsPage, PeoplePage, LicensePage,
+  SkillManagerPage, ConnectorsPage, ApiKeysPage, TenantBackupPage, OrgsPage, PeoplePage, LicensePage,
   RAGPage, RAGHubPage, CustomProviderPage, DataSourcesPage, FlowsPage,
   MarketplacePage,
   GitHubPage, SyncMonitorPage,
@@ -148,6 +148,7 @@ export const PANELS: ConsolePanel[] = [
   rc("skill-manager", "Skills", SkillManagerPage, { nav: { label: "Skills", icon: "Zap", group: "build" } }),
   rc("connectors", "Connectors", ConnectorsPage, { nav: { label: "Connectors", icon: "Plug", group: "intelligence" } }),
   rc("api-keys", "API Keys", ApiKeysPage, { nav: { label: "API Keys", icon: "KeyRound", group: "system" } }),
+  rc("tenant-backup", "Tenant Backup & Restore", TenantBackupPage, { nav: { label: "Backup & Restore", icon: "History", group: "system" } }),
   rc("orgs", "Orgs", OrgsPage, { nav: { label: "Orgs", icon: "" } }), // hidden from nav (for future)
   rc("people", "People", PeoplePage, { nav: { label: "People", icon: "" } }), // hidden from nav (for future)
   rc("license", "License", LicensePage),
