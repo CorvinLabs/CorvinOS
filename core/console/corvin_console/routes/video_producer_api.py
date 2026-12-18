@@ -1813,6 +1813,12 @@ def get_job_progress(job_id: str, rec=_SessionRec):
         "current_scene": getattr(job, "current_scene", None),
         "total_scenes": getattr(job, "total_scenes", None),
         "current_step": getattr(job, "current_step", None),
+        # Reported from a real run: a failed job (e.g. "the playwright package is not installed in
+        # this Python; fix: ...") only ever showed "Open the console for details" to a caller that
+        # polls this lightweight route, even though JobDetailResponse (GET /jobs/{id}) already carries
+        # the same `error_message` the job object holds - this route just never read it. Always
+        # present (None off the error path), matching JobDetailResponse's own Optional[str] shape.
+        "error_message": getattr(job, "error_message", None),
     }
 
 
