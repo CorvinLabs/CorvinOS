@@ -447,6 +447,36 @@ class VideoProducerRoutesE2E(unittest.TestCase):
             jobs = client.get("/v1/console/video/jobs").json()["jobs"]
             self.assertEqual([j["status"] for j in jobs], ["error"])
 
+    def test_progress_names_the_real_error_instead_of_pointing_at_the_console(self):
+        """Reported from a real run (VS Code plugin, no console open): a failed job (Chromium/
+        playwright missing) only ever answered the lightweight `/progress` poll with `status:
+        "error"` and no reason, so the webview could show nothing but a generic "open the console
+        for details" - even though the full job object already carries the real `error_message`
+        (exposed by `GET /jobs/{id}` via JobDetailResponse). `/progress` now carries the same field."""
+        with _sandbox(self._tmp) as (client, csrf, home, _clients):
+            mod = _route_module()
+            mod.get_runner = lambda: _RecordingRunner()
+            job_id = self._create(client, csrf).json()["job_id"]
+
+            storage = mod._get_storage(str(home / "tenants" / "_default" / "video_producer"))
+            job = storage.get_job(job_id)
+            job.status = "error"
+            job.error_message = ("Chromium (the web slide renderer) cannot start: the playwright package is not "
+                                  "installed in this Python; fix: /x/python -m pip install playwright; to accept "
+                                  "plain Pillow slides instead set CORVINTV_ALLOW_PILLOW=1")
+            storage.save_job(job)
+
+            r = client.get(f"/v1/console/video/jobs/{job_id}/progress")
+            self.assertEqual(r.status_code, 200, r.text)
+            body = r.json()
+            self.assertEqual(body["status"], "error")
+            self.assertIn("playwright", body["error_message"])
+            self.assertIn("CORVINTV_ALLOW_PILLOW", body["error_message"])
+
+            # a job still in flight carries no error at all - never an empty string pretending to be one
+            job2_id = self._create(client, csrf, task="A second, unrelated task.").json()["job_id"]
+            self.assertIsNone(client.get(f"/v1/console/video/jobs/{job2_id}/progress").json()["error_message"])
+
     # ── B8: the real pre-spawn gates ────────────────────────────────────────
     def _deny_host(self, home, host):
         # allow everything except one host — the L44 classifier host stays reachable, so a
