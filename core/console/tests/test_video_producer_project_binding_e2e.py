@@ -81,6 +81,35 @@ class VideoProducerProjectBindingE2E(unittest.TestCase):
             self.assertEqual(r.status_code, 409, r.text)
             self.assertIn("videos", r.json()["detail"])
 
+    def test_project_bound_job_against_the_builtin_project_is_refused_with_a_clear_reason(self):
+        """Reported from a real VS Code run (2026-12-18): starting a job bound to "Corvin (this chat)" (the
+        builtin project, id "corvin") 409'd with `_refuse_builtin`'s generic "it cannot be removed, renamed,
+        moved or reconfigured" - a message about structural project changes, not about video filing, and one
+        that never names the real cause. Corvin's fixed feature set (core/projects/builtin.py FEATURES) has
+        no `videos` entry, so the existing feature-off check is enough on its own; `video_job_target` no
+        longer calls `_refuse_builtin` (it only reads the project and, if the feature were on, files content
+        into its folder - not a structural change). This proves the clearer message reaches the HTTP caller."""
+        from core.projects import builtin
+
+        kb_root = self._tmp / "corvin_kb"
+        kb_root.mkdir(parents=True)
+        with _sandbox(self._tmp) as (client, csrf, _home, _clients):
+            # `_sandbox` purges and reimports every `corvin_console.*` module (test_admin_route._reset_modules),
+            # so `kb_projection` must be looked up fresh from `sys.modules` INSIDE the sandbox - an import at
+            # module/method scope before `_sandbox` is entered binds the stale, pre-purge module object, and a
+            # mock.patch.object on it has no effect on the route (which resolves the live, post-purge one).
+            kb_projection = sys.modules["corvin_console.kb_projection"]
+            with mock.patch.object(kb_projection, "kb_repo", lambda tenant_id=None: kb_root), \
+                 mock.patch.object(kb_projection, "_is_kb", lambda p: True):
+                self._benign_l44()
+                r = client.post("/v1/console/video/jobs", json={"task": "Explain this.", "project_id": builtin.ID},
+                                 headers={"X-CSRF-Token": csrf})
+                self.assertEqual(r.status_code, 409, r.text)
+                detail = r.json()["detail"]
+                self.assertIn("videos", detail)
+                self.assertIn("built in", detail)
+                self.assertNotIn("reconfigured", detail, "the generic structural-refusal message must not leak here")
+
     def test_unknown_project_is_refused_not_silently_ignored(self):
         with _sandbox(self._tmp) as (client, csrf, _home, _clients):
             self._benign_l44()
