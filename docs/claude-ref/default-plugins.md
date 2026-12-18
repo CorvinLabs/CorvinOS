@@ -50,6 +50,13 @@ operator step. It reached that state the way the Knowledge Graph did: it moved f
 maintainer decision 2026-10-19). `PluginRecord.consent_required()` is not narrowed — the plugin is simply no longer in
 the class that needs consent.
 
+**CorvinTV in the project cycle (CONCEPT-0147, ADR-2357/2358/2359, 2026-12-18).** A video job may carry a
+`project_id`; it is then filed into that project's own repository on completion instead of staying only
+in the tenant's own copy, defaults to the `code_tour` template, and is refused when the project's
+`videos` feature is off. See [video.md](../overview/video.md) for the implementation status table — the
+host-owned navigation slot and the IDE plugin's fifth "CorvinTV" tab (ADR-2358) are decided but not yet
+built.
+
 **What it does, stated so nobody has to guess.** Nothing is contacted at boot or in the background. A video is made
 only when an operator asks for one; the narration text (derived from the task, never the task's files) then goes to
 the narration host: **OpenAI TTS first** (needs the operator's key) and **edge-tts** (Microsoft voices, no key) when
