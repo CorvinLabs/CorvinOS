@@ -226,6 +226,28 @@ export const DailyStartPage = React.lazy(() =>
   import("@/pages/daily-start").then((m) => ({ default: m.DailyStartPage }))
 );
 
+// DaddyReady — the console panel of the PRIVATE plugin
+// CorvinOS-Apps/plugins/contributor/orchestration/daddy_ready (operator-owned,
+// origin=community, pii_risk=high — never in Corvin-Marketplace). Not a static panel:
+// it mounts only while the plugin is installed AND enabled (capability manifest →
+// manifestPanelRoutes), like TradingAgentPage. Unlike TradingAgentPage this page is NOT
+// an iframe onto the plugin's own server — the plugin has none; it talks to
+// routes/daddy_ready_api.py, which runs `python -m daddy_ready api ...` as a subprocess.
+export const DaddyReadyPage = React.lazy(() =>
+  import("@/pages/daddy-ready").then((m) => ({ default: m.DaddyReadyPage }))
+);
+
+// Daily Start (my_daily_start) — the console panel of the PRIVATE plugin
+// CorvinOS-Apps/plugins/contributor/productivity/my_daily_start (operator-owned,
+// origin=community — never in Corvin-Marketplace). NOT the same plugin as DailyStartPage
+// above (different plugin_id, different route /app/my-daily-start). Not a static panel:
+// mounts only while installed AND enabled (capability manifest → manifestPanelRoutes).
+// Pure data — no backend route of its own, reads/writes through the generic installed-
+// plugin settings API every plugin already has.
+export const MyDailyStartPage = React.lazy(() =>
+  import("@/pages/my-daily-start").then((m) => ({ default: m.MyDailyStartPage }))
+);
+
 export const DataHubUnifiedPage = React.lazy(() =>
   import("@/pages/datahub-unified").then((m) => ({ default: m.default }))
 );

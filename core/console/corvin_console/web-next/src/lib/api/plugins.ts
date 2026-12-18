@@ -59,6 +59,10 @@ export async function getPluginHealth(signal?: AbortSignal): Promise<PluginHealt
   return api<PluginHealthResponse>("/plugins/health", { signal });
 }
 
+export async function getPlugin(pluginId: string, signal?: AbortSignal): Promise<PluginSummary> {
+  return api<PluginSummary>(`/plugins/${encodeURIComponent(pluginId)}`, { signal });
+}
+
 export async function enablePlugin(
   pluginId: string,
   csrf: string,
