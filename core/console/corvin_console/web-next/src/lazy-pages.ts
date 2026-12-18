@@ -208,6 +208,16 @@ export const VideoProducerPage = React.lazy(() =>
   import("@/pages/video-producer").then((m) => ({ default: m.VideoProducerPage }))
 );
 
+// Trading Agent — the console panel of the PRIVATE plugin
+// CorvinOS-Apps/plugins/contributor/data_processing/trading_agent (operator-owned,
+// origin=community, distribution=private — never in Corvin-Marketplace). Not a
+// static panel: it mounts only while the plugin is installed AND enabled
+// (capability manifest → manifestPanelRoutes), like VideoProducerPage. The page
+// itself is a sandboxed iframe onto the plugin's own server (PanelHost).
+export const TradingAgentPage = React.lazy(() =>
+  import("@/pages/trading-agent").then((m) => ({ default: m.TradingAgentPage }))
+);
+
 // Daily Start — the console panel of the marketplace plugin
 // plugins/buildin/knowledge_management/daily_start. Not a static panel: it mounts
 // only while the plugin is installed AND enabled (capability manifest →
