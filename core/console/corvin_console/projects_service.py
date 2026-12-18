@@ -2601,6 +2601,83 @@ def new_video(tenant_id: str, project_id: str, name: str) -> dict[str, Any]:
                       "epic": epic_id, "tasks": tasks}, "note": note}
 
 
+# ── CorvinTV project-bound jobs (CONCEPT-0147 D2/D4/D5) ──────────────────────────────────────
+# Deliberately NOT @_autosaved, unlike the rest of this module's write surface (ADR-2343): the
+# concept requires CorvinTV to never commit on the person's behalf. The files this writes stay
+# untracked until the person reviews and commits them.
+
+_VIDEO_SIZE_WARN_BYTES = 25 * 1024 * 1024
+_VIDEO_SIZE_REFUSE_BYTES = 95 * 1024 * 1024
+
+
+def video_job_target(tenant_id: str, project_id: str, requested_slug: str) -> dict[str, Any]:
+    """Where a project-bound CorvinTV job's result will be filed: ``<videos.root>/<slug>/``, with a
+    disambiguating ``-2``, ``-3``, ... suffix when that folder is already taken (D5: a re-run never
+    overwrites silently). Validates the project exists and its ``videos`` feature is on. Read-only:
+    creates nothing (the job may still fail before there is anything to file)."""
+    _refuse_builtin(project_id)
+    root, man = _load_project(tenant_id, project_id)
+    if "videos" not in manifest.active_features(man):
+        raise Conflict("the videos feature is off for this project - switch it on first", "feature_off", feature="videos")
+    base = (requested_slug or "").strip().lower()
+    if not VIDEO_NAME_RE.match(base):
+        base = slug(base) or "video"
+    vroot = _videos_root(tenant_id, root, man)
+    cand, n = base, 2
+    while (vroot / cand).exists():
+        suffix = f"-{n}"
+        cand = base[: 60 - len(suffix)].rstrip("-") + suffix
+        n += 1
+    return {"root": root, "videos_root": vroot, "slug": cand, "video_dir": vroot / cand}
+
+
+def file_produced_video(
+    tenant_id: str, project_id: str, slug_: str, *, video_src: Path, poster_src: Optional[Path],
+    lang: str, template_id: str, job_id: str, source_ref: str, model_names: list[str],
+) -> dict[str, Any]:
+    """File one finished CorvinTV job into the project's own repository: ``<videos.root>/<slug_>/``,
+    a poster, and a provenance note appended to ``sources.md`` (job id, template, source, model(s)).
+    Size-guarded (D5): above ``_VIDEO_SIZE_REFUSE_BYTES`` the file is not written into the repository
+    at all (the tenant's own copy, outside the project, is unaffected). Never commits or pushes."""
+    _refuse_builtin(project_id)
+    root, man = _load_project(tenant_id, project_id)
+    if "videos" not in manifest.active_features(man):
+        raise Conflict("the videos feature is off for this project", "feature_off", feature="videos")
+    vroot = _videos_root(tenant_id, root, man)
+    vdir = vroot / slug_
+    size = video_src.stat().st_size
+    if size > _VIDEO_SIZE_REFUSE_BYTES:
+        return {"filed": False, "size_bytes": size,
+                "reason": "the video is %.1f MB, above the %d MB repository limit" % (
+                    size / 1e6, _VIDEO_SIZE_REFUSE_BYTES // (1024 * 1024)),
+                "alternatives": ["render at a lower resolution", "keep the binary out of git (a videos/.gitignore for *.mp4)"]}
+    vdir.mkdir(parents=True, exist_ok=True)
+    target = vdir / f"{slug_}.{lang}.mp4"
+    shutil.copyfile(video_src, target)
+    poster_target: Optional[Path] = None
+    if poster_src is not None and poster_src.is_file():
+        poster_target = vdir / f"{slug_}.{lang}.poster.jpg"
+        shutil.copyfile(poster_src, poster_target)
+    prov = (
+        "\n## Provenance (CorvinTV, filed automatically)\n\n"
+        f"- job: `{job_id}`\n- template: `{template_id}`\n- source: {source_ref}\n"
+        f"- model(s): {', '.join(model_names) or 'n/a'}\n- language: {lang}\n"
+    )
+    sources = vdir / "sources.md"
+    prior = sources.read_text(encoding="utf-8") if sources.is_file() else f"# sources.md - {slug_}\n"
+    sources.write_text(prior + prov, encoding="utf-8")
+    index = root / "videos" / "INDEX.md"
+    if index.is_file() and not passes_link(root, index):
+        row = "| {} | {} | {} | `{}` | complete |".format(
+            slug_, "yes" if lang == "de" else "-", "yes" if lang == "en" else "-",
+            vdir.relative_to(root).as_posix() if vdir.is_relative_to(root) else vdir)
+        _append_index_row(root, index, row)
+    _audit(tenant_id, "project.video_filed", project_id=project_id, outcome="applied",
+           files=2 if poster_target else 1)
+    return {"filed": True, "path": str(target), "poster": str(poster_target) if poster_target else None,
+            "warn_large": size > _VIDEO_SIZE_WARN_BYTES, "size_bytes": size}
+
+
 # ── structure, docs and videos of one project (T-0359) ──────────────────────────────────────
 
 _STRUCTURE_SKIP = frozenset({".git", "__pycache__", "node_modules", ".venv"})

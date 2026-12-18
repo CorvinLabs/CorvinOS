@@ -410,6 +410,16 @@ def _check_job_id(job_id: str) -> None:
         raise HTTPException(status_code=404, detail="Job not found")
 
 
+_SLUG_WORD_RE = re.compile(r"[a-z0-9]+")
+
+
+def _video_slug_hint(task_text: str) -> str:
+    """A first guess at a project video's folder name from its brief: the first few words, kebab-case.
+    ``video_job_target`` still de-duplicates it (D5) and falls back to ``video`` for an empty hint."""
+    words = _SLUG_WORD_RE.findall(task_text.lower())[:6]
+    return "-".join(words)[:40]
+
+
 def _inside(path: Path, base: Path) -> bool:
     try:
         path.resolve().relative_to(base.resolve())
@@ -460,6 +470,10 @@ class CreateJobRequest(BaseModel):
     # ADR-2336: the options of the `website` template (a narrated tour of the page whose address is in the brief)
     website_langs: Optional[List[Literal["en", "de"]]] = Field(None, max_length=2)
     website_minutes: Optional[int] = Field(None, ge=1, le=15)
+    # CONCEPT-0147 D2: binds the job to a project; its result is filed into the project's own
+    # repository instead of staying in the tenant's video_producer folder only. Refused (409) unless
+    # the project's `videos` feature is on. A revision keeps the base job's project (req ignored then).
+    project_id: Optional[str] = Field(None, max_length=28, pattern=r"^[a-z0-9][a-z0-9-]{0,27}$")
 
 
 class JobResponse(BaseModel):
@@ -1165,7 +1179,8 @@ def _write_execution_event(tenant_id: str, job, meta: Optional[dict]) -> Optiona
     return EventStore(tenant_home(tenant_id), tenant_id=tenant_id).write_event(event)
 
 
-def _record_job_execution(tenant_id: str, job_id: str, storage_base: str) -> None:
+def _record_job_execution(tenant_id: str, job_id: str, storage_base: str,
+                           template_id: Optional[str] = None, model_name: Optional[str] = None) -> None:
     """Wait for the job to end, then record that the Video Producer ran (audit-first). Runs on its
     own daemon thread: it must outlive the request's event loop (a test client closes that loop with
     the request) and it is bound to the host process exactly like the job it watches."""
@@ -1188,6 +1203,11 @@ def _record_job_execution(tenant_id: str, job_id: str, storage_base: str) -> Non
         except Exception as e:  # noqa: BLE001 - best-effort: the learning record below still runs
             logger.error("[%s] lifecycle record failed (%s)", job_id, type(e).__name__)
         out = storage.get_video_output(job_id)
+        if job.status == "complete" and getattr(job, "project_id", None) and getattr(job, "video_slug", None):
+            try:
+                _file_job_into_project(tenant_id, job, out, template_id, model_name)
+            except Exception as e:  # noqa: BLE001 - the tenant's own copy is unaffected either way
+                logger.error("[%s] could not file the video into project %s (%s)", job_id, job.project_id, type(e).__name__)
         ref = _write_execution_event(tenant_id, job, getattr(out, "metadata", None))
         if not ref:
             logger.error("[%s] execution event not recorded: feedback for this job will be refused", job_id)
@@ -1195,8 +1215,43 @@ def _record_job_execution(tenant_id: str, job_id: str, storage_base: str) -> Non
         logger.error("[%s] execution event not recorded (%s)", job_id, type(e).__name__)
 
 
-def _watch_job_execution(tenant_id: str, job_id: str, storage_base: str) -> None:
-    threading.Thread(target=_record_job_execution, args=(tenant_id, job_id, storage_base),
+def _file_job_into_project(tenant_id: str, job, out, template_id: Optional[str], model_name: Optional[str]) -> None:
+    """CONCEPT-0147 D2/D4/D5: copy a project-bound job's finished video (and poster, if rendered) into
+    the project's own repository and record its provenance. Best-effort and never raises past its
+    caller: the tenant's own copy (``out.video_path``) exists either way, so a failure here costs the
+    project filing, never the video itself."""
+    from .. import projects_service as _proj  # noqa: PLC0415
+
+    if out is None or not out.video_path:
+        logger.error("[%s] job completed with no video output; nothing to file into project %s", job.id, job.project_id)
+        return
+    video_path = Path(out.video_path)
+    if not video_path.is_file():
+        logger.error("[%s] recorded video_path does not exist on disk; nothing to file", job.id)
+        return
+    poster_path = None
+    for name in ("scene_001.png", "scene_000.png"):
+        cand = video_path.parent / "scenes" / name
+        if cand.is_file():
+            poster_path = cand
+            break
+    lang = str((out.metadata or {}).get("language") or "en")
+    result = _proj.file_produced_video(
+        tenant_id, job.project_id, job.video_slug,
+        video_src=video_path, poster_src=poster_path, lang=lang,
+        template_id=template_id or "standard", job_id=job.id,
+        source_ref=f"CorvinTV job {job.id}", model_names=[model_name] if model_name else [],
+    )
+    if not result.get("filed"):
+        logger.warning("[%s] video not filed into project %s: %s", job.id, job.project_id, result.get("reason"))
+    elif result.get("warn_large"):
+        logger.warning("[%s] video filed into project %s at %.1f MB (above the 25 MB guidance)",
+                        job.id, job.project_id, result.get("size_bytes", 0) / 1e6)
+
+
+def _watch_job_execution(tenant_id: str, job_id: str, storage_base: str,
+                          template_id: Optional[str] = None, model_name: Optional[str] = None) -> None:
+    threading.Thread(target=_record_job_execution, args=(tenant_id, job_id, storage_base, template_id, model_name),
                      name=f"vp-exec-{job_id}", daemon=True).start()
 
 
@@ -1525,6 +1580,18 @@ async def create_video_job(req: CreateJobRequest, request: Request, rec=_Session
         if req.video_template and await asyncio.to_thread(_is_website_template, req.video_template):
             raise HTTPException(status_code=422, detail="A website tour cannot be a revision; start a new one from the page address")
     task = shown
+    # CONCEPT-0147 D2: a project-bound job is refused (409) before anything else is read or spent
+    # unless the project's own `videos` feature is on; its result's target slug is reserved now.
+    project_target: Optional[Dict[str, Any]] = None
+    if req.project_id and not req.base_job_id:
+        from .. import projects_service as _proj  # noqa: PLC0415
+
+        try:
+            project_target = await asyncio.to_thread(_proj.video_job_target, rec.tenant_id, req.project_id, _video_slug_hint(shown))
+        except _proj.Conflict as e:
+            raise HTTPException(status_code=409, detail=str(e)) from None
+        except _proj.ProjectsError as e:
+            raise HTTPException(status_code=422, detail=str(e)) from None
     if not VideoJob or not _get_storage:
         raise HTTPException(status_code=503, detail=_UNAVAILABLE)
     if not get_runner:
@@ -1546,7 +1613,10 @@ async def create_video_job(req: CreateJobRequest, request: Request, rec=_Session
             f"Video storage is full ({_fmt_size(store_use['used_bytes'])} of {_fmt_size(store_use['quota_bytes'])} used). "
             "Delete videos you no longer need to produce a new one."))
     web_style = await asyncio.to_thread(_resolve_job_style, rec, req.style_id, req.base_job_id)
-    template_id = await asyncio.to_thread(_resolve_job_template, rec, req.video_template, req.mode, bool(req.base_job_id))
+    template_id = await asyncio.to_thread(
+        _resolve_job_template, rec, req.video_template, req.mode, bool(req.base_job_id),
+        project_target is not None,
+    )
     website = await asyncio.to_thread(_is_website_template, template_id)
     tour_gate = None
     if website:  # ADR-2336: the page address in the brief passes the website-capture policy BEFORE anything is fetched
@@ -1590,7 +1660,9 @@ async def create_video_job(req: CreateJobRequest, request: Request, rec=_Session
             {"job_id": job_id, "style_id": web_style.id if web_style is not None else _BUILTIN_STYLE_ID}):
         raise HTTPException(status_code=503, detail="The style could not be recorded; the job was not started")
     storage = _store(rec)
-    job = VideoJob(id=job_id, task=shown, status="pending")
+    job = VideoJob(id=job_id, task=shown, status="pending",
+                    project_id=req.project_id if project_target is not None else None,
+                    video_slug=project_target["slug"] if project_target is not None else None)
     with _ACTIVE_JOBS_LOCK:  # count + save is one step, so two parallel requests cannot both pass
         if _active_job_count(storage) >= _MAX_ACTIVE_JOBS_PER_TENANT:
             raise HTTPException(status_code=429, detail=(
@@ -1667,8 +1739,10 @@ async def create_video_job(req: CreateJobRequest, request: Request, rec=_Session
         "storyboard_backend": backend, "is_revision": bool(req.base_job_id),
         "grounded": grounding_pack is not None, "styled": web_style is not None, "mode": req.mode,
         "video_template": template_id,
-        "max_duration_minutes": settings["max_duration_minutes"]})
-    _watch_job_execution(rec.tenant_id, job_id, config["storage_base"])
+        "max_duration_minutes": settings["max_duration_minutes"],
+        # CONCEPT-0147 D2: never the project's other fields, just the id the job is bound to
+        "project_id": job.project_id})
+    _watch_job_execution(rec.tenant_id, job_id, config["storage_base"], template_id=template_id, model_name=model)
     return {"job_id": job_id, "status": "pending", "created_at": job.created_at.isoformat()}
 
 
@@ -2398,11 +2472,18 @@ def _write_template_default(rec, template_id: str) -> None:
         raise
 
 
-def _resolve_job_template(rec, requested: Optional[str], mode: str, is_revision: bool) -> str:
-    """The template id a job runs with. Explicit > tenant default (new videos only) > standard.
-    A film has no slide recipe; an unknown or unavailable template is refused with its reason."""
+#: CONCEPT-0147 D3: the code-fit default for a job started from a project, in place of the tenant default.
+_PROJECT_DEFAULT_TEMPLATE_ID = "code_tour"
+
+
+def _resolve_job_template(rec, requested: Optional[str], mode: str, is_revision: bool, project_bound: bool = False) -> str:
+    """The template id a job runs with. Explicit > project default (``code_tour``, project-bound new
+    videos only) > tenant default (new videos only) > standard. A film has no slide recipe; an
+    unknown or unavailable template is refused with its reason."""
     if requested is None and (is_revision or mode == "cinematic"):
         return _STANDARD_TEMPLATE_ID
+    if requested is None and project_bound:
+        requested = _PROJECT_DEFAULT_TEMPLATE_ID
     if requested is None:
         requested = _read_template_default(rec)
     if requested == _STANDARD_TEMPLATE_ID:
