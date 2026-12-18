@@ -198,7 +198,7 @@ _ALLOWED_FIELDS: dict[str, frozenset[str]] = {
         # ``warnings`` is free text (exception/probe messages) → count only.
         "stt_ok", "stt_provider", "warning_count",
     }),
-    # ADR-0001 (local KB) — tenant backup & restore control (2026-12-18
+    # ADR-2362 (Corvin-Knowledge) — tenant backup & restore control (2026-12-18
     # incident follow-up). Never a raw filesystem path in the chain — the
     # snapshot's epoch (also in its filename) is enough to locate it from
     # an operator session; a git commit sha is an id, not content.

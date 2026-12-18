@@ -1210,7 +1210,7 @@ headless run that sets `color_scheme` renders one theme twice.
 
 ---
 
-## Tenant Backup & Restore (ADR-0001, local KB)
+## Tenant Backup & Restore (ADR-2362, Corvin-Knowledge)
 
 Console-native backup (additive, automatable) and restore (re-auth + typed
 confirm, snapshots live state first) of the tenant — grew out of a 2026-12-18

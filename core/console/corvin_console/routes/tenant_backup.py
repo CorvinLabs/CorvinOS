@@ -1,4 +1,4 @@
-"""Tenant backup & restore — console control for ADR-0001 (local KB).
+"""Tenant backup & restore — console control for ADR-2362 (Corvin-Knowledge).
 
 Backs the tenant's data up to an operator-configured git repo and restores
 from it. Grew out of a 2026-12-18 incident: the live tenant got wiped and

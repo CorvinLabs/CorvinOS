@@ -1,4 +1,13 @@
-# Tenant Backup & Restore (ADR-0001, local KB)
+# Tenant Backup & Restore (ADR-2362, Corvin-Knowledge)
+
+> Originally drafted as `ADR-0001` in this tenant's local KB, then ported and
+> renumbered to `ADR-2362` once this install's Tasks board / Knowledge Graph
+> were bound to the external `Corvin-Knowledge` repo. Every reference below
+> uses the current id — a mention scan over the code found the old
+> "ADR-0001 (local KB)" wording still in several comments, which a
+> knowledge-base mention scanner reads as a bare id and binds it to whatever
+> unrelated entity happens to hold that id in the NOW-bound external corpus
+> (which has its own, different ADR-0001) — confusing, not merely stale.
 
 **Status:** live. Backend: `core/console/corvin_console/routes/tenant_backup.py`
 (mounted at `/v1/console/tenant-backup/*`). Frontend: Settings → "Backup & Restore"

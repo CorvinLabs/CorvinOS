@@ -99,6 +99,24 @@ class CodeAnchorsRoute(NavCase):
         self.assertEqual(by_id["rows"][0]["p"], "src/a.py")
         self.assertEqual(other_repo["rows"], [])
 
+    def test_a_confident_match_sorts_before_a_weak_one_on_the_same_line(self):
+        """code_anchors.py's own Index.resolve() deliberately also returns the entity a renumbered
+        id USED to belong to (q="former") alongside whoever holds that number now, and lists the
+        live one first - a comment naming an old number must still find what it meant. The final
+        row order used to re-sort by entity id afterward and threw that ordering away: a line
+        naming two renumbered ids resolved to 4 entities, confident and stale mixed together with
+        no signal for which a lens/hover should show first. Both rows are still present either
+        way - this is about ORDER, not disclosure."""
+        kb = self.kb_copy("kb-quality-order")
+        _write_index(kb, [
+            _row(e="ADR-9999", u="UID9999", k="mention", s=5, n=1, q="ambiguous"),
+            _row(e="ADR-0001", u="UID0001", k="mention", s=5, n=1),               # no "q" -> confident
+            _row(e="ADR-0002", u="UID0002", k="mention", s=5, n=1, q="former"),
+        ])
+        with self.sandbox() as (clients, _h), mock.patch.dict(os.environ, {"CORVIN_KB_REPO": str(kb)}):
+            body = self.get(clients[TENANT_A][0], repo="CorvinOS", path="src/a.py", line=5).json()
+        self.assertEqual([r["e"] for r in body["rows"]], ["ADR-0001", "ADR-0002", "ADR-9999"])
+
     def test_hostile_rows_are_dropped_and_counted(self):
         kb = self.kb_copy("kb-hostile")
         _write_index(kb, [

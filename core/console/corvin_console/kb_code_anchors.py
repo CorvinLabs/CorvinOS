@@ -28,6 +28,18 @@ MAX_INDEX_BYTES = 128 * 1024 * 1024
 MAX_ROWS = 2000
 KINDS = ("declared", "mention", "blame", "evidence", "path", "touched")
 _RANK = {k: i for i, k in enumerate(KINDS)}
+#: within one (kind, line) group, a confident match before a weak one. code_anchors.py's
+#: Index.resolve() deliberately keeps resolving a renumbered id's OLD number against the
+#: entity that moved away from it (q="former") alongside whatever entity holds that number
+#: NOW (q="", or "ambiguous" when two live entities collide on it) — the point being that a
+#: stale comment must still find what it meant. It already orders its own return value
+#: live-before-former; sorting the final rows by entity id afterward (below) silently threw
+#: that ordering away, so a line naming two numbers that each carry renumbering history (a
+#: real case: one line, two written ids, four resolved entities, all alphabetised together)
+#: showed the CURRENT and the FORMER holder with equal visual weight. Nothing is hidden by
+#: this — every row the index has is still returned — only which one a UI's lens title or
+#: "+N" truncation shows FIRST changes.
+_Q_RANK = {"": 0, "former": 1, "ambiguous": 2}
 _REPO_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,99}\Z")
 _COMMIT_RE = re.compile(r"^[0-9a-f]{7,40}\Z")
 _STR_KEYS = ("e", "u", "t", "r", "p", "k", "c", "via", "q", "sym")
@@ -169,7 +181,7 @@ def lookup(root: Path, project: str, *, repo: Optional[str] = None, path: Option
         rows = list(idx.by_entity.get(entity, []))
     else:
         rows = _pick(idx.by_file.get((repo or "", path or ""), []), line)
-    rows.sort(key=lambda r: (_RANK[r["k"]], r["r"], r["p"], r["s"], r["e"]))
+    rows.sort(key=lambda r: (_RANK[r["k"]], r["r"], r["p"], r["s"], _Q_RANK.get(r.get("q", ""), 0), r["e"]))
     if len(rows) > MAX_ROWS:
         rows, body["truncated"] = rows[:MAX_ROWS], True
     body["rows"] = rows

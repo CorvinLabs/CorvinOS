@@ -1288,9 +1288,15 @@ def line_index_kick(tenant_id: str, repo: Path, *, busy: bool = False) -> dict[s
         if nice:
             cmd = [nice, "-n", "10", *cmd]
         kwargs["start_new_session"] = True
+    # code_anchors.py's own repo-name guess (a sibling-of-the-KB heuristic) has exactly one
+    # case where this process knows the right path outright instead of guessing: "CorvinOS"
+    # IS the checkout this console is itself running from. Pass it explicitly — this is what
+    # kept pointing the line index at a stale, unrelated sibling checkout for hours after a
+    # reinstall moved the real one, with no override possible until this env var existed.
+    build_env = {**_guarded_env(repo, "kb-line-index", False), "CORVIN_CODE_REPO_CORVINOS": str(_REPO_ROOT)}
     with open(log_dir / "build.log", "w", encoding="utf-8") as fh:
         proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=fh, stderr=subprocess.STDOUT, cwd=str(repo),
-                                env=_guarded_env(repo, "kb-line-index", False), close_fds=True, **kwargs)
+                                env=build_env, close_fds=True, **kwargs)
     _line_index_procs[tenant_id] = proc
     return {"started": proc.pid}
 

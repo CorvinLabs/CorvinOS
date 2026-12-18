@@ -1,4 +1,4 @@
-"""ADR-0001 (local KB) — tenant backup & restore, real HTTP through the real
+"""ADR-2362 (Corvin-Knowledge) — tenant backup & restore, real HTTP through the real
 router (TestClient), a real local git remote, real files under a sandboxed
 CORVIN_HOME. Session/CSRF are overridden the same way
 test_cost_optimize_settings_e2e.py does it; ``verify_reauth`` is a plain
