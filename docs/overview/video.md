@@ -85,6 +85,10 @@ The plugin's code lives entirely in the Marketplace (`plugins/buildin/media/corv
 | Settings (TTS engine, max duration; output folder fixed per tenant) | **LIVE** | `GET/PUT /settings` |
 | Sidebar entry | **LIVE** when the plugin is installed and enabled | console manifest |
 | Video Quality panel | **GATED** — flag `video_producer_enabled` | console |
+| Project-bound jobs: `project_id` on the job, default template `code_tour` for a project, refused (409) when the project's `videos` feature is off (CONCEPT-0147 D2/D3, ADR-2357/2359) | **LIVE** | `video_producer_api.py` (`project_id` on `POST /jobs`), `projects_service.video_job_target` |
+| On completion, a project-bound job is filed into `<videos.root>/<slug>/` of the project's own repository (video, poster, `sources.md` provenance, `videos/INDEX.md` row); size-guarded (warn 25 MB, refuse 95 MB); never committed automatically (CONCEPT-0147 D2/D5, ADR-2357) | **LIVE** | `projects_service.file_produced_video`, `video_producer_api._file_job_into_project` |
+| `code_tour` video template (20–120 s, code-scene default for a project with a code feature) (CONCEPT-0147 D3, ADR-2359) | **LIVE** | Marketplace `corvintv/src/video_templates/code_tour.json` |
+| A fifth tab "CorvinTV" in the IDE plugin (VS Code / PyCharm), and a host-owned navigation slot next to Knowledge in the console (CONCEPT-0147 D1, ADR-2358) | **NOT BUILT YET** — tracked by ADR-2358; the task-view namespace was already freed (`window.CorvinTV` → `window.TaskViews`) so the name is available | Marketplace `ide_chat/shared/webview/` |
 | YouTube upload | **NOT BUILT** — answers 501 | `POST /jobs/{id}/youtube` |
 | Blender / Three.js / Manim tiers, screenshot capture, asset analysis | **NOT BUILT** — removed from the plugin by its plugin-local ADR-0953 (Marketplace `video_producer/docs/`) | — |
 
