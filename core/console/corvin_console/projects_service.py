@@ -2614,10 +2614,20 @@ def video_job_target(tenant_id: str, project_id: str, requested_slug: str) -> di
     """Where a project-bound CorvinTV job's result will be filed: ``<videos.root>/<slug>/``, with a
     disambiguating ``-2``, ``-3``, ... suffix when that folder is already taken (D5: a re-run never
     overwrites silently). Validates the project exists and its ``videos`` feature is on. Read-only:
-    creates nothing (the job may still fail before there is anything to file)."""
-    _refuse_builtin(project_id)
+    creates nothing (the job may still fail before there is anything to file). Deliberately not
+    `_refuse_builtin`-gated: filing a video is a content write into the project's own folder, like
+    kb/tasks already are for Corvin itself, not a structural change to the project record - Corvin's
+    own fixed feature set (core/projects/builtin.py FEATURES) has no `videos` entry, so the feature
+    check below refuses it anyway, with a reason that names the real cause instead of a generic
+    "cannot be reconfigured" conflict that does not mention video at all."""
     root, man = _load_project(tenant_id, project_id)
     if "videos" not in manifest.active_features(man):
+        from core.projects import builtin  # noqa: PLC0415
+        if builtin.is_builtin(project_id):
+            raise Conflict(
+                "Corvin is built in; its fixed feature set has no videos feature - pick a different project to file "
+                "the video into, or make it without choosing a project",
+                "feature_off", feature="videos")
         raise Conflict("the videos feature is off for this project - switch it on first", "feature_off", feature="videos")
     base = (requested_slug or "").strip().lower()
     if not VIDEO_NAME_RE.match(base):
@@ -2638,10 +2648,17 @@ def file_produced_video(
     """File one finished CorvinTV job into the project's own repository: ``<videos.root>/<slug_>/``,
     a poster, and a provenance note appended to ``sources.md`` (job id, template, source, model(s)).
     Size-guarded (D5): above ``_VIDEO_SIZE_REFUSE_BYTES`` the file is not written into the repository
-    at all (the tenant's own copy, outside the project, is unaffected). Never commits or pushes."""
-    _refuse_builtin(project_id)
+    at all (the tenant's own copy, outside the project, is unaffected). Never commits or pushes.
+    Not `_refuse_builtin`-gated, same reasoning as `video_job_target` above: this writes content into
+    the project's folder, it does not reconfigure the project record. In practice a job never reaches
+    here with Corvin's builtin project_id, because `video_job_target` already refused it at submission
+    (its fixed feature set has no `videos` entry) - this mirrors that check only as a second line of
+    defense."""
     root, man = _load_project(tenant_id, project_id)
     if "videos" not in manifest.active_features(man):
+        from core.projects import builtin  # noqa: PLC0415
+        if builtin.is_builtin(project_id):
+            raise Conflict("Corvin is built in; its fixed feature set has no videos feature", "feature_off", feature="videos")
         raise Conflict("the videos feature is off for this project", "feature_off", feature="videos")
     vroot = _videos_root(tenant_id, root, man)
     vdir = vroot / slug_
