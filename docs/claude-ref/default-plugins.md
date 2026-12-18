@@ -50,12 +50,18 @@ operator step. It reached that state the way the Knowledge Graph did: it moved f
 maintainer decision 2026-10-19). `PluginRecord.consent_required()` is not narrowed — the plugin is simply no longer in
 the class that needs consent.
 
+**Its own `requirements.txt` is installed at provisioning, not just at job time (ADR-2360, 2026-12-18).**
+`provision()` runs `pip install -r requirements.txt` for every default plugin entry (CorvinTV's includes
+`playwright`) the moment it is first provisioned — before this, a `uv sync` developer checkout (no optional
+extras) enabled CorvinTV with no working Chromium renderer and nothing in the provisioning path ever named
+the gap; the person only found out from a failed job. `environment.py`'s job-time self-check/repair is
+unchanged and remains the backstop (it still never pip-installs the package itself, only the browser binary).
+
 **CorvinTV in the project cycle (CONCEPT-0147, ADR-2357/2358/2359, 2026-12-18).** A video job may carry a
 `project_id`; it is then filed into that project's own repository on completion instead of staying only
 in the tenant's own copy, defaults to the `code_tour` template, and is refused when the project's
-`videos` feature is off. See [video.md](../overview/video.md) for the implementation status table — the
-host-owned navigation slot and the IDE plugin's fifth "CorvinTV" tab (ADR-2358) are decided but not yet
-built.
+`videos` feature is off. The IDE plugin's fifth "CorvinTV" tab (ADR-2358) is built and shipped (ide_chat
+0.6.15+); see [video.md](../overview/video.md) for the full implementation status table.
 
 **What it does, stated so nobody has to guess.** Nothing is contacted at boot or in the background. A video is made
 only when an operator asks for one; the narration text (derived from the task, never the task's files) then goes to
