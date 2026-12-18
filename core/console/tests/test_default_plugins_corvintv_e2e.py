@@ -182,6 +182,87 @@ class CorvinTVIsProvisionedAndEnabledByBoot(unittest.TestCase):
             self.assertEqual(res["status"], "skipped", res)
             self.assertNotIn("video_producer", TenantRegistry.load(tenant_id="_default").records)
 
+    def test_boot_installs_corvintvs_own_requirements_not_just_the_registry_record(self):
+        """Reported from a real Windows run (2026-12-18): a developer checkout's plain `uv sync`
+        venv does not carry CorvinOS's own `[browser]` extra, so a fresh tenant's FIRST boot
+        enabled CorvinTV with `playwright` missing and no install step ever named the gap - only
+        the plugin's own job-time self-check did, after the fact, with a manual fix command.
+        Proves `provision()` now installs the plugin's OWN requirements.txt (the single source of
+        truth for what it needs - CorvinOS must not assume its own extras happen to cover a
+        plugin's needs) at the exact moment it is first provisioned, through the real boot path."""
+        from corvin_console.routes import marketplace_resolve as mr
+
+        calls = []
+
+        def fake_run(argv, **kw):
+            calls.append(argv)
+            import subprocess as sp
+            return sp.CompletedProcess(argv, 0, "", "")
+
+        with _sandbox(self.tmp) as (client, csrf, home, _), \
+             mock.patch("subprocess.run", side_effect=fake_run):
+            # resolved INSIDE the sandbox: provision() resolves the plugin source from this
+            # sandbox's own CORVIN_HOME, which load_manifest() called outside it would not match
+            plugin_dir, _manifest = mr.load_manifest(_NEW)
+            real_req = plugin_dir / "requirements.txt"
+            self.assertTrue(real_req.is_file(), "CorvinTV must ship its own requirements.txt")
+            self.assertIn("playwright", real_req.read_text(encoding="utf-8"))
+
+            results = {r["index_id"]: r for r in self.dp.provision("_default", entries=self._entries(_NEW))}
+            self.assertEqual(results[_NEW]["status"], "installed", results[_NEW])
+
+            self.assertEqual(len(calls), 1, "requirements must be installed exactly once per boot, for this plugin")
+            argv = calls[0]
+            self.assertEqual(argv[1:4], ["-m", "pip", "install"])
+            self.assertEqual(Path(argv[-1]).resolve(), real_req.resolve(),
+                              "the real plugin directory's own requirements.txt, not a guessed path")
+
+            # a second boot (same tenant, same ledger) is a no-op for an already-offered entry -
+            # no repeated installs on every start
+            again = {r["index_id"]: r for r in self.dp.provision("_default", entries=self._entries(_NEW))}
+            self.assertEqual(again[_NEW]["status"], "already_offered")
+            self.assertEqual(len(calls), 1)
+
+    def test_a_pip_failure_is_named_but_never_blocks_provisioning(self):
+        """`provision()`'s own rule ("Never blocks boot") must hold for this step too: a plugin
+        whose requirements could not be installed (offline host, broken pip) is still installed
+        and enabled - its own job-time checks (environment.py) are what names the gap to a person,
+        not a failed boot."""
+        with _sandbox(self.tmp) as (client, csrf, home, _), \
+             mock.patch("subprocess.run", side_effect=OSError("pip not found")):
+            res = {r["index_id"]: r for r in self.dp.provision("_default", entries=self._entries(_NEW))}[_NEW]
+        self.assertEqual((res["status"], res["enabled"]), ("installed", True), res)
+
+    def test_real_pip_install_of_a_plugins_requirements_into_a_fresh_interpreter(self):
+        """Not mocked: a real subprocess, a real throwaway venv, a real PyPI install - proves the
+        mechanism itself works, not just that it is CALLED with the right arguments. Uses a tiny,
+        fast, pure-Python package instead of CorvinTV's own (playwright is a large download; this
+        test is about the install MECHANISM, CorvinTV's own requirements are covered above)."""
+        import subprocess
+        import sys
+        import venv
+
+        venv_dir = self.tmp / "throwaway_venv"
+        venv.EnvBuilder(with_pip=True).create(str(venv_dir))
+        venv_python = venv_dir / ("Scripts/python.exe" if sys.platform == "win32" else "bin/python3")
+        self.assertTrue(venv_python.is_file(), "venv module did not produce a usable interpreter")
+
+        probe = ["-c", "import asciitree"]
+        before = subprocess.run([str(venv_python), *probe], capture_output=True)
+        self.assertNotEqual(before.returncode, 0, "the test package must be genuinely absent beforehand")
+
+        plugin_dir = self.tmp / "fake_plugin"
+        plugin_dir.mkdir()
+        (plugin_dir / "requirements.txt").write_text("asciitree>=0.3.3\n", encoding="utf-8")
+
+        from corvin_console import default_plugins as dp
+        with mock.patch.object(sys, "executable", str(venv_python)):
+            dp._ensure_plugin_requirements("plugin:test-fake", plugin_dir)
+
+        after = subprocess.run([str(venv_python), *probe], capture_output=True, timeout=30)
+        self.assertEqual(after.returncode, 0, "the package named in requirements.txt is now importable "
+                                               "in the interpreter _ensure_plugin_requirements was pointed at")
+
 
 if __name__ == "__main__":
     unittest.main()

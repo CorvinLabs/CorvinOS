@@ -137,6 +137,51 @@ def _audit(tenant_id: str, action: str, plugin_id: str) -> None:
         log.warning("default plugin audit failed for %s", plugin_id, exc_info=True)
 
 
+_REQUIREMENTS_TIMEOUT_S = 600.0
+
+
+def _ensure_plugin_requirements(iid: str, plugin_dir: Path) -> None:
+    """Best-effort ``pip install -r requirements.txt`` for a default (builtin/vetted) plugin's own
+    declared dependencies, the moment it is provisioned - not only when they happen to already be
+    present in this process's interpreter.
+
+    Why this exists (reported from a real Windows run, 2026-12-18): CorvinTV ships ``playwright``
+    in its own ``requirements.txt``, and CorvinOS's packaged install (``uv tool install --editable
+    ".[browser]"``, install.sh/install.ps1) happens to carry the same package via its own
+    ``[browser]`` extra - but a developer checkout's plain ``uv sync`` venv (documented as a normal,
+    supported way to run CorvinOS) does not pull optional extras, so a FIRST install from such a
+    checkout enabled CorvinTV with no working Chromium renderer and no install step ever named
+    the gap. Plugins "live fully in the marketplace" (this repo's own rule) - CorvinOS must not
+    assume a plugin's dependency happens to be satisfied by its OWN pyproject.toml extras; the
+    plugin's own requirements.txt is the single source of truth for what it needs, so install
+    exactly that, generically, for any default plugin.
+
+    Scoped to DEFAULT plugins only (the maintainer-curated list this module provisions), never to
+    an arbitrary community/marketplace plugin a user installs later - that remains the operator's
+    own choice, not something CorvinOS silently pip-installs on their behalf.
+
+    Runtime behaviour (environment.py's own job-time repair, e.g. for CorvinTV's browser binary)
+    is untouched: this only ever runs once, at first provisioning, and never inside a running job.
+    Never raises and never blocks provisioning - a failure here (offline, broken pip, etc.) leaves
+    the plugin's own later checks to name the gap, exactly as before this existed."""
+    req = plugin_dir / "requirements.txt"
+    if not req.is_file():
+        return
+    import subprocess
+    import sys
+
+    try:
+        proc = subprocess.run(
+            [sys.executable, "-m", "pip", "install", "-r", str(req)],
+            capture_output=True, text=True, timeout=_REQUIREMENTS_TIMEOUT_S, check=False,
+        )
+        if proc.returncode != 0:
+            log.warning("default plugin %s: pip install -r requirements.txt exited %s: %s", iid,
+                        proc.returncode, (proc.stderr or proc.stdout or "").strip()[-500:])
+    except Exception:  # noqa: BLE001 — never blocks provisioning; the plugin's own checks name the gap
+        log.warning("default plugin %s: could not install %s", iid, req, exc_info=True)
+
+
 def provision(tenant_id: str, *, entries: Optional[List[Dict[str, Any]]] = None) -> List[Dict[str, Any]]:
     """Install every not-yet-offered entry for *tenant_id*. Returns one outcome dict per entry:
     ``status`` is ``installed`` | ``already_offered`` | ``failed`` | ``skipped``."""
@@ -187,6 +232,7 @@ def provision(tenant_id: str, *, entries: Optional[List[Dict[str, Any]]] = None)
                 if not report.ok:
                     raise DefaultPluginsError("manifest gate: " + "; ".join(f.message for f in report.errors[:3]))
                 record = _resolve.record_from_manifest(manifest, plugin_dir=plugin_dir)
+                _ensure_plugin_requirements(iid, plugin_dir)
                 life = _mi._lifecycle(tenant_id)
                 try:
                     life.install(record, installed_by="default_plugins")
