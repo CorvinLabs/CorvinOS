@@ -2,6 +2,21 @@
 
 ## [Unreleased]
 
+### Fixed — voice input and spoken summaries survive what used to end them (2026-12-19)
+- **A broken-off whisper model download no longer takes the process down.** pywhispercpp loads such a file without an error and the first dictation
+  then ended the console or bridge with an access violation. A partial file (too small, or with the marker of an unfinished download next to it) is
+  now moved aside before it is loaded and the model is fetched again (`stt/local_whisper.py`).
+- **edge-tts is asked again after a dropped connection**, in `say.py` and in the messenger adapter, within the same time limit.
+- **A short answer is read out, not answered.** Without a task next to it, the summary model took "Yes, that works." for a message to itself; the
+  text is now marked as what an assistant wrote to the listener (`summarize.py`).
+- **Local transcription uses half of the cores (4 to 10)** instead of always 4, and puts the missing space between two sentences.
+
+### Added — CorvinTV and the web chat (2026-12-19)
+- **The CorvinTV page shows the CorvinTV YouTube channel by playlist** (`GET /v1/console/video/youtube/channel`, read from YouTube's public pages,
+  kept for an hour); its introduction is offered once per tenant.
+- **Code in the web chat is coloured like in VS Code** (Dark+ / Light+): code blocks, commands, parameters and diffs of tool cards, files.
+- **A video brief takes more kinds of source files** as attachments (TypeScript, Go, Rust, Java, SQL, ...).
+
 ### Fixed — a German answer was read with an English accent (2026-12-17)
 - **The accented OpenAI model no longer comes before the native voice.** A key whose project cannot use `gpt-4o-mini-tts` fell back to `tts-1` with
   the English-native voice `nova`, which reads every language but English with an English accent. The OpenAI tier now steps aside for the native edge
