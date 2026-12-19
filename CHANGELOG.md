@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added — the assistant can steer the IDE its chat is open in (2026-12-19)
+- **`corvin-ide` MCP tool** (`ide_actions`, `ide_run`): a chat opened in VS Code (extension 0.6.25) tells the console which actions its IDE offers (`ide_hello`); the console relays requests over the chat socket (`ide`, `ide_result`) with a per-turn token bound to that chat. The IDE decides what is allowed (`corvinos.ide.control`) and asks its person before changes and commands. The tool is offered only while the chat's IDE is connected.
+- **Fixed: MCP servers did not start** with the venv's `mcp` 2.x (no `FastMCP`); `mcp` is pinned `>=1.2,<2`. `corvin-browser`, `imagegen-zero-config` and `corvin-ide` start again.
+
 ### Changed — CorvinTV: one screen, a collapsible channel, one settings window (2026-12-19)
 - **YouTube videos play on the page's one stage**, where the produced videos play too; opening an own video takes the stage back.
 - **The CorvinTV channel list is collapsible** and starts open, with the number of videos in its header, so everyone sees what the channel offers.

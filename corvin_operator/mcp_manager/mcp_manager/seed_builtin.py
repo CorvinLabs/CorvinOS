@@ -79,6 +79,7 @@ _IMAGEGEN_SEED_VERSION = 2
 # (rather than "2" to mirror imagegen) is intentional — there is no prior
 # public seed_version to stay compatible with.
 _BROWSER_SEED_VERSION = 1
+_IDE_SEED_VERSION = 1
 
 
 def _marker_path(tid: str) -> Path:
@@ -279,4 +280,64 @@ def ensure_corvin_browser(tid: str = "_default") -> dict:
         except _compliance.ComplianceError as e:
             error = str(e)
     _write_marker(tid, tool_id, _BROWSER_SEED_VERSION)
+    return {"installed": True, "activated": activated, "error": error}
+
+
+def ensure_corvin_ide(tid: str = "_default") -> dict:
+    """Idempotently ensure the corvin-ide tool (assistant steers the connected IDE) is installed and tenant-active; same contract as ensure_corvin_browser."""
+    tool_id = "corvin-ide"
+    main_py = _SERVERS_DIR / tool_id / "main.py"
+    runtime = {
+        "command": sys.executable,
+        "args": [str(main_py)],
+        "env": {
+            "CORVIN_HOME": str(_catalog._corvin_home()),
+            "CORVIN_TENANT_ID": tid,
+        },
+    }
+    entry = {
+        "id": tool_id,
+        "source": f"builtin:{main_py}",
+        "runtime": runtime,
+        "secrets": [],
+        "compliance": {
+            "locality": "local",
+            "network_egress": "none",
+        },
+    }
+
+    marker = _load_marker(tid).get(tool_id)
+    existing = _catalog.get_tool(tid, tool_id)
+
+    if marker and existing is None:
+        return {"installed": False, "activated": False, "error": None}
+
+    if marker and existing is not None and marker.get("seed_version") == _IDE_SEED_VERSION:
+        rt = existing.get("runtime") or {}
+        cmd = rt.get("command", "")
+        args = rt.get("args") or []
+        stale = (not os.path.exists(cmd)) or any(
+            isinstance(a, str) and a.endswith("main.py") and not os.path.exists(a)
+            for a in args
+        )
+        if stale:
+            existing["runtime"] = runtime
+            _catalog.add_tool(tid, existing)
+        return {"installed": True, "activated": False, "error": None}
+
+    if existing is not None and marker is None:
+        _catalog.add_tool(tid, entry)
+        _write_marker(tid, tool_id, _IDE_SEED_VERSION)
+        return {"installed": True, "activated": False, "error": None}
+
+    _catalog.add_tool(tid, entry)
+    activated = False
+    error: str | None = None
+    if marker is None:
+        try:
+            _activate.activate(tid, tool_id, scope="tenant")
+            activated = True
+        except _compliance.ComplianceError as e:
+            error = str(e)
+    _write_marker(tid, tool_id, _IDE_SEED_VERSION)
     return {"installed": True, "activated": activated, "error": error}

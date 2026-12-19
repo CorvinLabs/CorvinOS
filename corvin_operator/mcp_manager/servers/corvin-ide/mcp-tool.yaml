@@ -1,0 +1,11 @@
+# Lets the assistant steer the IDE its chat is open in (VS Code ...). Registered by
+# mcp_manager.seed_builtin.ensure_corvin_ide(); the per-turn token (CORVIN_IDE_TOKEN) is injected by
+# get_active_mcp_servers(ide_token=...) and the tool is dropped from spawns without a connected IDE.
+id: corvin-ide
+runtime:
+  command: python3
+  args: [main.py]
+secrets: []
+compliance:
+  locality: local
+  network_egress: none
