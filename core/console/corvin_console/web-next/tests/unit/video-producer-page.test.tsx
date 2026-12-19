@@ -739,14 +739,13 @@ describe("CorvinTV on YouTube section", () => {
     playlists: [{ id: "PLa", title: "Tours", videos: [{ id: "vidAAAAAAAA", title: "First tour", published: "2026-01-01" }] }],
   };
 
-  it("is collapsed by default; a picked video plays on the one stage, also when the list is collapsed, until an own video is opened", async () => {
+  it("is open by default and shows the video count; a picked video plays on the one stage, also when the list is collapsed, until an own video is opened", async () => {
     server.use(http.get(`${B}/youtube/channel`, () => HttpResponse.json(CHANNEL)), ...handlers());
     renderIt();
     const toggle = await screen.findByTestId("youtube-toggle");
-    expect(toggle.getAttribute("aria-expanded")).toBe("false");
-    expect(screen.queryByText("First tour")).toBeNull();
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(toggle.textContent).toMatch(/1 video\b/);
     await screen.findByTestId("stage-video");
-    fireEvent.click(toggle);
     fireEvent.click(await screen.findByText("First tour"));
     const stage = screen.getByTestId("studio");
     expect(within(stage).getByTestId("stage-youtube").getAttribute("src")).toMatch(/embed\/vidAAAAAAAA/);

@@ -1,7 +1,7 @@
 /**
  * CorvinTV on YouTube: the channel's videos grouped by playlist. This is only the list - the page plays
- * the picked video on its one stage (`youTubeEmbed`). Collapsed by default, so the operator's own videos
- * stay in view. The intro video plays once per tenant after the plugin is installed.
+ * the picked video on its one stage (`youTubeEmbed`). Open by default, so everyone sees how many videos the
+ * channel has; the operator can collapse it to keep their own videos in view. The intro video plays once per tenant after the plugin is installed.
  */
 import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -25,7 +25,7 @@ export function YouTubeChannel({ csrf, playing, onPlay }: { csrf: string; playin
     mutationFn: () => api(`${BASE}/youtube/intro-seen`, { method: "POST", csrf }),
     onSuccess: () => qc.setQueryData<YtChannel>(["video", "youtube"], (o) => (o ? { ...o, intro_pending: false } : o)),
   });
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(true);
   const introShown = useRef(false);
 
   // The intro plays exactly once: opened here, marked as seen on the server straight away.

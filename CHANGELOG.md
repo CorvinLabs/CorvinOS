@@ -4,7 +4,7 @@
 
 ### Changed — CorvinTV: one screen, a collapsible channel, one settings window (2026-12-19)
 - **YouTube videos play on the page's one stage**, where the produced videos play too; opening an own video takes the stage back.
-- **The CorvinTV channel list is collapsible** and starts collapsed, so the operator's own videos stay in view.
+- **The CorvinTV channel list is collapsible** and starts open, with the number of videos in its header, so everyone sees what the channel offers.
 - **Quality, learning, code, canvas, images, styles and settings are grouped in one window**, opened with "Settings" in the header instead of
   sitting at the bottom of the page.
 
