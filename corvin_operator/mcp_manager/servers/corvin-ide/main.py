@@ -50,11 +50,15 @@ def ide_actions() -> str:
 
 @mcp.tool()
 def ide_run(action: str, args: dict | None = None) -> str:
-    """Run one IDE action, e.g. ide.info, editor.active, tabs.list, diagnostics, file.read {path,startLine,endLine},
-    file.open {path,line}, view.show, layout.sidebar, layout.panel, decision.layout, browser.watch (shows the agent's
-    corvin-browser session inside the IDE), edit.replace {path,find,replace} (asks the user), terminal.run {command}
-    and command.run {command,args} (always ask the user). Call ide_actions first to see what is allowed. The user
-    may decline: then ok is false and you must not retry the same thing."""
+    """Run one action in the IDE (VS Code) this chat is open in. Call ide_actions first: only what it lists is allowed now.
+
+    Look: ide.info; editor.active; tabs.list; diagnostics {path?}; file.read {path, startLine?, endLine?} (unsaved text included).
+    Arrange: file.open {path, line?, col?, endLine?}; view.show {view: explorer|search|git|debug|extensions|problems|terminal|output|chat|decision};
+    layout.sidebar {side: left|right, open?}; layout.panel {open?}; decision.layout {to: tab|window|dock};
+    browser.watch (shows your corvin-browser session live in the IDE; it also opens by itself when you use that browser).
+    Change, after the user says yes: edit.replace {path, startLine, endLine, text} replaces whole lines (1-based, inclusive) and does not save.
+    Run, after a yes each time: terminal.run {command} (one line, at most 1000 characters, output is not returned); command.run {id, args?: array}.
+    Paths are relative to the open folder. If the user declines, ok is false: do not ask again for the same thing."""
     return json.dumps(_call("POST", "/v1/console/ide/act", {"action": action, "args": args or {}}), ensure_ascii=False)
 
 

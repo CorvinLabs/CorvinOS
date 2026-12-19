@@ -87,3 +87,60 @@ def test_route_requires_token_and_stays_in_its_chat():
     assert c.get("/v1/console/ide/status", headers=h2).json()["connected"] is False
     out = c.post("/v1/console/ide/act", json={"action": "terminal.run"}, headers=h2).json()
     assert out["ok"] is False
+
+
+def test_hello_again_mid_request_keeps_the_request_and_a_disconnect_still_frees_it():
+    async def go(then):
+        ws = FakeWs()
+        ide_bridge.register("t", "s1", ws, ["file.read"], "vscode")
+        task = asyncio.create_task(ide_bridge.request("t", "s1", "file.read", {}, timeout_s=2))
+        await asyncio.sleep(0.05)
+        ide_bridge.register("t", "s1", ws, ["file.read", "ide.info"], "vscode")
+        then(ws)
+        return await task
+    out = asyncio.run(go(lambda ws: ide_bridge.unregister("t", "s1", ws)))
+    assert "disconnected" in out["error"], "not a timeout: the waiter is freed at once"
+    out = asyncio.run(go(lambda ws: ide_bridge.resolve("t", "s1", ws, {"id": ws.sent[0]["id"], "ok": True, "result": 1})))
+    assert out == {"ok": True, "result": 1}
+
+
+def test_two_windows_on_one_chat():
+    async def asked(*windows):
+        before = [len(w.sent) for w in windows]
+        await ide_bridge.request("t", "s1", "ide.info", {}, timeout_s=0.05)
+        return [len(w.sent) - b for w, b in zip(windows, before)]
+    a, b = FakeWs(), FakeWs()
+    ide_bridge.register("t", "s1", a, ["ide.info"], "vscode")
+    ide_bridge.register("t", "s1", b, ["ide.info"], "vscode")
+    assert asyncio.run(asked(a, b)) == [0, 1], "the newest window"
+    ide_bridge.touch("t", "s1", a)
+    assert asyncio.run(asked(a, b)) == [1, 0], "the window the person wrote from"
+    ide_bridge.unregister("t", "s1", a)
+    assert asyncio.run(asked(a, b)) == [0, 0], "never the other project's window in its place"
+    ide_bridge.touch("t", "s1", FakeWs())      # written from a browser tab: whichever IDE is there
+    assert asyncio.run(asked(a, b)) == [0, 1]
+
+
+def test_the_window_written_from_stays_the_target_across_reconnects():
+    async def target():
+        for w in (a, b, a2, b2):
+            w.sent.clear()
+        await ide_bridge.request("t", "s1", "ide.info", {}, timeout_s=0.05)
+        return [n for n, w in (("a", a), ("b", b), ("a2", a2), ("b2", b2)) if w.sent]
+    a, b, a2, b2 = FakeWs(), FakeWs(), FakeWs(), FakeWs()
+    ide_bridge.register("t", "s1", a, ["ide.info"], "vscode", "A")
+    ide_bridge.register("t", "s1", b, ["ide.info"], "vscode", "B")
+    ide_bridge.touch("t", "s1", a)
+    ide_bridge.unregister("t", "s1", b)
+    ide_bridge.register("t", "s1", b2, ["ide.info"], "vscode", "B")
+    assert asyncio.run(target()) == ["a"], "B reconnecting does not take over"
+    ide_bridge.unregister("t", "s1", a)
+    ide_bridge.register("t", "s1", a2, ["ide.info"], "vscode", "A")
+    assert asyncio.run(target()) == ["a2"]
+
+
+def test_control_switched_off_is_not_connected():
+    ws = FakeWs()
+    ide_bridge.register("t", "s1", ws, ["ide.info"], "vscode")
+    ide_bridge.register("t", "s1", ws, [], "vscode")
+    assert not ide_bridge.connected("t", "s1") and ide_bridge.actions_of("t", "s1") == []

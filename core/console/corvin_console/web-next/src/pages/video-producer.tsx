@@ -395,7 +395,7 @@ function VideoStage({ job, loading, csrf, websiteBundle, youtube, onCloseYoutube
   }
   return (
     <section ref={box} data-testid="studio" data-fullscreen={full}
-      className={`group relative flex items-center justify-center bg-black overflow-hidden ${full ? "h-screen w-screen" : "h-[calc(100vh-15.5rem)] min-h-[300px] w-full py-[3px]"}`}>
+      className={`group relative flex items-center justify-center overflow-hidden ${playable || youtube ? "bg-black" : "bg-[radial-gradient(circle_at_50%_42%,#16213a,#111827_38%,#0b0f1a_78%)]"} ${full ? "h-screen w-screen" : "h-[calc(100vh-15.5rem)] min-h-[300px] w-full py-[3px]"}`}>
       {body}
       {playable && (
         <div className="absolute top-3 right-3 flex gap-2 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
@@ -900,7 +900,7 @@ export function VideoProducerPage() {
                   <li key={it.id} className="relative">
                     <button type="button" onClick={() => openJob(it.id)} data-testid={`job-${it.id}`} aria-current={!youtube && selected === it.id}
                       className={`w-full text-left rounded-lg border p-2 transition ${!youtube && selected === it.id ? "border-accent bg-accent/10" : "border-border hover:bg-muted/40"}`}>
-                      <div className="aspect-video rounded-md overflow-hidden border border-border bg-muted/40">
+                      <div className="aspect-video rounded-md overflow-hidden border border-border bg-[#0b0f1a]">
                         {it.status === "complete" ? <img src={`/v1/console${BASE}/videos/${it.id}/poster`} alt="" className="w-full h-full object-cover" loading="lazy" onError={(e) => { (e.currentTarget as HTMLImageElement).style.display = "none"; }} /> : null}
                       </div>
                       <div className="text-sm font-medium truncate mt-2">{it.task}</div>

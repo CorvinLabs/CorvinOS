@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Fixed — IDE control after an adversarial review (2026-12-19)
+- **Two IDE windows on one chat**: the assistant steers the one the person wrote from (`window` in `ide_hello`), across reconnects; closing one no longer disconnects the other. A request under way is freed at once when its window goes, also after a second hello. An IDE that switched control off no longer counts as connected.
+- **The `ide_run` tool described arguments the IDE does not take** (`edit.replace`, `command.run`); it now lists every action with its real ones.
+
+### Changed — CorvinTV: the empty stage and the video cards are dark blue, like the videos' own template (2026-12-19)
+
 ### Added — the assistant can steer the IDE its chat is open in (2026-12-19)
 - **`corvin-ide` MCP tool** (`ide_actions`, `ide_run`): a chat opened in VS Code (extension 0.6.25) tells the console which actions its IDE offers (`ide_hello`); the console relays requests over the chat socket (`ide`, `ide_result`) with a per-turn token bound to that chat. The IDE decides what is allowed (`corvinos.ide.control`) and asks its person before changes and commands. The tool is offered only while the chat's IDE is connected.
 - **Fixed: MCP servers did not start** with the venv's `mcp` 2.x (no `FastMCP`); `mcp` is pinned `>=1.2,<2`. `corvin-browser`, `imagegen-zero-config` and `corvin-ide` start again.

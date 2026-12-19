@@ -28,15 +28,17 @@ MAX_RESULT_BYTES = 1024 * 1024
 
 _LOCK = threading.Lock()
 _TOKENS: dict[str, tuple[str, str, str, float]] = {}      # token -> (tenant, chat sid, sid_fingerprint, expires)
-_CLIENTS: dict[tuple[str, str], "_Client"] = {}           # (tenant, chat sid) -> the IDE on that chat's socket
+_CLIENTS: dict[tuple[str, str], list["_Client"]] = {}     # (tenant, chat sid) -> the IDE windows on that chat, the one in use last
+_WROTE: dict[tuple[str, str], str] = {}                   # (tenant, chat sid) -> the IDE window the person last wrote from
 _PENDING: dict[str, tuple["asyncio.Future[dict[str, Any]]", tuple[str, str], "_Client"]] = {}
 
 
 class _Client:
-    def __init__(self, ws: Any, actions: frozenset[str], host: str) -> None:
+    def __init__(self, ws: Any, actions: frozenset[str], host: str, window: str = "") -> None:
         self.ws = ws
         self.actions = actions
         self.host = host
+        self.window = window or f"socket-{id(ws)}"
         self.lock = asyncio.Lock()
 
 
@@ -64,27 +66,58 @@ def verify(token: str) -> tuple[str, str, str] | None:
     return entry[0], entry[1], entry[2]
 
 
-def register(tenant_id: str, sid: str, ws: Any, actions: Any, host: Any = "ide") -> list[str]:
-    """The IDE on ``ws`` offers ``actions`` (a fresh hello replaces the earlier one - the setting may have changed). Returns the accepted names."""
+def register(tenant_id: str, sid: str, ws: Any, actions: Any, host: Any = "ide", window: Any = "") -> list[str]:
+    """The IDE on ``ws`` offers ``actions`` (a fresh hello replaces the earlier one - the setting may have changed). Returns the accepted names.
+
+    Several windows may show one chat (``window`` tells them apart across reconnects): see ``_pick``. An IDE that offers nothing (control
+    switched off) is not connected at all, so no turn is offered a tool that can only refuse."""
     names = sorted({a for a in (actions if isinstance(actions, list) else []) if isinstance(a, str) and 0 < len(a) <= MAX_ACTION_CHARS})[:100]
     key = (tenant_id, sid)
     with _LOCK:
-        old = _CLIENTS.get(key)
-        client = _Client(ws, frozenset(names), str(host)[:30] if isinstance(host, str) else "ide")
-        if old is not None and old.ws is ws:
-            client.lock = old.lock
-        _CLIENTS[key] = client
+        mine = next((c for c in _CLIENTS.get(key, []) if c.ws is ws), None)
+        if names and mine is not None:
+            mine.actions = frozenset(names)        # the same object: requests under way still belong to it
+        elif names:
+            _CLIENTS.setdefault(key, []).append(_Client(ws, frozenset(names), host[:30] if isinstance(host, str) else "ide",
+                                                          window[:64] if isinstance(window, str) else ""))
+    if not names:
+        unregister(tenant_id, sid, ws)
     return names
+
+
+def touch(tenant_id: str, sid: str, ws: Any) -> None:
+    """The person wrote from this socket: if it is an IDE window, the turn steers that one; from a browser tab, whichever IDE is there."""
+    key = (tenant_id, sid)
+    with _LOCK:
+        mine = next((c for c in _CLIENTS.get(key, []) if c.ws is ws), None)
+        _WROTE.pop(key, None)
+        if mine is not None:
+            while len(_WROTE) >= 1000:
+                _WROTE.pop(next(iter(_WROTE)))
+            _WROTE[key] = mine.window
+
+
+def _pick(key: tuple[str, str]) -> "_Client | None":
+    """The window to steer (under ``_LOCK``): the one the person wrote from - never another project's window in its place while it
+    reconnects - else the newest."""
+    clients = _CLIENTS.get(key, [])
+    want = _WROTE.get(key)
+    if want is not None:
+        clients = [c for c in clients if c.window == want]
+    return clients[-1] if clients else None
 
 
 def unregister(tenant_id: str, sid: str, ws: Any) -> None:
     """The socket is gone: forget it and fail what it still owed, so no turn waits for an IDE that left."""
     key = (tenant_id, sid)
     with _LOCK:
-        cur = _CLIENTS.get(key)
-        if cur is None or cur.ws is not ws:
+        clients = _CLIENTS.get(key, [])
+        cur = next((c for c in clients if c.ws is ws), None)
+        if cur is None:
             return
-        _CLIENTS.pop(key, None)
+        clients.remove(cur)
+        if not clients:
+            _CLIENTS.pop(key, None)
         gone = [rid for rid, (_, _, c) in _PENDING.items() if c is cur]
     for rid in gone:
         _fail(rid, "the IDE disconnected")
@@ -92,13 +125,13 @@ def unregister(tenant_id: str, sid: str, ws: Any) -> None:
 
 def connected(tenant_id: str, sid: str) -> bool:
     with _LOCK:
-        return (tenant_id, sid) in _CLIENTS
+        return _pick((tenant_id, sid)) is not None
 
 
 def actions_of(tenant_id: str, sid: str) -> list[str]:
     with _LOCK:
-        c = _CLIENTS.get((tenant_id, sid))
-    return sorted(c.actions) if c else []
+        c = _pick((tenant_id, sid))
+        return sorted(c.actions) if c else []
 
 
 def _fail(rid: str, message: str) -> None:
@@ -138,7 +171,7 @@ async def request(tenant_id: str, sid: str, action: str, args: Any = None, *, ti
     if not isinstance(args, dict):
         return {"ok": False, "error": "args must be an object"}
     with _LOCK:
-        client = _CLIENTS.get((tenant_id, sid))
+        client = _pick((tenant_id, sid))
     if client is None:
         return {"ok": False, "error": "no IDE is connected to this chat (open the chat in VS Code with the CorvinOS extension)"}
     if action not in client.actions:
@@ -171,4 +204,5 @@ def _reset_for_tests() -> None:
     with _LOCK:
         _TOKENS.clear()
         _CLIENTS.clear()
+        _WROTE.clear()
         _PENDING.clear()
