@@ -42,6 +42,7 @@ import { TemplateChip } from "@/components/video-templates";
 import { effectiveTemplateId, isTourTemplate, type VideoTemplateList } from "@/lib/api/video-templates";
 import { ProductionSignals } from "@/components/video-quality-report";
 import { AssetsTab, CanvasTab, CaptureDialog, CodeTab } from "@/components/video-expressive";
+import { YouTubeChannel } from "@/components/corvintv-youtube";
 import { LearningOverview } from "@/components/video-learning-overview";
 import { captureBlockedReason, firstUrlIn, type CaptureSettings } from "@/lib/api/video-assets";
 import { installOutcomeText, installWebSlidesBrowser, webSlidesNote, webSlidesState, type WebSlidesState } from "@/lib/api/video-web-slides";
@@ -384,7 +385,7 @@ function VideoStage({ job, loading, csrf, websiteBundle }: { job: Job | undefine
   }
   return (
     <section ref={box} data-testid="studio" data-fullscreen={full}
-      className={`group relative flex items-center justify-center bg-black overflow-hidden ${full ? "h-screen w-screen" : "h-[calc(100vh-15.5rem)] min-h-[300px] w-full"}`}>
+      className={`group relative flex items-center justify-center bg-black overflow-hidden ${full ? "h-screen w-screen" : "h-[calc(100vh-15.5rem)] min-h-[300px] w-full py-[3px]"}`}>
       {body}
       {playable && (
         <div className="absolute top-3 right-3 flex gap-2 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
@@ -758,6 +759,8 @@ export function VideoProducerPage() {
             void qc.invalidateQueries({ queryKey: ["video", "styles"] });
           }} />
       )}
+
+      <YouTubeChannel csrf={csrf} />
 
       <div className="px-6 pb-8 space-y-6">
         <section>
