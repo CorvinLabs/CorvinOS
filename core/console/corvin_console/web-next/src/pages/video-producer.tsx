@@ -1,11 +1,12 @@
 /**
  * Video Producer — studio: produce, watch, revise, measure, teach.
  *
- * One column, top to bottom: the selected video fills the panel (own fullscreen),
+ * One column, top to bottom: the one stage - the selected video, or the YouTube video picked from the
+ * collapsible channel list - fills the panel (own fullscreen),
  * directly below it the composer (attachment, voice, hold Space to dictate) that either
  * starts a NEW video or sends a change request that produces a REVISION of the selected
  * one (the original stays), then the library of produced videos. Quality / Learning /
- * Settings sit in a collapsible section underneath:
+ * Styles / Settings are grouped in one "Settings" window opened from the header:
  *   Quality   the production signals the job recorded in its report (value, threshold,
  *             verdict, "n of N"), then what ffprobe measured on the real artifacts
  *             (routes/video_producer_api.py → video_quality.py): stream facts,
@@ -24,11 +25,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { AlertCircle, CheckCircle2, ChevronDown, ChevronRight, Clapperboard, Download, Film, Globe, Loader2, Maximize2, Mic, Minimize2, Paperclip, Pencil, RefreshCw, Send, Square, ThumbsDown, ThumbsUp, Trash2, X } from "lucide-react";
+import { AlertCircle, CheckCircle2, ChevronDown, ChevronRight, Clapperboard, Download, Film, Globe, Loader2, Maximize2, Mic, Minimize2, Paperclip, Pencil, RefreshCw, Send, Settings as SettingsIcon, Square, ThumbsDown, ThumbsUp, Trash2, X } from "lucide-react";
 import { Bar, BarChart, CartesianGrid, Legend, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Progress } from "@/components/ui/progress";
 import { api, ApiError } from "@/lib/api/client";
@@ -42,7 +44,7 @@ import { TemplateChip } from "@/components/video-templates";
 import { effectiveTemplateId, isTourTemplate, type VideoTemplateList } from "@/lib/api/video-templates";
 import { ProductionSignals } from "@/components/video-quality-report";
 import { AssetsTab, CanvasTab, CaptureDialog, CodeTab } from "@/components/video-expressive";
-import { YouTubeChannel } from "@/components/corvintv-youtube";
+import { YouTubeChannel, youTubeEmbed, type YouTubePick } from "@/components/corvintv-youtube";
 import { LearningOverview } from "@/components/video-learning-overview";
 import { captureBlockedReason, firstUrlIn, type CaptureSettings } from "@/lib/api/video-assets";
 import { installOutcomeText, installWebSlidesBrowser, webSlidesNote, webSlidesState, type WebSlidesState } from "@/lib/api/video-web-slides";
@@ -320,7 +322,9 @@ function LearningTab({ job, scenes }: { job: Job; scenes: SceneRow[] }) {
 const isTyping = (el: EventTarget | null) =>
   el instanceof HTMLElement && (["input", "textarea", "select"].includes(el.tagName.toLowerCase()) || el.isContentEditable);
 
-function VideoStage({ job, loading, csrf, websiteBundle }: { job: Job | undefined; loading: boolean; csrf: string; websiteBundle?: boolean }) {
+function VideoStage({ job, loading, csrf, websiteBundle, youtube, onCloseYoutube }: {
+  job: Job | undefined; loading: boolean; csrf: string; websiteBundle?: boolean; youtube: YouTubePick | null; onCloseYoutube: () => void;
+}) {
   const box = useRef<HTMLElement>(null);
   const qc = useQueryClient();
   // Stops the production: the host kills the job's whole process group (ffmpeg, the browser) and the
@@ -331,7 +335,10 @@ function VideoStage({ job, loading, csrf, websiteBundle }: { job: Job | undefine
   });
   const [full, setFull] = useState(false);
   const canFull = typeof document !== "undefined" && !!document.fullscreenEnabled;
-  const playable = job?.status === "complete";
+  const playable = !!youtube || job?.status === "complete";
+  const youtubeId = youtube?.id;
+  // The channel list sits below the stage: bring the player into view when a video is picked there.
+  useEffect(() => { if (youtubeId) box.current?.scrollIntoView?.({ block: "nearest", behavior: "smooth" }); }, [youtubeId]);
 
   useEffect(() => {
     const on = () => setFull(document.fullscreenElement === box.current);
@@ -354,7 +361,10 @@ function VideoStage({ job, loading, csrf, websiteBundle }: { job: Job | undefine
 
   const url = job ? `/v1/console${BASE}/videos/${job.id}` : "";
   let body: React.ReactNode;
-  if (loading) body = <Loader2 className="w-8 h-8 animate-spin text-white/70" />;
+  if (youtube) {
+    body = <iframe key={youtube.id} src={youTubeEmbed(youtube.id)} title={youtube.title} className="h-full w-full border-0 bg-black" data-testid="stage-youtube"
+      allow="autoplay; encrypted-media; picture-in-picture; fullscreen" allowFullScreen referrerPolicy="strict-origin-when-cross-origin" />;
+  } else if (loading) body = <Loader2 className="w-8 h-8 animate-spin text-white/70" />;
   else if (!job) {
     body = (
       <div className="text-center text-white/70 space-y-2 px-6" data-testid="stage-empty">
@@ -389,11 +399,15 @@ function VideoStage({ job, loading, csrf, websiteBundle }: { job: Job | undefine
       {body}
       {playable && (
         <div className="absolute top-3 right-3 flex gap-2 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
-          <a href={`${url}/download`} aria-label="Download video" title="Download" className="rounded-md bg-black/60 p-2 text-white hover:bg-black/80"><Download className="w-4 h-4" /></a>
-          {websiteBundle && <a href={`${url}/bundle`} aria-label="Download website bundle" title="Website bundle: the videos and a page to put online" data-testid="website-bundle"
-            className="rounded-md bg-black/60 p-2 text-white hover:bg-black/80"><Globe className="w-4 h-4" /></a>}
+          {!youtube && <>
+            <a href={`${url}/download`} aria-label="Download video" title="Download" className="rounded-md bg-black/60 p-2 text-white hover:bg-black/80"><Download className="w-4 h-4" /></a>
+            {websiteBundle && <a href={`${url}/bundle`} aria-label="Download website bundle" title="Website bundle: the videos and a page to put online" data-testid="website-bundle"
+              className="rounded-md bg-black/60 p-2 text-white hover:bg-black/80"><Globe className="w-4 h-4" /></a>}
+          </>}
           <button type="button" onClick={toggle} disabled={!canFull} aria-label={full ? "Exit fullscreen" : "Fullscreen"} title={full ? "Exit fullscreen (Esc)" : "Fullscreen (F)"} data-testid="fullscreen"
             className="rounded-md bg-black/60 p-2 text-white hover:bg-black/80 disabled:opacity-40">{full ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}</button>
+          {youtube && <button type="button" onClick={onCloseYoutube} aria-label="Close YouTube video" title="Back to your video" data-testid="close-youtube"
+            className="rounded-md bg-black/60 p-2 text-white hover:bg-black/80"><X className="w-4 h-4" /></button>}
         </div>
       )}
     </section>
@@ -663,10 +677,14 @@ export function VideoProducerPage() {
   const { search } = useLocation();
   const params = useMemo(() => new URLSearchParams(search), [search]);
   const [selected, setSelected] = useState<string | null>(params.get("job"));
+  // One stage for both: a picked YouTube video covers the selected job until one of the own videos is opened.
+  const [youtube, setYoutube] = useState<YouTubePick | null>(null);
+  const openJob = (id: string) => { setYoutube(null); setSelected(id); };
   const initialTab = params.get("tab");
   const [tab, setTab] = useState<StudioTab>(STUDIO_TABS.includes(initialTab as StudioTab) ? (initialTab as StudioTab) : "quality");
   const [detailsOpen, setDetailsOpen] = useState(STUDIO_TABS.includes(initialTab as StudioTab));
   const [mode, setMode] = useState<Mode>("new");
+  const [settingsDialog, setSettingsDialog] = useState(STUDIO_TABS.includes(initialTab as StudioTab));
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [stylesOpen, setStylesOpen] = useState(false);
   const [pickedStyle, setPickedStyle] = useState<string | null>(null);
@@ -681,9 +699,9 @@ export function VideoProducerPage() {
   });
   useEffect(() => { if (!selected && jobs.data?.jobs.length) setSelected(jobs.data.jobs[0].id); }, [jobs.data, selected]);
   useEffect(() => {
-    const p = new URLSearchParams(); if (selected) p.set("job", selected); if (detailsOpen) p.set("tab", tab);
+    const p = new URLSearchParams(); if (selected) p.set("job", selected); if (settingsDialog && detailsOpen) p.set("tab", tab);
     navigate({ search: `?${p.toString()}` }, { replace: true });
-  }, [selected, tab, detailsOpen, navigate]);
+  }, [selected, tab, settingsDialog, detailsOpen, navigate]);
 
   const job = useQuery({ queryKey: ["video", "job", selected], queryFn: ({ signal }) => api<Job>(`${BASE}/jobs/${selected}`, { signal }), enabled: !!selected, retry: false,
     refetchInterval: (q) => (q.state.data && ACTIVE.includes(q.state.data.status) ? 1000 : false) });
@@ -735,15 +753,121 @@ export function VideoProducerPage() {
       <div className="flex items-center gap-3 px-6 h-12 border-b border-border">
         <Clapperboard className="w-5 h-5 shrink-0" />
         <h1 className="text-base font-semibold shrink-0">CorvinTV</h1>
-        {j && <><span className="text-muted-foreground truncate min-w-0 flex-1 text-sm" title={j.task}>{j.task}</span><StatusPill status={j.status} /></>}
-        <Button variant="ghost" size="sm" className="ml-auto shrink-0" aria-label="Refresh" onClick={() => void qc.invalidateQueries({ queryKey: ["video"] })}><RefreshCw className="w-4 h-4" /></Button>
+        {youtube ? <span className="text-muted-foreground truncate min-w-0 flex-1 text-sm" title={youtube.title}>{youtube.title}</span>
+          : j && <><span className="text-muted-foreground truncate min-w-0 flex-1 text-sm" title={j.task}>{j.task}</span><StatusPill status={j.status} /></>}
+        <Button variant="outline" size="sm" className="ml-auto shrink-0" data-testid="settings-open" onClick={() => setSettingsDialog(true)}><SettingsIcon className="w-4 h-4" /> Settings</Button>
+        <Button variant="ghost" size="sm" className="shrink-0" aria-label="Refresh" onClick={() => void qc.invalidateQueries({ queryKey: ["video"] })}><RefreshCw className="w-4 h-4" /></Button>
       </div>
+      <Dialog open={settingsDialog} onOpenChange={setSettingsDialog}>
+        {/* Centred without a transform: the image dialogs inside are position:fixed and would be laid out against this
+            window otherwise. Escape in such a dialog is its own (it warns about unsaved hotspots), not this window's. */}
+        <DialogContent className="max-w-4xl left-0 right-0 top-[5vh] mx-auto transform-none" data-testid="corvintv-settings"
+          onEscapeKeyDown={(e) => { if (document.querySelector('[data-testid="corvintv-settings"] [role="dialog"]')) e.preventDefault(); }}>
+          <DialogHeader>
+            <DialogTitle>CorvinTV settings</DialogTitle>
+            <DialogDescription>Quality and learning, styles and production settings. Open a group to change it.</DialogDescription>
+          </DialogHeader>
+          <div className="space-y-4">
+            <Card>
+              <button type="button" onClick={() => setDetailsOpen((o) => !o)} aria-expanded={detailsOpen} data-testid="details-toggle" className="w-full text-left px-6 py-3 flex items-center gap-2 text-sm font-semibold">
+                {detailsOpen ? <ChevronDown className="w-4 h-4" /> : <ChevronRight className="w-4 h-4" />} Quality, learning, code, canvas and images
+                <span className="text-xs font-normal text-muted-foreground">{MARKER_VIDEO}</span>
+              </button>
+              {detailsOpen && (
+                <CardContent>
+                  <div className="flex gap-1 mb-3 flex-wrap" role="tablist">
+                    {STUDIO_TABS.map((t) => (
+                      <button key={t} type="button" role="tab" aria-selected={tab === t} onClick={() => setTab(t)} data-testid={`tab-${t}`}
+                        className={`px-3 py-1.5 rounded-md text-sm capitalize ${tab === t ? "bg-accent/15 text-foreground font-medium" : "text-muted-foreground hover:text-foreground"}`}>{t}</button>
+                    ))}
+                  </div>
+                  {tab === "assets" ? <AssetsTab csrf={csrf} />
+                    : !j ? <p className="text-sm text-muted-foreground">Select a video.</p> : (
+                    <>
+                      {tab === "quality" && (!TERMINAL.includes(j.status) ? <p className="text-sm text-muted-foreground" data-testid="quality-pending">Quality is measured once the job has finished.</p>
+                        : quality.isLoading ? <Loader2 className="w-6 h-6 animate-spin" /> : quality.isError ? <p className="text-sm text-destructive">The quality measurement failed.</p> : quality.data ? <QualityTab q={quality.data} /> : null)}
+                      {tab === "learning" && <LearningTab job={j} scenes={quality.data?.scenes ?? []} />}
+                      {tab === "code" && <CodeTab jobId={j.id} metadata={quality.data ? quality.data.source.metadata : undefined} />}
+                      {tab === "canvas" && <CanvasTab jobId={j.id} metadata={quality.data ? quality.data.source.metadata : undefined} report={quality.data?.report} />}
+                    </>
+                  )}
+                </CardContent>
+              )}
+            </Card>
 
-      <VideoStage job={j} loading={!!selected && job.isLoading} csrf={csrf} websiteBundle={quality.data?.source.metadata?.mode === "website"} />
+          <Card>
+            <button type="button" onClick={() => setStylesOpen((o) => !o)} aria-expanded={stylesOpen} data-testid="styles-toggle" className="w-full text-left px-6 py-3 flex items-center gap-2 text-sm font-semibold">
+              {stylesOpen ? <ChevronDown className="w-4 h-4" /> : <ChevronRight className="w-4 h-4" />} Styles
+              <span className="text-xs font-normal text-muted-foreground">{styles.data ? `${styles.data.styles.length} of ${styles.data.limits.max_styles} saved` : ""}</span>
+            </button>
+            {stylesOpen && (
+              <CardContent>
+                <StylesSection list={styles.data} loading={styles.isLoading} unavailable={styles.isError} csrf={csrf} importDisabledReason={importBlocked}
+                  onImport={() => deckPicker.current?.click()} onChanged={() => void qc.invalidateQueries({ queryKey: ["video", "styles"] })} />
+              </CardContent>
+            )}
+          </Card>
+
+          <Card>
+            <button type="button" onClick={() => setSettingsOpen((o) => !o)} className="w-full text-left px-6 py-3 flex items-center gap-2 text-sm font-semibold">
+              {settingsOpen ? <ChevronDown className="w-4 h-4" /> : <ChevronRight className="w-4 h-4" />} Settings
+              <span className="text-xs font-normal text-muted-foreground">{settings.data ? `${settings.data.tts_engine} · ${settings.data.output_folder}` : ""}</span>
+            </button>
+            {settingsOpen && form && (
+              <CardContent className="grid gap-3 md:grid-cols-3">
+                <label className="text-sm"><span className="text-xs text-muted-foreground">Output folder (this tenant's video directory)</span><Input value={settings.data?.output_folder ?? ""} readOnly disabled /></label>
+                <label className="text-sm"><span className="text-xs text-muted-foreground">Text-to-speech</span>
+                  <select value={form.tts_engine} onChange={(e) => setForm({ ...form, tts_engine: e.target.value })} className="w-full mt-1 px-3 py-2 rounded-md border border-border bg-background text-sm">
+                    {(settings.data?.tts_engines ?? [form.tts_engine]).map((t) => <option key={t} value={t}>{TTS_LABELS[t] ?? t}</option>)}
+                  </select>
+                  {settings.data && !settings.data.openai_configured ? (
+                    <span className="block text-xs mt-1 text-amber-600" data-testid="tts-key-warning">
+                      No OpenAI key in the console's environment: narration starts with edge-tts (Piper when offline).
+                    </span>
+                  ) : null}</label>
+                <label className="text-sm"><span className="text-xs text-muted-foreground">Max duration (minutes, 1–60)</span><Input type="number" min={1} max={60} value={form.max_duration_minutes} onChange={(e) => setForm({ ...form, max_duration_minutes: Math.min(60, Math.max(1, parseInt(e.target.value) || 1)) })} /></label>
+                <div className="md:col-span-3 rounded-md border border-border p-3 space-y-1" data-testid="capture-setting">
+                  <label className="flex items-center gap-2 text-sm">
+                    <input type="checkbox" checked={!!settings.data?.capture_enabled} disabled={captureSwitch.isPending || !csrf || !settings.data}
+                      onChange={(e) => captureSwitch.mutate(e.target.checked)} data-testid="capture-enabled" />
+                    Website capture: let users add a screenshot of a website as an image
+                  </label>
+                  <p className="text-xs text-muted-foreground">
+                    Off by default. The console opens the address once, through a proxy that refuses this host, private networks and
+                    anything the workspace&apos;s egress policy forbids. Every change is recorded in the audit log.
+                  </p>
+                  {settings.data?.capture_enabled && !settings.data.capture_policy_configured ? (
+                    <p className="text-xs text-amber-600" data-testid="capture-policy-missing">
+                      No egress policy is configured for this workspace (spec.egress in tenant.corvin.yaml): capture stays unavailable until one is.
+                    </p>
+                  ) : null}
+                  {captureSwitch.isError ? <p className="text-xs text-destructive" role="alert">The setting was not changed.</p> : null}
+                </div>
+                {webSlides && !webSlides.available ? (
+                  <div className="md:col-span-3 flex flex-wrap items-center gap-3">
+                    <p className="text-xs text-amber-600" data-testid="web-slides-note">{webSlidesNote(webSlides)}</p>
+                    {webSlides.reason === "browser_missing" ? (
+                      <Button type="button" variant="outline" size="sm" data-testid="install-browser" disabled={!csrf || installBrowser.isPending} onClick={() => installBrowser.mutate()}>
+                        {installBrowser.isPending ? "Installing…" : "Install browser"}
+                      </Button>
+                    ) : null}
+                    {installOutcome ? <p className="text-xs text-muted-foreground" data-testid="install-browser-outcome" role="status">{installOutcome}</p> : null}
+                  </div>
+                ) : null}
+                <div className="md:col-span-3 flex items-center gap-3"><Button variant="outline" size="sm" disabled={save.isPending || !csrf} onClick={() => save.mutate(form)}>{save.isSuccess ? "Saved" : "Save settings"}</Button>{save.isError ? <span className="text-xs text-destructive">Settings were not saved.</span> : null}</div>
+              </CardContent>
+            )}
+          </Card>
+          </div>
+        </DialogContent>
+      </Dialog>
+
+      <VideoStage job={j} loading={!!selected && job.isLoading} csrf={csrf} websiteBundle={quality.data?.source.metadata?.mode === "website"}
+        youtube={youtube} onCloseYoutube={() => setYoutube(null)} />
 
       <Composer csrf={csrf} selected={j} mode={mode} setMode={setMode} inputRef={inputRef}
         templates={templates.data} templatesError={templates.isError}
-        onCreated={(id) => { setSelected(id); }}
+        onCreated={openJob}
         styles={styles.data} pickedStyle={pickedStyle} onPickStyle={setPickedStyle} importBlocked={importBlocked}
         onImportStyle={() => deckPicker.current?.click()} onUseDeckAsStyle={setDeckFile}
         capture={settings.isError ? undefined : settings.data} captureError={settings.isError} />
@@ -760,7 +884,7 @@ export function VideoProducerPage() {
           }} />
       )}
 
-      <YouTubeChannel csrf={csrf} />
+      <YouTubeChannel csrf={csrf} playing={youtube?.id ?? null} onPlay={setYoutube} />
 
       <div className="px-6 pb-8 space-y-6">
         <section>
@@ -774,8 +898,8 @@ export function VideoProducerPage() {
                 const base = it.revision_of ? byId.get(it.revision_of) : undefined;
                 return (
                   <li key={it.id} className="relative">
-                    <button type="button" onClick={() => setSelected(it.id)} data-testid={`job-${it.id}`} aria-current={selected === it.id}
-                      className={`w-full text-left rounded-lg border p-2 transition ${selected === it.id ? "border-accent bg-accent/10" : "border-border hover:bg-muted/40"}`}>
+                    <button type="button" onClick={() => openJob(it.id)} data-testid={`job-${it.id}`} aria-current={!youtube && selected === it.id}
+                      className={`w-full text-left rounded-lg border p-2 transition ${!youtube && selected === it.id ? "border-accent bg-accent/10" : "border-border hover:bg-muted/40"}`}>
                       <div className="aspect-video rounded-md overflow-hidden border border-border bg-muted/40">
                         {it.status === "complete" ? <img src={`/v1/console${BASE}/videos/${it.id}/poster`} alt="" className="w-full h-full object-cover" loading="lazy" onError={(e) => { (e.currentTarget as HTMLImageElement).style.display = "none"; }} /> : null}
                       </div>
@@ -790,7 +914,7 @@ export function VideoProducerPage() {
                     {TERMINAL.includes(it.status) && <DeleteJob job={it} csrf={csrf} onDeleted={(id) => { if (selected === id) setSelected(null); }} />}
                     {it.status === "complete" && (
                       <Button variant="ghost" size="sm" className="absolute top-3 right-3 h-7 px-2 bg-black/60 text-white hover:bg-black/80" aria-label={`Revise ${it.task}`} data-testid={`revise-${it.id}`}
-                        onClick={() => { setSelected(it.id); setMode("revise"); inputRef.current?.focus(); }}><Pencil className="w-3 h-3" /> Revise</Button>
+                        onClick={() => { openJob(it.id); setMode("revise"); inputRef.current?.focus(); }}><Pencil className="w-3 h-3" /> Revise</Button>
                     )}
                   </li>
                 );
@@ -824,97 +948,6 @@ export function VideoProducerPage() {
             {ov?.storage ? <div className="mt-2"><Progress value={Math.round(storageShare(ov.storage) * 100)} /></div> : null}
           </CardContent></Card>
         </div>
-
-        <Card>
-          <button type="button" onClick={() => setDetailsOpen((o) => !o)} aria-expanded={detailsOpen} data-testid="details-toggle" className="w-full text-left px-6 py-3 flex items-center gap-2 text-sm font-semibold">
-            {detailsOpen ? <ChevronDown className="w-4 h-4" /> : <ChevronRight className="w-4 h-4" />} Quality, learning, code, canvas and images
-            <span className="text-xs font-normal text-muted-foreground">{MARKER_VIDEO}</span>
-          </button>
-          {detailsOpen && (
-            <CardContent>
-              <div className="flex gap-1 mb-3 flex-wrap" role="tablist">
-                {STUDIO_TABS.map((t) => (
-                  <button key={t} type="button" role="tab" aria-selected={tab === t} onClick={() => setTab(t)} data-testid={`tab-${t}`}
-                    className={`px-3 py-1.5 rounded-md text-sm capitalize ${tab === t ? "bg-accent/15 text-foreground font-medium" : "text-muted-foreground hover:text-foreground"}`}>{t}</button>
-                ))}
-              </div>
-              {tab === "assets" ? <AssetsTab csrf={csrf} />
-                : !j ? <p className="text-sm text-muted-foreground">Select a video.</p> : (
-                <>
-                  {tab === "quality" && (!TERMINAL.includes(j.status) ? <p className="text-sm text-muted-foreground" data-testid="quality-pending">Quality is measured once the job has finished.</p>
-                    : quality.isLoading ? <Loader2 className="w-6 h-6 animate-spin" /> : quality.isError ? <p className="text-sm text-destructive">The quality measurement failed.</p> : quality.data ? <QualityTab q={quality.data} /> : null)}
-                  {tab === "learning" && <LearningTab job={j} scenes={quality.data?.scenes ?? []} />}
-                  {tab === "code" && <CodeTab jobId={j.id} metadata={quality.data ? quality.data.source.metadata : undefined} />}
-                  {tab === "canvas" && <CanvasTab jobId={j.id} metadata={quality.data ? quality.data.source.metadata : undefined} report={quality.data?.report} />}
-                </>
-              )}
-            </CardContent>
-          )}
-        </Card>
-
-      <Card>
-        <button type="button" onClick={() => setStylesOpen((o) => !o)} aria-expanded={stylesOpen} data-testid="styles-toggle" className="w-full text-left px-6 py-3 flex items-center gap-2 text-sm font-semibold">
-          {stylesOpen ? <ChevronDown className="w-4 h-4" /> : <ChevronRight className="w-4 h-4" />} Styles
-          <span className="text-xs font-normal text-muted-foreground">{styles.data ? `${styles.data.styles.length} of ${styles.data.limits.max_styles} saved` : ""}</span>
-        </button>
-        {stylesOpen && (
-          <CardContent>
-            <StylesSection list={styles.data} loading={styles.isLoading} unavailable={styles.isError} csrf={csrf} importDisabledReason={importBlocked}
-              onImport={() => deckPicker.current?.click()} onChanged={() => void qc.invalidateQueries({ queryKey: ["video", "styles"] })} />
-          </CardContent>
-        )}
-      </Card>
-
-      <Card>
-        <button type="button" onClick={() => setSettingsOpen((o) => !o)} className="w-full text-left px-6 py-3 flex items-center gap-2 text-sm font-semibold">
-          {settingsOpen ? <ChevronDown className="w-4 h-4" /> : <ChevronRight className="w-4 h-4" />} Settings
-          <span className="text-xs font-normal text-muted-foreground">{settings.data ? `${settings.data.tts_engine} · ${settings.data.output_folder}` : ""}</span>
-        </button>
-        {settingsOpen && form && (
-          <CardContent className="grid gap-3 md:grid-cols-3">
-            <label className="text-sm"><span className="text-xs text-muted-foreground">Output folder (this tenant's video directory)</span><Input value={settings.data?.output_folder ?? ""} readOnly disabled /></label>
-            <label className="text-sm"><span className="text-xs text-muted-foreground">Text-to-speech</span>
-              <select value={form.tts_engine} onChange={(e) => setForm({ ...form, tts_engine: e.target.value })} className="w-full mt-1 px-3 py-2 rounded-md border border-border bg-background text-sm">
-                {(settings.data?.tts_engines ?? [form.tts_engine]).map((t) => <option key={t} value={t}>{TTS_LABELS[t] ?? t}</option>)}
-              </select>
-              {settings.data && !settings.data.openai_configured ? (
-                <span className="block text-xs mt-1 text-amber-600" data-testid="tts-key-warning">
-                  No OpenAI key in the console's environment: narration starts with edge-tts (Piper when offline).
-                </span>
-              ) : null}</label>
-            <label className="text-sm"><span className="text-xs text-muted-foreground">Max duration (minutes, 1–60)</span><Input type="number" min={1} max={60} value={form.max_duration_minutes} onChange={(e) => setForm({ ...form, max_duration_minutes: Math.min(60, Math.max(1, parseInt(e.target.value) || 1)) })} /></label>
-            <div className="md:col-span-3 rounded-md border border-border p-3 space-y-1" data-testid="capture-setting">
-              <label className="flex items-center gap-2 text-sm">
-                <input type="checkbox" checked={!!settings.data?.capture_enabled} disabled={captureSwitch.isPending || !csrf || !settings.data}
-                  onChange={(e) => captureSwitch.mutate(e.target.checked)} data-testid="capture-enabled" />
-                Website capture: let users add a screenshot of a website as an image
-              </label>
-              <p className="text-xs text-muted-foreground">
-                Off by default. The console opens the address once, through a proxy that refuses this host, private networks and
-                anything the workspace&apos;s egress policy forbids. Every change is recorded in the audit log.
-              </p>
-              {settings.data?.capture_enabled && !settings.data.capture_policy_configured ? (
-                <p className="text-xs text-amber-600" data-testid="capture-policy-missing">
-                  No egress policy is configured for this workspace (spec.egress in tenant.corvin.yaml): capture stays unavailable until one is.
-                </p>
-              ) : null}
-              {captureSwitch.isError ? <p className="text-xs text-destructive" role="alert">The setting was not changed.</p> : null}
-            </div>
-            {webSlides && !webSlides.available ? (
-              <div className="md:col-span-3 flex flex-wrap items-center gap-3">
-                <p className="text-xs text-amber-600" data-testid="web-slides-note">{webSlidesNote(webSlides)}</p>
-                {webSlides.reason === "browser_missing" ? (
-                  <Button type="button" variant="outline" size="sm" data-testid="install-browser" disabled={!csrf || installBrowser.isPending} onClick={() => installBrowser.mutate()}>
-                    {installBrowser.isPending ? "Installing…" : "Install browser"}
-                  </Button>
-                ) : null}
-                {installOutcome ? <p className="text-xs text-muted-foreground" data-testid="install-browser-outcome" role="status">{installOutcome}</p> : null}
-              </div>
-            ) : null}
-            <div className="md:col-span-3 flex items-center gap-3"><Button variant="outline" size="sm" disabled={save.isPending || !csrf} onClick={() => save.mutate(form)}>{save.isSuccess ? "Saved" : "Save settings"}</Button>{save.isError ? <span className="text-xs text-destructive">Settings were not saved.</span> : null}</div>
-          </CardContent>
-        )}
-      </Card>
       </div>
     </div>
   );

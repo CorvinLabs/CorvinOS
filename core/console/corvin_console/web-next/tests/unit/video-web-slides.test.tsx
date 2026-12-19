@@ -6,7 +6,7 @@
  */
 import type React from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
 import { http, HttpResponse } from "msw";
@@ -48,7 +48,8 @@ async function openSettings() {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
   render(<MemoryRouter initialEntries={["/app/video-producer"]}><QueryClientProvider client={qc}><VideoProducerPage /></QueryClientProvider></MemoryRouter>);
   await screen.findByTestId("video-producer");
-  fireEvent.click(await screen.findByText("Settings"));
+  fireEvent.click(await screen.findByTestId("settings-open"));
+  fireEvent.click(within(await screen.findByTestId("corvintv-settings")).getByText("Settings"));
 }
 afterEach(() => { cleanup(); installs.length = 0; });
 

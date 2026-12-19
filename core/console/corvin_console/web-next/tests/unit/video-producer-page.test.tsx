@@ -8,7 +8,7 @@
  */
 import type React from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
 import { http, HttpResponse } from "msw";
@@ -24,6 +24,12 @@ vi.mock("@/lib/auth", () => ({
 vi.mock("@/hooks/use-voice-input", () => ({ useVoiceInput: () => ({ recording: false, startRecording: vi.fn(), stopRecording: vi.fn() }) }));
 
 import { MARKER_VIDEO, VideoProducerPage } from "@/pages/video-producer";
+
+// The CorvinTV settings are one window: open it, then the group.
+async function openSettingsGroup() {
+  fireEvent.click(await screen.findByTestId("settings-open"));
+  fireEvent.click(within(await screen.findByTestId("corvintv-settings")).getByText("Settings"));
+}
 
 const B = "/v1/console/video";
 const JOBS = { total: 3, jobs: [
@@ -115,7 +121,10 @@ describe("Video Producer studio", () => {
     server.use(...handlers());
     renderIt();
     await screen.findByTestId("video-producer");
-    expect(screen.getByText(MARKER_VIDEO)).toBeInTheDocument();
+    // the page description sits in the CorvinTV settings window
+    fireEvent.click(await screen.findByTestId("settings-open"));
+    expect(within(await screen.findByTestId("corvintv-settings")).getByText(MARKER_VIDEO)).toBeInTheDocument();
+    fireEvent.keyDown(screen.getByTestId("corvintv-settings"), { key: "Escape" });
     await screen.findByTestId("job-job_2626f1e8");
     const video = (await screen.findByTestId("stage-video")) as HTMLVideoElement;
     expect(video.getAttribute("src")).toBe("/v1/console/video/videos/job_2626f1e8/download");
@@ -371,7 +380,7 @@ describe("Video Producer studio", () => {
     server.use(...handlers());
     renderIt();
     await screen.findByTestId("video-producer");
-    fireEvent.click(await screen.findByText("Settings"));
+    await openSettingsGroup();
     const select = (await screen.findByDisplayValue("CorvinOS voice chain, same as chat: OpenAI, edge-tts, Piper (default)")) as HTMLSelectElement;
     expect(select.value).toBe("auto");
     expect(Array.from(select.options).map((o) => o.textContent)).toEqual(["CorvinOS voice chain, same as chat: OpenAI, edge-tts, Piper (default)"]);
@@ -383,7 +392,7 @@ describe("Video Producer studio", () => {
     // an override must come BEFORE the defaults: the first matching handler wins
     server.use(http.get(`${B}/settings`, () => HttpResponse.json({ output_folder: "x", tts_engine: "auto", tts_engines: ["auto"], max_duration_minutes: 60, openai_configured: false, web_slides_available: true })), ...handlers());
     renderIt();
-    fireEvent.click(await screen.findByText("Settings"));
+    await openSettingsGroup();
     await waitFor(() => expect(screen.getByTestId("tts-key-warning").textContent).toMatch(/starts with edge-tts/));
     expect(screen.queryByTestId("web-slides-note")).toBeNull();
   });
@@ -501,7 +510,7 @@ describe("Video Producer studio", () => {
     const pick = await screen.findByTestId("capture-pick");
     await waitFor(() => expect(screen.getByTestId("capture-blocked").textContent).toMatch(/off for this workspace.*Settings/));
     expect(pick).toBeDisabled();
-    fireEvent.click(await screen.findByText("Settings"));
+    await openSettingsGroup();
     const box = (await screen.findByTestId("capture-enabled")) as HTMLInputElement;
     expect(box.checked).toBe(false);
     fireEvent.click(box);
@@ -533,13 +542,13 @@ describe("Video Producer studio", () => {
     const pick = await screen.findByTestId("capture-pick");
     await waitFor(() => expect(pick).not.toBeDisabled());
     fireEvent.click(pick);
-    const dialog = await screen.findByRole("dialog");
+    const dialog = await screen.findByTestId("capture-dialog");
     expect(dialog).toHaveAttribute("aria-modal", "true");
     expect(screen.getByTestId("capture-viewport").textContent).toMatch(/412×915 at 2×/);
     fireEvent.change(screen.getByTestId("capture-url"), { target: { value: "https://acme.example/pricing" } });
     fireEvent.change(screen.getByTestId("capture-caption"), { target: { value: "Pricing" } });
     fireEvent.click(screen.getByTestId("capture-overlay")); // the overlay never discards what was typed
-    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    expect(screen.getByTestId("capture-dialog")).toBeInTheDocument();
     fireEvent.click(screen.getByTestId("capture-submit"));
     await waitFor(() => expect(captures).toHaveLength(1));
     expect(captures[0]).toEqual({ csrf: "csrf-test", body: { hotspots: [], url: "https://acme.example/pricing", caption: "Pricing", viewport: "desktop" } });
@@ -552,7 +561,7 @@ describe("Video Producer studio", () => {
     await waitFor(() => expect(patches).toHaveLength(1));
     expect(patches[0]).toEqual({ csrf: "csrf-test", id: "ast_cafe0001",
       body: { caption: "Pricing with three plans", hotspots: [{ name: "spot_1", x: 0.25, y: 0.25, description: "" }] } });
-    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() => expect(screen.queryByTestId("capture-dialog")).toBeNull());
   });
 
   it("Escape closes the capture dialog; a refused capture shows the server's reason", async () => {
@@ -569,11 +578,11 @@ describe("Video Producer studio", () => {
     fireEvent.change(await screen.findByTestId("capture-url"), { target: { value: "http://10.0.0.1/" } });
     fireEvent.change(screen.getByTestId("capture-caption"), { target: { value: "x" } });
     fireEvent.click(screen.getByTestId("capture-overlay"));
-    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    expect(screen.getByTestId("capture-dialog")).toBeInTheDocument();
     fireEvent.click(screen.getByTestId("capture-submit"));
     expect((await screen.findByTestId("capture-error")).textContent).toBe("This address cannot be captured");
     fireEvent.keyDown(window, { key: "Escape" });
-    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() => expect(screen.queryByTestId("capture-dialog")).toBeNull());
   });
 
   it("the composer offers to capture an address in the task BEFORE the job is created, and says why when it cannot", async () => {
@@ -635,16 +644,18 @@ describe("Video Producer studio", () => {
     );
     renderIt("?job=job_2626f1e8&tab=assets");
     fireEvent.click(await screen.findByTestId("asset-edit-ast_0a0b0c0d"));
-    expect(await screen.findByRole("dialog")).toHaveTextContent("Edit hotspots");
+    expect(await screen.findByTestId("capture-dialog")).toHaveTextContent("Edit hotspots");
     expect(screen.queryByTestId("capture-discard")).toBeNull();
     fireEvent.click(screen.getByTestId("capture-add-spot"));
     fireEvent.change(screen.getByTestId("capture-spot-x-0"), { target: { value: "30" } });
-    fireEvent.keyDown(window, { key: "Escape" });
-    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    // from inside the dialog, as a real key press: it must not close the settings window around it either
+    fireEvent.keyDown(screen.getByTestId("capture-dialog"), { key: "Escape" });
+    expect(screen.getByTestId("corvintv-settings")).toBeInTheDocument();
+    expect(screen.getByTestId("capture-dialog")).toBeInTheDocument();
     expect(screen.getByTestId("capture-unsaved").textContent).toMatch(/unsaved changes/);
     fireEvent.click(screen.getByTestId("capture-save"));
     await waitFor(() => expect(patches).toEqual([{ caption: "Home", hotspots: [{ name: "spot_1", x: 0.3, y: 0.5, description: "" }] }]));
-    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() => expect(screen.queryByTestId("capture-dialog")).toBeNull());
   });
 
   it("the composer's note is cleared when the screenshot is deleted again", async () => {
@@ -662,7 +673,7 @@ describe("Video Producer studio", () => {
     await screen.findByTestId("capture-preview");
     expect(screen.getByTestId("capture-suggestion-done").textContent).toMatch(/www\.acme\.example added as ast_dead0003/);
     fireEvent.click(screen.getByTestId("capture-discard"));
-    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() => expect(screen.queryByTestId("capture-dialog")).toBeNull());
     expect(screen.queryByTestId("capture-suggestion-done")).toBeNull();
     expect(screen.getByTestId("capture-suggestion-open")).toBeInTheDocument();
   });
@@ -719,5 +730,45 @@ describe("Video Producer studio", () => {
     );
     renderIt();
     await screen.findByText("The CorvinTV plugin is not available on this build.");
+  });
+});
+
+describe("CorvinTV on YouTube section", () => {
+  const CHANNEL = {
+    channel_id: "UCtest", intro_id: "introvid01", intro_pending: false,
+    playlists: [{ id: "PLa", title: "Tours", videos: [{ id: "vidAAAAAAAA", title: "First tour", published: "2026-01-01" }] }],
+  };
+
+  it("is collapsed by default; a picked video plays on the one stage, also when the list is collapsed, until an own video is opened", async () => {
+    server.use(http.get(`${B}/youtube/channel`, () => HttpResponse.json(CHANNEL)), ...handlers());
+    renderIt();
+    const toggle = await screen.findByTestId("youtube-toggle");
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByText("First tour")).toBeNull();
+    await screen.findByTestId("stage-video");
+    fireEvent.click(toggle);
+    fireEvent.click(await screen.findByText("First tour"));
+    const stage = screen.getByTestId("studio");
+    expect(within(stage).getByTestId("stage-youtube").getAttribute("src")).toMatch(/embed\/vidAAAAAAAA/);
+    expect(screen.queryByTestId("stage-video")).toBeNull();
+    expect(document.querySelectorAll("iframe, video")).toHaveLength(1);
+    expect(screen.queryByLabelText("Download video")).toBeNull();
+    fireEvent.click(toggle);
+    expect(screen.getByTestId("stage-youtube")).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId("job-job_2626f1e8"));
+    expect(screen.queryByTestId("stage-youtube")).toBeNull();
+    expect(await screen.findByTestId("stage-video")).toBeInTheDocument();
+  });
+
+  it("the pending intro plays once on the stage and is marked as seen; closing it returns to the own video", async () => {
+    let seen = 0;
+    server.use(http.get(`${B}/youtube/channel`, () => HttpResponse.json({ ...CHANNEL, intro_pending: true })),
+      http.post(`${B}/youtube/intro-seen`, () => { seen += 1; return HttpResponse.json({ ok: true }); }), ...handlers());
+    renderIt();
+    expect((await screen.findByTestId("stage-youtube")).getAttribute("src")).toMatch(/introvid01/);
+    await waitFor(() => expect(seen).toBe(1));
+    fireEvent.click(screen.getByTestId("close-youtube"));
+    expect(await screen.findByTestId("stage-video")).toBeInTheDocument();
+    expect(screen.queryByTestId("stage-youtube")).toBeNull();
   });
 });

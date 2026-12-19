@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Changed — CorvinTV: one screen, a collapsible channel, one settings window (2026-12-19)
+- **YouTube videos play on the page's one stage**, where the produced videos play too; opening an own video takes the stage back.
+- **The CorvinTV channel list is collapsible** and starts collapsed, so the operator's own videos stay in view.
+- **Quality, learning, code, canvas, images, styles and settings are grouped in one window**, opened with "Settings" in the header instead of
+  sitting at the bottom of the page.
+
 ### Fixed — voice input and spoken summaries survive what used to end them (2026-12-19)
 - **A broken-off whisper model download no longer takes the process down.** pywhispercpp loads such a file without an error and the first dictation
   then ended the console or bridge with an access violation. A partial file (too small, or with the marker of an unfinished download next to it) is

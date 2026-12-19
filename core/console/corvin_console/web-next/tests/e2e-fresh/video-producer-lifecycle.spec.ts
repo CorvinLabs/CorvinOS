@@ -418,6 +418,7 @@ test.describe("CorvinTV plugin lifecycle — fresh install, GitHub marketplace",
     expect(done, "test 6 left a finished video behind").toBeTruthy();
     await page.goto("/console/app/video-producer", { waitUntil: "domcontentloaded" });
     await page.getByTestId(`job-${done.id}`).click();
+    await page.getByTestId("settings-open").click();     // CorvinTV settings window
     const toggle = page.getByTestId("details-toggle");   // the tabs sit behind "Quality, learning, code, canvas and images"
     if ((await toggle.getAttribute("aria-expanded")) !== "true") await toggle.click();
     await page.getByTestId("tab-quality").click();
@@ -544,6 +545,8 @@ test.describe("CorvinTV plugin lifecycle — fresh install, GitHub marketplace",
 
     // clean up through the UI so later tests start from a style-less tenant
     // saving opens the Styles card already; toggling it would close it
+    if (!(await page.getByTestId("corvintv-settings").isVisible())) await page.getByTestId("settings-open").click();
+    await expect(page.getByTestId("corvintv-settings")).toBeVisible();
     if (!(await page.getByTestId(`style-row-${styleId}`).isVisible())) await page.getByTestId("styles-toggle").click();
     await page.getByTestId(`style-delete-${styleId}`).click();
     await page.getByTestId(`style-delete-confirm-${styleId}`).click();
@@ -573,6 +576,8 @@ test.describe("CorvinTV plugin lifecycle — fresh install, GitHub marketplace",
     const sres = await saved;
     expect(sres.status(), `POST /video/styles: ${await sres.text()}`).toBe(201);
     const styleId = (await sres.json()).style.id as string;
+    if (!(await page.getByTestId("corvintv-settings").isVisible())) await page.getByTestId("settings-open").click();
+    await expect(page.getByTestId("corvintv-settings")).toBeVisible();
     if (!(await page.getByTestId(`style-row-${styleId}`).isVisible())) await page.getByTestId("styles-toggle").click();
     await expect(page.getByTestId(`style-row-${styleId}`)).toContainText("From a Penpot design");
     await page.getByTestId(`style-delete-${styleId}`).click();
