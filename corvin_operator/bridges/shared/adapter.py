@@ -11502,8 +11502,21 @@ def _try_edge_tts(text: str, lang: str = "de") -> Path | None:
         os.close(mp3_fd)
 
         async def _run() -> None:
-            communicate = _edge_tts_mod.Communicate(text, voice)
-            await asyncio.wait_for(communicate.save(mp3_path_str), timeout=15)
+            # Microsoft's host resets a share of the TLS handshakes at once while the next connect works (measured
+            # 2026-12-19: 4 of 15), so a dropped connection is tried again - inside the same 15 s. Anything else
+            # (offline, an HTTP answer, a timeout) goes to the next voice right away.
+            give_up_at = time.monotonic() + 15
+            for attempt in range(1, 5):
+                try:
+                    await asyncio.wait_for(_edge_tts_mod.Communicate(text, voice).save(mp3_path_str),
+                                           timeout=max(0.1, give_up_at - time.monotonic()))
+                    return
+                except Exception as e:  # noqa: BLE001
+                    cause = getattr(e, "os_error", None) or e
+                    dropped = isinstance(cause, ConnectionError) or type(e).__name__ == "ServerDisconnectedError"
+                    if attempt == 4 or not dropped or give_up_at - time.monotonic() < 2:
+                        raise
+                    await asyncio.sleep(0.15 * attempt)
 
         try:
             asyncio.run(_run())

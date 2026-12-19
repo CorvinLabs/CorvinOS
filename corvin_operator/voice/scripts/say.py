@@ -544,6 +544,29 @@ def _edge_voice_for(lang: str) -> "str | None":
     return _voice_table.edge_voice(lc)
 
 
+# Microsoft's speech host resets a share of the TLS handshakes within 0.1 s while the next connect works
+# (measured 2026-12-19 on Windows: 4 of 15 calls, ConnectionResetError). One attempt per call made every fourth
+# summary fall to another voice, and a CorvinTV job with no offline voice fail altogether.
+_EDGE_CONNECT_ATTEMPTS = 5
+_EDGE_RETRY_PAUSE_S = 0.15
+
+
+def _edge_connection_dropped(e: BaseException) -> bool:
+    """True for a connection that broke and is worth another try. Not for an unknown host (offline), a refused
+    certificate, an HTTP answer or a timeout: those say the same thing again and only cost the next tier time."""
+    import ssl  # noqa: PLC0415
+    if isinstance(e, (asyncio.TimeoutError, ssl.SSLCertVerificationError)):
+        return False
+    try:
+        import aiohttp  # noqa: PLC0415
+    except ImportError:
+        return isinstance(e, ConnectionError)
+    if isinstance(e, (aiohttp.ClientConnectorCertificateError,
+                      getattr(aiohttp, "ClientConnectorDNSError", aiohttp.ClientConnectorCertificateError))):
+        return False
+    return isinstance(e, (aiohttp.ClientConnectionError, ConnectionError))
+
+
 def _try_edge(out_path: Path, text: str, lang: str,
               timeout_s: "float | None" = None) -> bool:
     """Attempt edge-tts (HTTPS, no API key). Returns True on success."""
@@ -561,13 +584,28 @@ def _try_edge(out_path: Path, text: str, lang: str,
         sys.stderr.write(f"say.py: edge-tts has no voice for '{lang}' — skipping (same language next)\n")
         return False
 
+    give_up_at = time.monotonic() + timeout_s
+
     async def _run() -> None:
-        communicate = edge_tts.Communicate(text, voice)
-        # edge-tts writes MP3; the caller detects format via magic bytes.
-        # Bounded so a hung Microsoft websocket can't block the whole TTS call.
-        await asyncio.wait_for(
-            communicate.save(str(out_path)), timeout=timeout_s,
-        )
+        # All attempts share the ONE budget of this tier: a retry never makes the chain longer.
+        for attempt in range(1, _EDGE_CONNECT_ATTEMPTS + 1):
+            left = give_up_at - time.monotonic()
+            if left <= 0:
+                raise asyncio.TimeoutError
+            try:
+                # a Communicate object streams once, so every attempt needs its own.
+                # edge-tts writes MP3; the caller detects format via magic bytes.
+                # Bounded so a hung Microsoft websocket can't block the whole TTS call.
+                await asyncio.wait_for(
+                    edge_tts.Communicate(text, voice).save(str(out_path)), timeout=left,
+                )
+                return
+            except Exception as e:  # noqa: BLE001
+                pause = _EDGE_RETRY_PAUSE_S * attempt
+                if (attempt == _EDGE_CONNECT_ATTEMPTS or not _edge_connection_dropped(e)
+                        or give_up_at - time.monotonic() <= pause + _MIN_ATTEMPT_S):
+                    raise
+                await asyncio.sleep(pause)
 
     try:
         asyncio.run(_run())

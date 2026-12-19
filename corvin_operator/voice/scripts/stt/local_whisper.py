@@ -341,6 +341,28 @@ def _default_local_model() -> str:
     return _STT_MODEL_QUALITY
 
 
+def _default_threads() -> int:
+    """Half of the usable cores, 4 to 10. A fixed 4 left a 20-core machine idle: a 10 s dictation took 7.1 s with 4
+    threads, 4.3 s with 10 (measured 2026-12-19, medium-q5_0); half the cores stay free for the editor and the agent."""
+    cpus = os.cpu_count() or 1
+    quota = _cgroup_cpu_quota()
+    if quota is not None:
+        cpus = min(cpus, int(quota))
+    return max(4, min(10, cpus // 2))
+
+
+def _join_segments(pieces) -> str:
+    """One text from the recognised segments. pywhispercpp strips each one, so plain concatenation glued sentences
+    together ("an.Er verliert"). Scripts written without spaces (Chinese, Japanese, Thai) are joined as they are."""
+    out = ""
+    for piece in pieces:
+        if (out and piece and not out[-1].isspace() and not piece[0].isspace()
+                and out[-1] < "\u0e00" and piece[0] < "\u0e00" and piece[0] not in ".,;:!?)"):
+            out += " "
+        out += piece
+    return out
+
+
 # Back-compat alias — some call sites / tests reference _DEFAULT_MODEL directly.
 _DEFAULT_MODEL = _STT_MODEL_QUALITY
 
@@ -561,6 +583,50 @@ def _looks_truncated(model_file: Path, size: str) -> bool:
         return False
 
 
+# A download writes straight into the final file name. While one runs, this marker
+# stands next to the model; it is removed when the model has loaded.
+_FETCH_MARK = ".downloading"
+_FETCH_QUIET_S = 15.0
+
+
+def _set_aside_partial_model(model_file: Path, size: str) -> None:
+    """Move a broken-off download out of the way BEFORE whisper.cpp sees it.
+
+    whisper.cpp does not fail on such a file: pywhispercpp wraps the NULL context
+    it gets back into an object, the load "succeeds", and the first transcription
+    dereferences it, an access violation that takes the whole console or bridge
+    process down. No ``except`` can catch that, so it must never be loaded. A
+    file is partial when it is implausibly small for its family, or when the
+    marker of an unfinished download still stands next to it (that also catches
+    one that broke off near the end). A marked file that is still growing belongs
+    to another process: local STT is unavailable for this call, not broken."""
+    if not model_file.exists():
+        return
+    mark = model_file.with_name(model_file.name + _FETCH_MARK)
+    marked = mark.exists()
+    if not marked and not _looks_truncated(model_file, size):
+        return
+    try:
+        if marked and time.time() - model_file.stat().st_mtime < _FETCH_QUIET_S \
+                and _read_pid(mark) != os.getpid():
+            raise STTProviderUnavailable(
+                f"pywhispercpp model {size!r} is still being downloaded")
+        model_file.replace(model_file.with_name(model_file.name + ".corrupt"))
+    except OSError as exc:
+        raise STTProviderUnavailable(
+            f"pywhispercpp model {size!r} is an incomplete download and could "
+            f"not be moved away: {exc}") from exc
+    _get_logger().warning(
+        "local STT: model %r was an incomplete download; fetching it again", size)
+
+
+def _read_pid(mark: Path) -> int:
+    try:
+        return int(mark.read_text(encoding="utf-8").strip() or 0)
+    except (OSError, ValueError):
+        return 0
+
+
 def _usable_present_model() -> "str | None":
     """The best model on disk that is not a broken-off download, or None. Any such
     model makes speech input usable (the loader falls back to it)."""
@@ -570,7 +636,8 @@ def _usable_present_model() -> "str | None":
                  if p.is_file() and p.stat().st_size > 0]
     except OSError:
         return None
-    ok = [n for n in names if not _looks_truncated(d / f"ggml-{n}.bin", n)]
+    ok = [n for n in names if not _looks_truncated(d / f"ggml-{n}.bin", n)
+          and not (d / f"ggml-{n}.bin{_FETCH_MARK}").exists()]
     return max(ok, key=lambda m: (_model_family_rank(m), m)) if ok else None
 
 
@@ -796,12 +863,21 @@ class LocalWhisperProvider:
                         "pywhispercpp not installed (pip install pywhispercpp)"
                     ) from exc
                 try:
-                    n_threads = int(os.environ.get("CORVIN_STT_LOCAL_THREADS", "4"))
+                    n_threads = int(os.environ.get("CORVIN_STT_LOCAL_THREADS") or _default_threads())
                 except ValueError:
-                    n_threads = 4
+                    n_threads = _default_threads()
 
                 def _construct() -> object:
-                    return Model(
+                    model_file = _models_dir() / f"ggml-{size}.bin"
+                    _set_aside_partial_model(model_file, size)
+                    mark = model_file.with_name(model_file.name + _FETCH_MARK)
+                    if not model_file.exists():
+                        try:
+                            mark.parent.mkdir(parents=True, exist_ok=True)
+                            mark.write_text(str(os.getpid()), encoding="utf-8")
+                        except OSError:
+                            pass  # the size check still catches most broken-off files
+                    loaded = Model(
                         size,
                         models_dir=str(_models_dir()),
                         n_threads=n_threads,
@@ -813,9 +889,13 @@ class LocalWhisperProvider:
                         print_progress=False,
                         print_realtime=False,
                     )
+                    mark.unlink(missing_ok=True)
+                    return loaded
 
                 try:
                     return _construct()
+                except STTProviderUnavailable:
+                    raise
                 except Exception as exc:  # noqa: BLE001
                     # Self-heal a TRUNCATED model file — but ONLY that, and at
                     # most once per cooldown window (VOICE-F3). An aborted first
@@ -1038,7 +1118,7 @@ class LocalWhisperProvider:
             if aborted:
                 raise STTTimeout(f"local whisper exceeded budget {remaining}s")
 
-            text = _strip_nonspeech_markers("".join(seg.text for seg in segments))
+            text = _strip_nonspeech_markers(_join_segments(seg.text for seg in segments))
 
             detected_lang = lang if (lang and lang != "auto") else None
             if detected_lang is None:
@@ -1099,7 +1179,7 @@ class LocalWhisperProvider:
                 f"local whisper (faster-whisper) failed: {exc}"
             ) from exc
 
-        text = _strip_nonspeech_markers("".join(pieces))
+        text = _strip_nonspeech_markers(_join_segments(pieces))
         detected_lang = getattr(info, "language", None) or lang or None
         duration = getattr(info, "duration", None)
         return TranscriptResult(
