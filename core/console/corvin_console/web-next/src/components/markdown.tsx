@@ -3,8 +3,9 @@ import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import rehypeHighlight from "rehype-highlight";
 import { AlertCircle, Check, Copy, ExternalLink, FileText } from "lucide-react";
-import "highlight.js/styles/github-dark.css";
+import { CODE_LANGUAGES } from "@/lib/code-languages";
 import { cn } from "@/lib/utils";
+import "@/theme/syntax.css";
 
 // ── Mermaid diagram block ──────────────────────────────────────────────────
 
@@ -58,7 +59,9 @@ const PDF_EXT = /\.pdf($|[?#])/i;
 // list on every render when a fresh array is passed, and this renderer runs on
 // every streamed delta.
 const REMARK_PLUGINS = [remarkGfm];
-const REHYPE_PLUGINS = [rehypeHighlight];
+const REHYPE_PLUGINS: React.ComponentProps<typeof ReactMarkdown>["rehypePlugins"] = [
+  [rehypeHighlight, { languages: CODE_LANGUAGES }],
+];
 
 interface MarkdownProps {
   text: string;
@@ -97,7 +100,7 @@ interface MarkdownProps {
  * an unchanged answer. Callers that pass `internalHref` or `resolveImageSrc`
  * should keep those objects/functions stable, or the memo has no effect.
  *
- * - Code blocks → highlight.js (github-dark) + a "copy" button.
+ * - Code blocks → highlight.js in VS Code's Dark+/Light+ colours + a "copy" button.
  * - Images → rendered inline with a max height + lazy loading.
  * - PDF links → styled with an icon + open-in-new-tab affordance.
  * - Tables → scroll-on-overflow + zebra striping.
@@ -371,8 +374,8 @@ function CodeBlock({ code, lang, children }: { code: string; lang: string | null
     }
   };
   return (
-    <div className="group relative my-3 overflow-hidden rounded-md border border-border/60 bg-muted">
-      <div className="flex items-center justify-between border-b border-border/40 bg-card/30 px-3 py-1.5 text-[10px] uppercase tracking-wider text-muted-foreground">
+    <div className="group relative my-3 overflow-hidden rounded-md border border-border/60 bg-card">
+      <div className="flex items-center justify-between border-b border-border/40 bg-muted/50 px-3 py-1.5 text-[10px] uppercase tracking-wider text-muted-foreground">
         <span className="font-mono">{lang ?? "code"}</span>
         <button
           onClick={copy}
@@ -382,7 +385,7 @@ function CodeBlock({ code, lang, children }: { code: string; lang: string | null
           {copied ? "copied" : "copy"}
         </button>
       </div>
-      <pre className="overflow-x-auto px-3 py-2 text-[12.5px] leading-relaxed text-muted-foreground">
+      <pre className="overflow-x-auto px-3 py-2 text-[12.5px] leading-relaxed text-foreground">
         {children}
       </pre>
     </div>

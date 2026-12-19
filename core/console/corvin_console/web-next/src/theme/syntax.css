@@ -1,0 +1,67 @@
+/*
+ * Code colours of VS Code's default themes: Light+ and Dark+, switched by the
+ * console's own data-theme. Surfaces stay the console's; only tokens are set.
+ */
+:root,
+[data-theme="light"] {
+  --syn-text: #000000;
+  --syn-keyword: #0000ff;
+  --syn-control: #af00db;
+  --syn-function: #795e26;
+  --syn-type: #267f99;
+  --syn-variable: #001080;
+  --syn-key: #0451a5;
+  --syn-string: #a31515;
+  --syn-number: #098658;
+  --syn-comment: #008000;
+  --syn-regexp: #811f3f;
+  --syn-escape: #ee0000;
+  --syn-tag: #800000;
+}
+
+[data-theme="dark"] {
+  --syn-text: #d4d4d4;
+  --syn-keyword: #569cd6;
+  --syn-control: #c586c0;
+  --syn-function: #dcdcaa;
+  --syn-type: #4ec9b0;
+  --syn-variable: #9cdcfe;
+  --syn-key: #9cdcfe;
+  --syn-string: #ce9178;
+  --syn-number: #b5cea8;
+  --syn-comment: #6a9955;
+  --syn-regexp: #d16969;
+  --syn-escape: #d7ba7d;
+  --syn-tag: #569cd6;
+}
+
+.hljs { color: var(--syn-text); }
+.hljs-keyword, .hljs-literal, .hljs-option, .hljs-built_in, .hljs-symbol, .hljs-variable.language_ { color: var(--syn-keyword); }
+.hljs-meta, .language-bash .hljs-keyword, .language-sh .hljs-keyword, .language-zsh .hljs-keyword,
+.language-shell .hljs-keyword, .language-powershell .hljs-keyword { color: var(--syn-control); }
+.hljs-title, .hljs-title.function_, .language-powershell .hljs-built_in { color: var(--syn-function); }
+.hljs-type, .hljs-title.class_, .hljs-title.class_.inherited__, .language-python .hljs-built_in { color: var(--syn-type); }
+.hljs-variable, .hljs-template-variable, .hljs-params, .hljs-property, .hljs-attribute { color: var(--syn-variable); }
+.hljs-attr { color: var(--syn-key); }
+.hljs-string, .hljs-meta .hljs-string, .hljs-link, .hljs-code { color: var(--syn-string); }
+.hljs-number { color: var(--syn-number); }
+.hljs-comment, .hljs-quote, .hljs-doctag { color: var(--syn-comment); }
+.hljs-regexp { color: var(--syn-regexp); }
+.hljs-char.escape_, .hljs-selector-class, .hljs-selector-id, .hljs-selector-attr, .hljs-selector-pseudo { color: var(--syn-escape); }
+.hljs-tag, .hljs-name, .hljs-selector-tag { color: var(--syn-tag); }
+.hljs-section { color: var(--syn-keyword); font-weight: 600; }
+.hljs-bullet { color: var(--syn-keyword); }
+.hljs-operator, .hljs-punctuation, .hljs-subst { color: var(--syn-text); }
+.hljs-addition { color: hsl(var(--diff-add)); }
+.hljs-deletion { color: hsl(var(--diff-del)); }
+.hljs-emphasis { font-style: italic; }
+.hljs-strong { font-weight: 600; }
+
+/* Inline `code` in Markdown. */
+.markdown-body :not(pre) > code {
+  color: var(--syn-string);
+  background: hsl(var(--muted) / 0.6);
+  border-radius: 0.25rem;
+  padding: 0.125rem 0.375rem;
+  font-size: 0.85em;
+}

@@ -33,6 +33,7 @@
     "clsx": "^2.1.1",
     "d3": "^7.9.0",
     "highlight.js": "^11.11.1",
+    "lowlight": "^3.3.0",
     "lucide-react": "^0.451.0",
     "mermaid": "^10.9.8",
     "qrcode.react": "^4.2.0",
