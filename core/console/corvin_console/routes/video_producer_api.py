@@ -1503,6 +1503,12 @@ def _sources_block(sources) -> str:
 
 
 _TEXT_EXT = {".txt", ".md", ".markdown", ".json", ".csv", ".log", ".yaml", ".yml"}
+#: A code tour starts from code: source files are read as plain text, like the documents above.
+_CODE_EXT = {
+    ".py", ".pyi", ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".java", ".kt", ".kts", ".go", ".rs", ".c", ".h",
+    ".cc", ".cpp", ".hpp", ".cs", ".rb", ".php", ".swift", ".scala", ".sh", ".ps1", ".bat", ".sql", ".html", ".css",
+    ".scss", ".vue", ".svelte", ".xml", ".toml", ".ini", ".cfg", ".gradle", ".proto", ".graphql", ".tf", ".rst", ".diff", ".patch",
+}
 _PDF_SEM = threading.BoundedSemaphore(1)
 _PDF_TIMEOUT_S = 30
 _PDF_MAX_PAGES = 200
@@ -1512,7 +1518,7 @@ _PDF_MEM_BYTES = 512 * 1024 * 1024
 
 def _extract_text(name: str, data: bytes) -> str:
     ext = Path(name).suffix.lower()
-    if ext in _TEXT_EXT:
+    if ext in _TEXT_EXT or ext in _CODE_EXT:
         try:
             return data.decode("utf-8")
         except UnicodeDecodeError:
@@ -1542,7 +1548,7 @@ def _extract_text(name: str, data: bytes) -> str:
         if r.returncode != 0:
             raise HTTPException(status_code=422, detail=f"{name}: not a readable PDF")
         return r.stdout[: _MAX_SOURCE_CHARS * 4].decode("utf-8", "replace")
-    raise HTTPException(status_code=415, detail=f"{name}: unsupported type (text, Markdown, JSON, CSV, YAML or PDF)")
+    raise HTTPException(status_code=415, detail=f"{name}: unsupported type (text, Markdown, source code, JSON, CSV, YAML or PDF)")
 
 
 @router.post("/attachments/extract")
