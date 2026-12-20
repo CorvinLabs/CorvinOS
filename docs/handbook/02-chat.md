@@ -47,7 +47,8 @@ Messages flow top-to-bottom with the most recent at the bottom.
 |---|---|
 | Right-aligned bubble (dark) | Your message |
 | Left-aligned response (gold icon) | AI assistant response |
-| Code block with language label | Syntax-highlighted code output |
+| Code block with language label | Syntax-highlighted code output (VS Code Dark+ / Light+ colours) |
+| Tool card (Bash, PowerShell, Edit, …) | Highlighted command, parameters and diff; click to open |
 | Person icon (right of your messages) | Identifies you as the sender |
 | Star/sparkle icon (left of AI responses) | Identifies the AI persona |
 

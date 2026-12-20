@@ -497,6 +497,18 @@ def create_app() -> FastAPI:
         except Exception as e:
             log.warning(f"Token measurement hook initialization skipped: {e}")
 
+        # Built-in MCP tools (corvin-browser, corvin-ide, ...): the gateway seeds them, but a console started alone
+        # (corvinos-serve) has no gateway, so its chat would never offer them. Idempotent and best-effort.
+        try:
+            import mcp_manager.seed_builtin as _seed_builtin  # type: ignore[import]
+            for _fn in ("ensure_imagegen_zero_config", "ensure_corvin_browser", "ensure_corvin_ide", "ensure_explain_visual"):
+                try:
+                    getattr(_seed_builtin, _fn)("_default")
+                except Exception:  # noqa: BLE001 - one failing seeder must not skip the rest
+                    pass
+        except Exception:  # noqa: BLE001
+            pass
+
         # Start presence heartbeat (best-effort — never blocks startup).
         try:
             import forge.paths as _fp  # type: ignore[import]

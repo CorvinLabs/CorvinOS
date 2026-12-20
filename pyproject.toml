@@ -110,7 +110,7 @@ dependencies = [
     # zero-config philosophy already established for voice.
     # Floor 1.2: main.py imports mcp.server.fastmcp, which first shipped in
     # 1.2.0 — a 1.0/1.1 resolution would install fine and crash at runtime.
-    "mcp >= 1.2",
+    "mcp >= 1.2, < 2",
     # Forge (L6): JSON-Schema validation of generated tool I/O — a core safety
     # gate, not optional. corvin-a2a pair emits a QR code for the friendship token.
     "jsonschema >= 4.0",

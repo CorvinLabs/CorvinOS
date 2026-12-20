@@ -30,7 +30,11 @@ import {
   BookOpenText,
   FolderUp,
 } from "lucide-react";
+import { HighlightedCode } from "@/components/highlighted-code";
 import { Markdown } from "@/components/markdown";
+import { TaskRecapCard } from "@/components/task-recap-card";
+import { RecapProvider, useRecapFor, useRecapProvider } from "@/hooks/use-task-recaps";
+import { languageForPath } from "@/lib/code-languages";
 import { BackgroundActivity } from "@/components/chat/BackgroundActivity";
 import { ChatVideo } from "@/components/chat/ChatVideo";
 import { MessageRowsBoundary } from "@/components/chat/MessageRowsBoundary";
@@ -996,6 +1000,7 @@ function ChatPane({
   // Voice on: read out the recap of a task that finished while this chat was
   // not being listened to (another chat, a reload). Waits for silence — it never
   // cuts a live reply off — and skips what the live voice already said.
+  const recaps = useRecapProvider(sid, messages, { streaming, voiceOn: voiceOut });
   useAutoPlayTaskSummaries(sid, {
     enabled: voiceOut,
     idle: voiceState === "idle" && !streaming,
@@ -1831,6 +1836,7 @@ function ChatPane({
               </Button>
             </div>
           )}
+          <RecapProvider value={recaps}>
           <ChatMessageRows
             sid={sid}
             messages={messages}
@@ -1841,6 +1847,7 @@ function ChatPane({
             onBtwAction={btwAction}
             onPlaySummary={playMessageSummary}
           />
+          </RecapProvider>
           {/* CCC M5 — entity action cards inline below messages */}
           {cccActions.length > 0 && (
             <div className="flex flex-col gap-1 pt-1">
@@ -2482,9 +2489,13 @@ export function hasVoiceArtifact(m: ChatMessage): boolean {
  * this button on this message — so playback is never duplicated and never lands on
  * another message). With nothing to summarise it says so.
  */
-function VoiceSummaryFooter({ m, onPlay }: { m: ChatMessage; onPlay: (text: string, msgId: string) => void }) {
+export function VoiceSummaryFooter({ m, onPlay }: { m: ChatMessage; onPlay: (text: string, msgId: string) => void }) {
+  // Hooks first: the early returns below must not change the hook order.
+  const recap = useRecapFor(m.id);
   if (m.streaming || m.btw) return null;
   if (hasVoiceArtifact(m)) return null;
+  // The task's own voice summary (text + player), or the note that it is being made.
+  if (recap) return <TaskRecapCard entry={recap} />;
   const source = voiceSummarySource(m);
   if (!source) {
     if (m.parts.length === 0 && !m.error) return null;
@@ -2703,7 +2714,7 @@ function ArtifactCard({ artifact }: { artifact: Extract<MessagePart, { kind: "ar
             </div>
           ) : content ? (
             <pre className="overflow-auto max-h-[400px] p-4 font-mono text-xs leading-relaxed text-foreground/80 whitespace-pre-wrap break-words">
-              {content}
+              <HighlightedCode code={content} language={isJson ? "json" : languageForPath(artifact.name)} />
               {content.length >= 10000 && (
                 <div className="text-amber-600 dark:text-amber-400 mt-2">… (truncated, download for full content)</div>
               )}
@@ -2750,10 +2761,17 @@ export function ToolUseCard({ part }: { part: Extract<MessagePart, { kind: "tool
   // (e.g. Read tool's "file_path" or Bash tool's "command").
   const summary = React.useMemo(() => {
     for (const key of ["command", "file_path", "path", "url", "query", "pattern"]) {
-      if (typeof input[key] === "string") return `${key}: ${input[key] as string}`;
+      if (typeof input[key] === "string") return { key, value: input[key] as string };
     }
     return null;
   }, [input]);
+  const command = typeof input.command === "string" ? input.command : null;
+  const shellLanguage = /powershell|pwsh/i.test(name) ? "powershell" : "bash";
+  // The command is shown on its own, with real line breaks instead of "\n".
+  const otherInput = React.useMemo(() => {
+    if (command === null) return input;
+    return Object.fromEntries(Object.entries(input).filter(([k]) => k !== "command"));
+  }, [input, command]);
   return (
     <div className="my-2 rounded-md border border-border/60 bg-muted/30">
       <button
@@ -2769,15 +2787,31 @@ export function ToolUseCard({ part }: { part: Extract<MessagePart, { kind: "tool
             </span>
           </div>
           {summary && (
-            <div className="truncate font-mono text-[10.5px] text-muted-foreground">{summary}</div>
+            <div className="truncate font-mono text-[10.5px] text-muted-foreground">
+              {summary.key}:{" "}
+              {/* One visible line, so only its start is tokenised. */}
+              <HighlightedCode
+                code={summary.value.slice(0, 400)}
+                language={summary.key === "command" ? shellLanguage : null}
+              />
+            </div>
           )}
         </div>
       </button>
       {(part.diff !== undefined || part.diffWithheld) && <ToolDiff part={part} />}
       {open && (
-        <pre className="max-h-60 overflow-auto border-t border-border/60 bg-background/40 px-3 py-2 font-mono text-[10.5px] leading-relaxed">
-          {JSON.stringify(input, null, 2)}
-        </pre>
+        <>
+          {command !== null && (
+            <pre className="max-h-80 overflow-auto border-t border-border/60 bg-card px-3 py-2 text-[11px] leading-relaxed">
+              <HighlightedCode data-testid="tool-command" code={command} language={shellLanguage} />
+            </pre>
+          )}
+          {(command === null || Object.keys(otherInput).length > 0) && (
+            <pre className="max-h-60 overflow-auto border-t border-border/60 bg-card px-3 py-2 text-[10.5px] leading-relaxed">
+              <HighlightedCode data-testid="tool-input" code={JSON.stringify(otherInput, null, 2)} language="json" />
+            </pre>
+          )}
+        </>
       )}
     </div>
   );
@@ -2787,7 +2821,15 @@ export function ToolUseCard({ part }: { part: Extract<MessagePart, { kind: "tool
  *  checkbox above it — checked by default, per card. */
 function ToolDiff({ part }: { part: Extract<MessagePart, { kind: "tool" }> }) {
   const [show, setShow] = React.useState(true);
-  const lines = React.useMemo(() => classifyDiffLines(part.diff ?? ""), [part.diff]);
+  const lines = React.useMemo(() => {
+    let language = languageForPath(typeof part.input.file_path === "string" ? part.input.file_path : null);
+    return classifyDiffLines(part.diff ?? "").map((l) => {
+      // A Bash card's hunks name their file: "@@ path -1,2 +1,2 @@".
+      const file = l.kind === "hunk" ? /^@@ (.+?) -\d/.exec(l.text) : null;
+      if (file) language = languageForPath(file[1]);
+      return { ...l, language };
+    });
+  }, [part.diff, part.input.file_path]);
   const { added, removed } = diffCounts(lines);
   if (part.diffWithheld) {
     return (
@@ -2817,7 +2859,12 @@ function ToolDiff({ part }: { part: Extract<MessagePart, { kind: "tool" }> }) {
                 l.kind === "hunk" && "text-muted-foreground",
               )}
             >
-              {l.text}
+              {l.kind === "hunk" || !l.language ? l.text : (
+                <>
+                  {l.text.slice(0, 1)}
+                  <HighlightedCode code={l.text.slice(1)} language={l.language} />
+                </>
+              )}
             </div>
           ))}
           {part.diffTruncated && (

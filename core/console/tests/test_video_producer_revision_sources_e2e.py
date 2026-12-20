@@ -116,6 +116,10 @@ class RevisionAndSourcesE2E(unittest.TestCase):
             r = client.post(url, files=[("files", ("brief.md", io.BytesIO("# Title\nUmlaut: Größe".encode()), "text/markdown"))], headers=H(csrf))
             self.assertEqual(r.status_code, 200, r.text)
             self.assertEqual(r.json()["sources"][0]["text"], "# Title\nUmlaut: Größe")
+            # a code tour is made from code: source files are text like any other
+            for name in ("Parser.TS", "app.py", "main.rs"):
+                r = client.post(url, files=[("files", (name, io.BytesIO(b"let a = 1;"), "application/octet-stream"))], headers=H(csrf))
+                self.assertEqual((r.status_code, r.json().get("sources", [{}])[0].get("text")), (200, "let a = 1;"), name)
             self.assertEqual(client.post(url, files=[("files", ("a.exe", io.BytesIO(b"MZ"), "application/octet-stream"))], headers=H(csrf)).status_code, 415)
             self.assertEqual(client.post(url, files=[("files", ("a.txt", io.BytesIO(b"\xff\xfe\x00bad"), "text/plain"))], headers=H(csrf)).status_code, 415)
             self.assertEqual(client.post(url, files=[("files", ("a.txt", io.BytesIO(b""), "text/plain"))], headers=H(csrf)).status_code, 400)

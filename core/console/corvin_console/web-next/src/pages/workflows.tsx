@@ -41,6 +41,7 @@ import {
   Zap,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
+import { Markdown } from "@/components/markdown";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -3390,8 +3391,8 @@ function OutputBlock({
             <JsonValue value={parsedJson} />
           </pre>
         ) : fmt === "markdown" ? (
-          <div className="prose prose-sm dark:prose-invert max-w-none px-4 py-3 leading-relaxed">
-            <MarkdownContent text={text} />
+          <div className="px-4 py-3 leading-relaxed">
+            <Markdown text={text} compact />
           </div>
         ) : (
           <pre className="px-3 py-2.5 font-mono leading-relaxed whitespace-pre-wrap text-foreground">
@@ -3401,16 +3402,6 @@ function OutputBlock({
       </div>
     </div>
   );
-}
-
-/** Markdown renderer using react-markdown (already in the project). */
-function MarkdownContent({ text }: { text: string }) {
-  const [ReactMarkdown, setReactMarkdown] = React.useState<React.ComponentType<{ children: string }> | null>(null);
-  React.useEffect(() => {
-    import("react-markdown").then((m) => setReactMarkdown(() => m.default as React.ComponentType<{ children: string }>));
-  }, []);
-  if (!ReactMarkdown) return <pre className="whitespace-pre-wrap font-mono text-xs">{text}</pre>;
-  return <ReactMarkdown>{text}</ReactMarkdown>;
 }
 
 // ── ReadAloudButton ───────────────────────────────────────────────────────

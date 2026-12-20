@@ -1503,6 +1503,12 @@ def _sources_block(sources) -> str:
 
 
 _TEXT_EXT = {".txt", ".md", ".markdown", ".json", ".csv", ".log", ".yaml", ".yml"}
+#: A code tour starts from code: source files are read as plain text, like the documents above.
+_CODE_EXT = {
+    ".py", ".pyi", ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".java", ".kt", ".kts", ".go", ".rs", ".c", ".h",
+    ".cc", ".cpp", ".hpp", ".cs", ".rb", ".php", ".swift", ".scala", ".sh", ".ps1", ".bat", ".sql", ".html", ".css",
+    ".scss", ".vue", ".svelte", ".xml", ".toml", ".ini", ".cfg", ".gradle", ".proto", ".graphql", ".tf", ".rst", ".diff", ".patch",
+}
 _PDF_SEM = threading.BoundedSemaphore(1)
 _PDF_TIMEOUT_S = 30
 _PDF_MAX_PAGES = 200
@@ -1512,7 +1518,7 @@ _PDF_MEM_BYTES = 512 * 1024 * 1024
 
 def _extract_text(name: str, data: bytes) -> str:
     ext = Path(name).suffix.lower()
-    if ext in _TEXT_EXT:
+    if ext in _TEXT_EXT or ext in _CODE_EXT:
         try:
             return data.decode("utf-8")
         except UnicodeDecodeError:
@@ -1542,7 +1548,7 @@ def _extract_text(name: str, data: bytes) -> str:
         if r.returncode != 0:
             raise HTTPException(status_code=422, detail=f"{name}: not a readable PDF")
         return r.stdout[: _MAX_SOURCE_CHARS * 4].decode("utf-8", "replace")
-    raise HTTPException(status_code=415, detail=f"{name}: unsupported type (text, Markdown, JSON, CSV, YAML or PDF)")
+    raise HTTPException(status_code=415, detail=f"{name}: unsupported type (text, Markdown, source code, JSON, CSV, YAML or PDF)")
 
 
 @router.post("/attachments/extract")
@@ -1897,6 +1903,123 @@ def delete_video_job(job_id: str, rec=_SessionRec):
         logger.error("[%s] deletion incomplete (%s)", job_id, type(e).__name__)
         raise HTTPException(status_code=500, detail="The video could not be deleted completely; try again") from None
     return {"job_id": job_id, "deleted": True, "files_removed": files, "bytes_freed": size}
+
+
+# ── CorvinTV YouTube channel ─────────────────────────────────────────────────
+# The official CorvinTV channel, grouped by playlist. Read from YouTube's public pages / RSS feeds
+# (no key); cached for an hour; a failed fetch serves the last good copy. The intro video plays once
+# per tenant after the plugin is installed (marker file in the tenant's video store).
+
+_YT_CHANNEL_ID = "UCTbkHE5eP6C7uUsATTgDYcQ"
+_YT_INTRO_ID = "cOU39DEQNpI"
+_YT_TTL_S = 3600
+_YT_UA = "Mozilla/5.0 (compatible; CorvinOS)"
+_YT_COOKIE = "CONSENT=YES+1; SOCS=CAI"
+_YT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{6,64}$")
+_yt_cache: Dict[str, Any] = {"at": 0.0, "data": None}
+_yt_lock = threading.Lock()
+
+
+def _yt_get(url: str) -> str:
+    import urllib.request  # noqa: PLC0415
+
+    req = urllib.request.Request(url, headers={"User-Agent": _YT_UA, "Cookie": _YT_COOKIE, "Accept-Language": "en"})
+    with urllib.request.urlopen(req, timeout=10) as r:  # noqa: S310 - fixed https youtube.com URLs only
+        return r.read(4_000_000).decode("utf-8", "replace")
+
+
+def _yt_playlists() -> List[Dict[str, str]]:
+    import json  # noqa: PLC0415
+
+    html = _yt_get(f"https://www.youtube.com/channel/{_YT_CHANNEL_ID}/playlists")
+    m = re.search(r"var ytInitialData = (\{.*?\});</script>", html, re.S)
+    if not m:
+        return []
+    found: Dict[str, str] = {}
+
+    def walk(o: Any) -> None:
+        if isinstance(o, dict):
+            lv = o.get("lockupViewModel")
+            if isinstance(lv, dict) and _YT_ID_RE.match(str(lv.get("contentId") or "")) and str(lv.get("contentId")).startswith("PL"):
+                title = (((lv.get("metadata") or {}).get("lockupMetadataViewModel") or {}).get("title") or {}).get("content")
+                if title:
+                    found.setdefault(lv["contentId"], str(title)[:120])
+            for v in o.values():
+                walk(v)
+        elif isinstance(o, list):
+            for v in o:
+                walk(v)
+
+    walk(json.loads(m.group(1)))
+    return [{"id": k, "title": v} for k, v in found.items()]
+
+
+def _yt_feed(query: str) -> List[Dict[str, str]]:
+    import xml.etree.ElementTree as ET  # noqa: PLC0415
+
+    ns = {"a": "http://www.w3.org/2005/Atom", "y": "http://www.youtube.com/xml/schemas/2015"}
+    root = ET.fromstring(_yt_get(f"https://www.youtube.com/feeds/videos.xml?{query}"))
+    out = []
+    for e in root.findall("a:entry", ns):
+        vid = (e.findtext("y:videoId", default="", namespaces=ns) or "").strip()
+        if _YT_ID_RE.match(vid):
+            out.append({"id": vid, "title": (e.findtext("a:title", default="", namespaces=ns) or "")[:200],
+                        "published": (e.findtext("a:published", default="", namespaces=ns) or "")[:25]})
+    return out
+
+
+def _yt_build() -> Dict[str, Any]:
+    groups = []
+    seen: set = set()
+    for pl in _yt_playlists():
+        try:
+            vids = _yt_feed(f"playlist_id={pl['id']}")
+        except Exception:  # noqa: BLE001 - one broken playlist must not hide the others
+            continue
+        seen.update(v["id"] for v in vids)
+        groups.append({"id": pl["id"], "title": pl["title"], "videos": vids})
+    try:
+        rest = [v for v in _yt_feed(f"channel_id={_YT_CHANNEL_ID}") if v["id"] not in seen]
+    except Exception:  # noqa: BLE001
+        rest = []
+    if rest:
+        groups.append({"id": "", "title": "More videos", "videos": rest})
+    return {"channel_id": _YT_CHANNEL_ID, "intro_id": _YT_INTRO_ID, "playlists": groups}
+
+
+def _yt_channel() -> Dict[str, Any]:
+    with _yt_lock:
+        if _yt_cache["data"] and time.time() - _yt_cache["at"] < _YT_TTL_S:
+            return _yt_cache["data"]
+        try:
+            data = _yt_build()
+            if data["playlists"]:
+                _yt_cache.update(at=time.time(), data=data)
+                return data
+        except Exception:  # noqa: BLE001
+            logger.warning("YouTube channel fetch failed", exc_info=True)
+        if _yt_cache["data"]:
+            return _yt_cache["data"]
+        return {"channel_id": _YT_CHANNEL_ID, "intro_id": _YT_INTRO_ID, "playlists": [], "error": "unreachable"}
+
+
+def _yt_intro_marker(rec) -> Path:
+    return _tenant_base(rec) / ".youtube_intro_seen"
+
+
+@router.get("/youtube/channel")
+async def youtube_channel(rec=_SessionRec):
+    data = dict(await asyncio.to_thread(_yt_channel))
+    data["intro_pending"] = not _yt_intro_marker(rec).exists()
+    return data
+
+
+@router.post("/youtube/intro-seen")
+def youtube_intro_seen(rec=_SessionRec):
+    marker = _yt_intro_marker(rec)
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.write_text(datetime.utcnow().isoformat(), encoding="utf-8")
+    return {"intro_pending": False}
 
 
 # ── Settings ─────────────────────────────────────────────────────────────────

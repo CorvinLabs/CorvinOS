@@ -3017,7 +3017,7 @@ def _infinite_session_context_block(sess: WebChatSession) -> str:
 
 
 def _persona_mcp_config(tenant_id: str = "_default", workdir: "Path | None" = None,
-                        *, browser_token: str | None = None) -> str | None:
+                        *, browser_token: str | None = None, ide_token: str | None = None) -> str | None:
     """Materialize the web-chat persona's MCP servers into an ``--mcp-config``
     file path, mirroring the bridge adapter's spawn wiring (adapter.py
     ``_resolve_spawn_inputs``): resolver-injected servers (forge, skill_forge,
@@ -3056,6 +3056,8 @@ def _persona_mcp_config(tenant_id: str = "_default", workdir: "Path | None" = No
                     image_outdir=str(workdir / "outputs") if workdir else None,
                     browser_token=browser_token,
                     browser_base_url=_console_base_url() if browser_token else None,
+                    ide_token=ide_token,
+                    ide_base_url=_console_base_url() if ide_token else None,
                 )
                 if catalog_mcp:
                     allowed_plugins = merged.get("mcp_plugins_allowed")
@@ -3631,7 +3633,7 @@ def _write_turn_system_prompt(sess: WebChatSession, task_text: str = "",
 
 
 def _build_args(sess: WebChatSession, *, resume: bool, model: str | None = None,
-                 browser_token: str | None = None, task_text: str = "",
+                 browser_token: str | None = None, ide_token: str | None = None, task_text: str = "",
                  purpose: str = "turn", cel_brief: str = "",
                  ledger_prompt: str | None = None) -> list[str]:
     """Build a ``claude -p`` invocation for this turn.
@@ -3709,7 +3711,7 @@ def _build_args(sess: WebChatSession, *, resume: bool, model: str | None = None,
     # this the console chat advertised capabilities (via the injected
     # capability map) that no attached server could actually serve.
     mcp_config_path = _persona_mcp_config(sess.tenant_id, sess.workdir,
-                                          browser_token=browser_token)
+                                          browser_token=browser_token, ide_token=ide_token)
     if mcp_config_path:
         args += ["--mcp-config", mcp_config_path]
 
@@ -7299,6 +7301,10 @@ async def _stream_turn_impl(
     # tool's first HTTP call.
     from .browser import internal_auth as _browser_internal_auth  # noqa: PLC0415
     _browser_token = _browser_internal_auth.mint(sess.tenant_id, sid_fingerprint)
+    # IDE control: only when this chat's IDE is connected right now (it said so with ide_hello on the chat socket).
+    from . import ide_bridge as _ide_bridge  # noqa: PLC0415
+    _ide_token = (_ide_bridge.mint(sess.tenant_id, sess.sid, sid_fingerprint)
+                  if _ide_bridge.connected(sess.tenant_id, sess.sid) else None)
     # Vibe Engineering P-1 (ADR-0275): build the consolidated CEL brief HERE —
     # before the pre-spawn compliance gates below — and inject it into the turn's
     # system prompt. Behind the ships-dark `vibe_engineering` flag; fail-safe (a
@@ -7469,11 +7475,11 @@ async def _stream_turn_impl(
         _volatile_user_prefix = (
             _acs_directive_block(prompt) + _cel_brief_block(_cel_brief_text)).strip()
         args = _build_args(sess, resume=resume, model=_os_model,
-                           browser_token=_browser_token, task_text="", cel_brief="",
+                           browser_token=_browser_token, ide_token=_ide_token, task_text="", cel_brief="",
                            ledger_prompt=prompt)
     else:
         args = _build_args(sess, resume=resume, model=_os_model,
-                           browser_token=_browser_token, task_text=prompt,
+                           browser_token=_browser_token, ide_token=_ide_token, task_text=prompt,
                            cel_brief=_cel_brief_text)
 
     # First-turn auto-title: derive a readable label from the prompt so the

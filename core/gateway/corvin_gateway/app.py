@@ -622,7 +622,7 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
     ))
     if _mcp_mgr_root not in _sys2.path and _os2.path.isdir(_mcp_mgr_root):
         _sys2.path.insert(0, _mcp_mgr_root)
-    for _seed_fn_name in ("ensure_imagegen_zero_config", "ensure_corvin_browser"):
+    for _seed_fn_name in ("ensure_imagegen_zero_config", "ensure_corvin_browser", "ensure_corvin_ide", "ensure_explain_visual"):
         try:
             import mcp_manager.seed_builtin as _seed_builtin
             getattr(_seed_builtin, _seed_fn_name)("_default")

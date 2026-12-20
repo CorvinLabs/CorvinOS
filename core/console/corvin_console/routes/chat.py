@@ -54,6 +54,7 @@ from .. import audit as console_audit
 from .. import auth as session_auth
 from .. import chat_runtime
 from .. import followup_grading
+from .. import ide_bridge
 from .. import live_turns
 from .. import voice_claims
 from .. import task_manager as tm_module
@@ -853,6 +854,7 @@ async def chat_stream(
             await websocket.send_json(payload)
         except (WebSocketDisconnect, RuntimeError, OSError):
             _ws_gone = True
+            ide_bridge.unregister(rec.tenant_id, sid, websocket)
 
     # Set by _run_turn when the turn it ran was stopped from another tab
     # (live_turns.request_cancel) — distinguishes that from a chat deletion.
@@ -968,6 +970,7 @@ async def chat_stream(
                 raw = await websocket.receive_text()
             except WebSocketDisconnect:
                 _ws_gone = True
+                ide_bridge.unregister(rec.tenant_id, sid, websocket)
                 await _cleanup_voice_forward()
                 _detach_turn(_stream_task, tenant_id=rec.tenant_id,
                              sid_fingerprint=rec.sid_fingerprint, sid=sid)
@@ -995,6 +998,7 @@ async def chat_stream(
                 # the server-side recap (ADR-2097) is regenerated after EVERY turn
                 # while it is on, not only every 3rd.
                 chat_runtime.note_voice_on(rec.tenant_id, sid, bool(msg.get("voice_on")))
+                ide_bridge.touch(rec.tenant_id, sid, websocket)       # two windows on one chat: steer the one written from
                 # PLAN-0932 / ADR-2101 P4 task half: /resume <task_id> is the
                 # production setter WebChatSession.task_id never had (see the
                 # field's comment in chat_runtime.py — "set by the web API"
@@ -1185,6 +1189,7 @@ async def chat_stream(
                                 side_raw = recv_task.result()
                             except WebSocketDisconnect:
                                 _ws_gone = True
+                                ide_bridge.unregister(rec.tenant_id, sid, websocket)
                                 await _cleanup_voice_forward()
                                 _detach_turn(_stream_task, tenant_id=rec.tenant_id,
                                              sid_fingerprint=rec.sid_fingerprint, sid=sid)
@@ -1212,6 +1217,11 @@ async def chat_stream(
                                         target_id=sid,
                                     )
                                 break
+                            # The assistant's own IDE tool runs INSIDE a turn: its answer (and a changed setting) arrive mid-turn.
+                            if side_msg.get("type") == "ide_result":
+                                ide_bridge.resolve(rec.tenant_id, sid, websocket, side_msg)
+                            elif side_msg.get("type") == "ide_hello":
+                                ide_bridge.register(rec.tenant_id, sid, websocket, side_msg.get("actions"), side_msg.get("host"), side_msg.get("window"))
                             if side_msg.get("type") == "ping":
                                 # Answer client heartbeats DURING a turn too.
                                 # This is the only server→client traffic while a
@@ -1249,6 +1259,11 @@ async def chat_stream(
                     _stream_task = None
             elif mtype == "ping":
                 await websocket.send_json({"type": "pong"})
+            elif mtype == "ide_hello":
+                # The IDE this chat is open in says which of its actions its person allows (corvinos.ide.control).
+                ide_bridge.register(rec.tenant_id, sid, websocket, msg.get("actions"), msg.get("host"), msg.get("window"))
+            elif mtype == "ide_result":
+                ide_bridge.resolve(rec.tenant_id, sid, websocket, msg)
             elif mtype == "cancel":
                 # Not this socket's turn. If the chat has a live turn started
                 # elsewhere (this tab before a reload, another tab) and this
@@ -1271,6 +1286,7 @@ async def chat_stream(
                 await websocket.send_json({"type": "error", "message": f"unknown type: {mtype!r}"})
     except WebSocketDisconnect:
         _ws_gone = True
+        ide_bridge.unregister(rec.tenant_id, sid, websocket)
         with contextlib.suppress(Exception):
             console_audit.action_performed(
                 tenant_id=rec.tenant_id,
@@ -1284,6 +1300,8 @@ async def chat_stream(
                      sid_fingerprint=rec.sid_fingerprint, sid=sid)
         await _maybe_snapshot_active_task()
         return
+    finally:
+        ide_bridge.unregister(rec.tenant_id, sid, websocket)      # whatever ended this socket (an error, too)
 
 # ── Task API (ADR-0080 M1) ──────────────────────────────────────────────
 

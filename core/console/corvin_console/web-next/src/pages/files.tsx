@@ -27,6 +27,8 @@ import {
 } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { Badge } from "@/components/ui/badge";
+import { HighlightedCode } from "@/components/highlighted-code";
+import { languageForPath } from "@/lib/code-languages";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 
@@ -198,7 +200,7 @@ function PreviewOverlay({ path, onClose }: { path: string; onClose: () => void }
           )}
           {data?.kind === "text" && (
             <pre className="whitespace-pre-wrap break-all font-mono text-xs text-foreground/80">
-              {data.content}
+              <HighlightedCode code={data.content ?? ""} language={languageForPath(path)} />
             </pre>
           )}
           {data?.kind === "binary" && (

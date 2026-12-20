@@ -11502,8 +11502,21 @@ def _try_edge_tts(text: str, lang: str = "de") -> Path | None:
         os.close(mp3_fd)
 
         async def _run() -> None:
-            communicate = _edge_tts_mod.Communicate(text, voice)
-            await asyncio.wait_for(communicate.save(mp3_path_str), timeout=15)
+            # Microsoft's host resets a share of the TLS handshakes at once while the next connect works (measured
+            # 2026-12-19: 4 of 15), so a dropped connection is tried again - inside the same 15 s. Anything else
+            # (offline, an HTTP answer, a timeout) goes to the next voice right away.
+            give_up_at = time.monotonic() + 15
+            for attempt in range(1, 5):
+                try:
+                    await asyncio.wait_for(_edge_tts_mod.Communicate(text, voice).save(mp3_path_str),
+                                           timeout=max(0.1, give_up_at - time.monotonic()))
+                    return
+                except Exception as e:  # noqa: BLE001
+                    cause = getattr(e, "os_error", None) or e
+                    dropped = isinstance(cause, ConnectionError) or type(e).__name__ == "ServerDisconnectedError"
+                    if attempt == 4 or not dropped or give_up_at - time.monotonic() < 2:
+                        raise
+                    await asyncio.sleep(0.15 * attempt)
 
         try:
             asyncio.run(_run())
@@ -12381,6 +12394,18 @@ def _new_session_model_summary(channel: str, chat_key: str) -> str:
 # renderable media is mirrored; raw Python/JSON data stays in artifacts/ only.
 _MIRROR_EXTS = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg",
                 ".pdf", ".html", ".csv", ".mp4", ".webm"}
+
+
+def _prefer_png_over_svg(files: list[Path]) -> list[Path]:
+    """Drop an ``x.svg`` whose ``x.png`` is attached in the same reply.
+
+    Messengers (Discord, WhatsApp, Telegram, Slack) do not show an SVG inline, so a
+    graphic written as both formats (the ``explain_visual`` tool, CONCEPT-0151) reaches
+    the chat as the picture, not as a file to download. A lone SVG is still attached;
+    the console and the IDE keep both files - they show the animated SVG."""
+    pngs = {(f.parent, f.stem.lower()) for f in files if f.suffix.lower() == ".png"}
+    return [f for f in files
+            if not (f.suffix.lower() == ".svg" and (f.parent, f.stem.lower()) in pngs)]
 
 
 def _mirror_new_artifacts(
@@ -14286,6 +14311,7 @@ def process_one(inbox_file: Path, settings: dict) -> None:
                 new_files.append(p)
         except OSError:
             continue  # file vanished between iterdir() and stat() — skip
+    new_files = _prefer_png_over_svg(new_files)
     if new_files:
         log(f"detected {len(new_files)} new output file(s): {[f.name for f in new_files]}")
 

@@ -75,6 +75,12 @@ function handlers() {
     http.post(`${B}/jobs`, async ({ request }) => { calls.jobs.push(await request.json()); return HttpResponse.json({ job_id: "job_new", status: "pending", created_at: "x" }); }),
   ];
 }
+// The CorvinTV settings are one window: open it, then the Styles group.
+async function openStyles() {
+  fireEvent.click(await screen.findByTestId("settings-open"));
+  fireEvent.click(await screen.findByTestId("styles-toggle"));
+}
+
 function renderIt(search = "") {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
   server.use(...handlers());
@@ -306,12 +312,12 @@ describe("import dialog", () => {
 describe("styles list and limits", () => {
   it("empty state, and import is disabled with the reason when the quota is full", async () => {
     renderIt();
-    fireEvent.click(await screen.findByTestId("styles-toggle"));
+    await openStyles();
     expect((await screen.findByTestId("styles-empty")).textContent).toMatch(/No styles yet/);
     cleanup();
     list = { ...LIST_EMPTY, styles: [SAVED, { ...SAVED, id: "sty_bbbbbbbb" }, { ...SAVED, id: "sty_cccccccc" }] };
     renderIt();
-    fireEvent.click(await screen.findByTestId("styles-toggle"));
+    await openStyles();
     await screen.findByTestId("styles-list");
     expect((screen.getByTestId("styles-import") as HTMLButtonElement).disabled).toBe(true);
     expect(screen.getByTestId("styles-quota").textContent).toMatch(/limit of 3 styles/);
@@ -322,7 +328,7 @@ describe("styles list and limits", () => {
   it("set as default PUTs the id; delete asks first and then calls DELETE", async () => {
     list = LIST_ONE;
     renderIt();
-    fireEvent.click(await screen.findByTestId("styles-toggle"));
+    await openStyles();
     const row = await screen.findByTestId("style-row-sty_aaaaaaaa");
     expect(row.textContent).toMatch(/From a \.pptx deck/);
     fireEvent.click(within(row).getByTestId("style-default-sty_aaaaaaaa"));
@@ -336,7 +342,7 @@ describe("styles list and limits", () => {
   it("a build without styles says so and offers no import", async () => {
     stylesStatus = 501;
     renderIt();
-    fireEvent.click(await screen.findByTestId("styles-toggle"));
+    await openStyles();
     expect((await screen.findByTestId("styles-unavailable")).textContent).toMatch(/not available on this installation/);
     expect((screen.getByTestId("styles-import") as HTMLButtonElement).disabled).toBe(true);
   });
@@ -412,7 +418,7 @@ describe("style editing parity with the server rules", () => {
   it("a damaged default is reported in the styles list", async () => {
     list = { ...LIST_ONE, default_style_error: "The default style is damaged; videos use the built-in look until you delete it or pick another." };
     renderIt();
-    fireEvent.click(await screen.findByTestId("styles-toggle"));
+    await openStyles();
     expect((await screen.findByTestId("styles-default-error")).textContent).toMatch(/damaged/);
   });
 });

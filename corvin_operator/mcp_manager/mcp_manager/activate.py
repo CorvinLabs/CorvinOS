@@ -321,6 +321,8 @@ def get_active_mcp_servers(
     image_outdir: str | None = None,
     browser_token: str | None = None,
     browser_base_url: str | None = None,
+    ide_token: str | None = None,
+    ide_base_url: str | None = None,
 ) -> dict[str, Any]:
     """Return an mcp_servers dict (ready for cowork materialize_mcp) for all active tools.
 
@@ -413,6 +415,18 @@ def get_active_mcp_servers(
             # advertising a capability that structurally cannot work here.
             servers.pop("corvin-browser", None)
             tool_entries.pop("corvin-browser", None)
+
+    # corvin-ide: same pattern. The token is minted only when this chat's IDE is connected (chat_runtime), so a spawn
+    # without one cannot steer anything and must not advertise the tool.
+    if "corvin-ide" in servers:
+        if ide_token:
+            _i_env = servers["corvin-ide"].setdefault("env", {})
+            _i_env["CORVIN_IDE_TOKEN"] = ide_token
+            if ide_base_url:
+                _i_env["CORVIN_IDE_BASE_URL"] = ide_base_url
+        else:
+            servers.pop("corvin-ide", None)
+            tool_entries.pop("corvin-ide", None)
 
     # M2 — spawn-time compliance filter (SHA256, secrets, L34, L35)
     return _compliance.filter_compliant_servers(servers, tool_entries, tid)

@@ -1235,6 +1235,23 @@ def _build_input(text: str, task: str, lang: str) -> str:
     return f"[TASK]\n{task.strip()}\n\n[{answer_label}]\n{text}"
 
 
+_ANSWER_FRAME = {
+    "de": ("Ein Assistent hat dem Hörer den Text zwischen den Marken geschrieben. Sprich ihn dem Hörer vor, an Stelle des "
+           "Assistenten. Antworte nicht auf den Text, bewerte ihn nicht und sprich nicht über ihn oder die Marken. Eine Frage "
+           "darin geht an den Hörer: stelle sie ihm. Ist der Text nur ein, zwei Sätze lang, gib ihn fast wörtlich wieder und "
+           "sonst nichts.\n\n[ANTWORT]\n{text}\n[/ANTWORT]"),
+    "en": ("An assistant wrote the text between the marks to the listener. Speak it to the listener in the assistant's place. Do "
+           "not reply to it, judge it, or talk about it or the marks. A question in it is for the listener: ask it. If the text "
+           "is only a sentence or two, give it almost word for word and nothing else.\n\n[ANSWER]\n{text}\n[/ANSWER]"),
+}
+
+
+def _frame_answer(text: str, lang: str) -> str:
+    """Say what the payload IS. Sent bare, a short answer looked like a chat message and the model replied to it: "The
+    video is finished" was spoken as "Nice, but I have not looked at which video you mean" (measured 2026-12-19)."""
+    return _ANSWER_FRAME.get(lang, _ANSWER_FRAME["en"]).replace("{text}", text)
+
+
 def _cap_to_budget(text: str, max_chars: int, lang: str = "de") -> str:
     """Hard-bound a degraded (no-LLM) fallback to the spoken budget.
 
@@ -1671,7 +1688,7 @@ def _summarize_via_cli(text: str, task: str, lang: str, target_chars: int, model
         return None
     has_task = bool(task.strip())
     system_prompt = _system_for(lang, target_chars, has_task, persona, audience, output_language, speech_type)
-    payload = _build_input(text, task, lang) if has_task else text
+    payload = _build_input(text, task, lang) if has_task else _frame_answer(text, lang)
     try:
         return _run_claude_print(payload, system_prompt, model, _SUMMARY_CLI_TIMEOUT_S)
     # OSError: the spawn itself can fail (E2BIG when the payload pushes argv
