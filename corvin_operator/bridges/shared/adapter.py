@@ -12396,6 +12396,18 @@ _MIRROR_EXTS = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg",
                 ".pdf", ".html", ".csv", ".mp4", ".webm"}
 
 
+def _prefer_png_over_svg(files: list[Path]) -> list[Path]:
+    """Drop an ``x.svg`` whose ``x.png`` is attached in the same reply.
+
+    Messengers (Discord, WhatsApp, Telegram, Slack) do not show an SVG inline, so a
+    graphic written as both formats (the ``explain_visual`` tool, CONCEPT-0151) reaches
+    the chat as the picture, not as a file to download. A lone SVG is still attached;
+    the console and the IDE keep both files - they show the animated SVG."""
+    pngs = {(f.parent, f.stem.lower()) for f in files if f.suffix.lower() == ".png"}
+    return [f for f in files
+            if not (f.suffix.lower() == ".svg" and (f.parent, f.stem.lower()) in pngs)]
+
+
 def _mirror_new_artifacts(
     artifacts_dir: Path, outputs_dir: Path, pre_artifacts: dict[str, float],
 ) -> list[str]:
@@ -14299,6 +14311,7 @@ def process_one(inbox_file: Path, settings: dict) -> None:
                 new_files.append(p)
         except OSError:
             continue  # file vanished between iterdir() and stat() — skip
+    new_files = _prefer_png_over_svg(new_files)
     if new_files:
         log(f"detected {len(new_files)} new output file(s): {[f.name for f in new_files]}")
 

@@ -1739,3 +1739,12 @@ is dropped rather than handed to the OS turn (drop on doubt).
 **Must NOT do:** fall back to the OS turn for a bound chat (suspended, failing or unreadable); call the cloud L44
 classifier for bound-chat text; let a handler choose the reply target; record bound-chat text or its hash in the
 ledger; name a specific app in this public code.
+
+## Reply attachments from `outputs/` (SVG/PNG pair, CONCEPT-0151, T-0653)
+
+A file the worker writes into the chat's `outputs/` during a turn is attached to the reply (new or changed since the
+pre-turn snapshot; links and entries resolving outside `outputs/` are skipped, R3-NEW-41). One exception, in
+`adapter.py::_prefer_png_over_svg`: an `x.svg` whose `x.png` is attached in the same reply is left out - messengers do
+not show SVG inline, so a graphic written in both formats (the explanatory-graphic tool of CONCEPT-0151) reaches the
+chat as the picture. A lone SVG is still attached. Console and IDE are unaffected (they show both). Test:
+`shared/tests/test_outputs_svg_png_pair.py` (through `process_one`).
