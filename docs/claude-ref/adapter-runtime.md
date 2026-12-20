@@ -1372,7 +1372,11 @@ sent, gated like a turn, `cli_spawned=False`. A turn `turn_recovery` re-runs aft
 recorded as the user's own words — the request as typed — with the marker `recovery: {attempt,
 of_turn}` on the user line (BGT-15, 2026-10-21); the `[Automatic restart: …]` prefix goes to the
 engine only and is never in the record or re-supplied. A pre-marker (v1) turn log's refusal is recognised by the tag every gate refusal starts with (`[house-rules]`, `[data-flow]`, `[egress]`, `[security]`). The streamed part of a cancelled answer is persisted, marked `[answer cancelled here]`. With `cel_cache_stable` on, the turn's message still reaches the ledger renderer (`ledger_prompt`), so an earlier unanswered message stays history (review R5-6). The worker is pointed at the generated view in the session workdir, never at `turns.jsonl` (which keeps a refused message's text for the chat window). The console's 50-chats-per-tenant cap still
-deletes the oldest chat whole — a retention rule that predates the ledger.
+deletes the oldest chat whole — a retention rule that predates the ledger. Since ADR-2363 (T-0649) the cap counts and
+evicts **main** chats only: a side chat (`kind: "side"`, `parent_sid`; the idea board of CONCEPT-0150, at most one per
+main chat, `POST /v1/console/chat/sessions {"kind": "side", "parent_sid": ...}`) is outside it and is deleted together
+with its main chat - on an explicit delete (the route answers `cascaded: [<side sid>]` and audits it as
+`chat.session.delete` with `trigger="cascade"`) and on an eviction. A main chat whose side chat runs a turn is not evicted.
 
 **Tool-card diffs (ADR-2241, 2026-10-09).** For an Edit / MultiEdit / Write the console
 streams `tool_use` with the tool-use `id`, then — when the tool actually RAN — a

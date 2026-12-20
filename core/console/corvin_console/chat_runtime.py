@@ -765,6 +765,10 @@ class WebChatSession:
     # re-ran the request and the user got the answer twice plus a second copy of
     # the background job.
     in_flight_answered: str = field(default="", repr=False)
+    # ADR-2363: "main" (every chat until then) or "side" (the idea board of a main chat, CONCEPT-0150);
+    # a side chat names its main chat in parent_sid. Persisted; a meta file without them is a main chat.
+    kind: str = "main"
+    parent_sid: str | None = None
 
     @property
     def chat_key(self) -> str:
@@ -1762,6 +1766,9 @@ def _session_from_meta(d: dict[str, Any], tenant_id: str) -> WebChatSession | No
             title=d.get("title", "") or "",
             turn_count=int(d.get("turn_count", 0)),
             workdir=Path(d.get("workdir") or _workdir(tenant_id, d["sid"])),
+            # ADR-2363: anything but a well-formed side chat is a main chat (older meta files carry neither field)
+            kind="side" if d.get("kind") == "side" and isinstance(d.get("parent_sid"), str) and d.get("parent_sid") else "main",
+            parent_sid=d["parent_sid"] if d.get("kind") == "side" and isinstance(d.get("parent_sid"), str) and d.get("parent_sid") else None,
         )
     except (KeyError, ValueError, TypeError):
         return None
@@ -1798,18 +1805,50 @@ def get_session(tenant_id: str, sid: str) -> WebChatSession | None:
     return _session_from_meta(meta, tenant_id)
 
 
-def create_session(tenant_id: str, title: str = "") -> WebChatSession:
+class SideChatParentError(ValueError):
+    """A side chat was requested for a parent that does not exist or is itself a side chat (ADR-2363)."""
+
+
+def side_session_of(tenant_id: str, parent_sid: str) -> WebChatSession | None:
+    """The side chat of a main chat, or None (ADR-2363: at most one)."""
+    for s in list_sessions(tenant_id):
+        if s.kind == "side" and s.parent_sid == parent_sid:
+            return s
+    return None
+
+
+def create_session(tenant_id: str, title: str = "", *, kind: str = "main",
+                   parent_sid: str | None = None) -> WebChatSession:
+    """Create a chat. ``kind="side"`` (ADR-2363) creates the side chat of the main chat ``parent_sid`` - or
+    returns the one it already has - and never counts against, or evicts under, the 50-chat cap."""
+    if kind == "side":
+        parent = get_session(tenant_id, parent_sid) if parent_sid else None
+        if parent is None or parent.kind != "main":
+            raise SideChatParentError("a side chat needs an existing main chat as its parent")
+        with _meta_update_lock_for(tenant_id):          # one side chat per main chat, also across both host processes
+            have = side_session_of(tenant_id, parent.sid)
+            if have is not None:
+                return have
+            return _new_session(tenant_id, title, kind="side", parent_sid=parent.sid)
+    if kind != "main":
+        raise ValueError(f"unknown chat kind: {kind!r}")
     existing = list_sessions(tenant_id)
-    if len(existing) >= _MAX_SESSIONS_PER_TENANT:
-        # Drop the oldest to keep the working set bounded — never a chat with
-        # a turn running right now (its last_active_at only moves when the
-        # turn ends, so a long first turn looked "oldest").
+    mains = [s for s in existing if s.kind == "main"]
+    if len(mains) >= _MAX_SESSIONS_PER_TENANT:
+        # Drop the oldest MAIN chat to keep the working set bounded (side chats are outside the cap and go
+        # with their main chat, ADR-2363) — never a chat with a turn running right now, in itself or in its
+        # side chat (its last_active_at only moves when the turn ends, so a long first turn looked "oldest").
         with _live_turns_guard:
             busy = {sid_ for (tid_, sid_) in _live_turns if tid_ == tenant_id}
-        idle = [s for s in existing if s.sid not in busy]
+        busy |= {s.parent_sid for s in existing if s.kind == "side" and s.sid in busy}
+        idle = [s for s in mains if s.sid not in busy]
         if idle:
             oldest = min(idle, key=lambda s: s.last_active_at)
             delete_session(tenant_id, oldest.sid)
+    return _new_session(tenant_id, title)
+
+
+def _new_session(tenant_id: str, title: str, *, kind: str = "main", parent_sid: str | None = None) -> WebChatSession:
     sid = secrets.token_urlsafe(_SID_BYTES)
     now = time.time()
     wd = _workdir(tenant_id, sid)
@@ -1821,6 +1860,8 @@ def create_session(tenant_id: str, title: str = "") -> WebChatSession:
         last_active_at=now,
         title=title.strip()[:_TITLE_MAX_CHARS],
         workdir=wd,
+        kind=kind,
+        parent_sid=parent_sid,
     )
     _save(sess)
     return sess
@@ -1985,7 +2026,18 @@ def cancel_live_turn(tenant_id: str, sid: str) -> bool:
     return bool(entries)
 
 
-def delete_session(tenant_id: str, sid: str) -> bool:
+def delete_session(tenant_id: str, sid: str, *, cascaded: list[str] | None = None) -> bool:
+    """Delete a chat whole. Deleting a main chat deletes its side chat too (ADR-2363: no orphans); the side
+    chat's sid is appended to ``cascaded`` when the caller passes a list (the route audits it)."""
+    sess = get_session(tenant_id, sid)
+    side = side_session_of(tenant_id, sid) if sess is not None and sess.kind == "main" else None
+    ok = _delete_one_session(tenant_id, sid)
+    if ok and side is not None and _delete_one_session(tenant_id, side.sid) and cascaded is not None:
+        cascaded.append(side.sid)
+    return ok
+
+
+def _delete_one_session(tenant_id: str, sid: str) -> bool:
     path = _meta_path(tenant_id, sid)
     with _meta_update_lock_for(tenant_id):
         if not path.exists():
@@ -2069,6 +2121,9 @@ def _save(sess: WebChatSession) -> None:
         "turn_count":      sess.turn_count,
         "workdir":         str(sess.workdir),
     }
+    if sess.kind == "side":                       # ADR-2363; a main chat's meta keeps its old shape
+        payload["kind"] = "side"
+        payload["parent_sid"] = sess.parent_sid
     _write_meta(_meta_path(sess.tenant_id, sess.sid), payload)
 
 

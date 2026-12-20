@@ -887,7 +887,8 @@ structurally excluded. The CLI transcript is NOT the record — auto-compaction 
   TTS/outbox); the console's `turns.jsonl` is its ledger. Lines are removed only by GDPR
   erasure (`L-session-ledger`, any identity key) — and, on the console, by an explicit
   delete of the chat (which also clears its CEL anchor store) or the pre-existing
-  50-chats-per-tenant cap (oldest chat, whole). `path_gate` denies writes to any
+  50-chats-per-tenant cap (oldest main chat, whole); a side chat (ADR-2363: one per main
+  chat, outside the cap) is removed together with its main chat. `path_gate` denies writes to any
   `session_ledger`/`.corvin-ledger`/`pending_notifications`/`cel_anchors` path and to the
   console's `web_chat/**/*.turns.jsonl` (also: any non-read command with such a path among
   its arguments — in-place editors, downloaders, archivers, `git -C` —, output options,
