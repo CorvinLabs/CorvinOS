@@ -501,7 +501,7 @@ def create_app() -> FastAPI:
         # (corvinos-serve) has no gateway, so its chat would never offer them. Idempotent and best-effort.
         try:
             import mcp_manager.seed_builtin as _seed_builtin  # type: ignore[import]
-            for _fn in ("ensure_imagegen_zero_config", "ensure_corvin_browser", "ensure_corvin_ide"):
+            for _fn in ("ensure_imagegen_zero_config", "ensure_corvin_browser", "ensure_corvin_ide", "ensure_explain_visual"):
                 try:
                     getattr(_seed_builtin, _fn)("_default")
                 except Exception:  # noqa: BLE001 - one failing seeder must not skip the rest
