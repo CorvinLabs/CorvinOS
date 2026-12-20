@@ -123,6 +123,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import uuid
@@ -1846,6 +1847,94 @@ def create_session(tenant_id: str, title: str = "", *, kind: str = "main",
             oldest = min(idle, key=lambda s: s.last_active_at)
             delete_session(tenant_id, oldest.sid)
     return _new_session(tenant_id, title)
+
+
+# ── The idea board of a chat (ADR-2364, T-0652) ─────────────────────────
+# A dot-file in the session workdir: removed with the chat (delete_session rmtree's the workdir, so delete and
+# erasure need no new path), invisible to the artifact scan (dot-files are skipped). Not an audit record: a worker
+# in that cwd could rewrite it, so every read validates and an invalid file reads as an empty board.
+BOARD_FILE = ".corvin-board.json"
+BOARD_MAX_BYTES = 256 * 1024
+BOARD_CARD_KINDS = ("note", "message", "drawing", "visual", "attachment")
+
+
+def empty_board() -> dict[str, Any]:
+    return {"version": 1, "cards": []}
+
+
+def read_board(sess: WebChatSession) -> dict[str, Any]:
+    """The session's board, or an empty one when there is none or it is not a valid v1 board. Never follows a
+    symlink (``O_NOFOLLOW``) and never reads more than the size limit."""
+    path = sess.workdir / BOARD_FILE
+    try:
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+    except OSError:
+        return empty_board()
+    try:
+        data = os.read(fd, BOARD_MAX_BYTES + 1)
+    finally:
+        os.close(fd)
+    if len(data) > BOARD_MAX_BYTES:
+        return empty_board()
+    try:
+        doc = json.loads(data.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return empty_board()
+    return doc if board_errors(doc) == [] else empty_board()
+
+
+def board_errors(doc: Any) -> list[str]:
+    """Every reason ``doc`` is not a valid v1 board (empty list = valid)."""
+    errs: list[str] = []
+    if not isinstance(doc, dict) or set(doc) != {"version", "cards"}:
+        return ["the board must be exactly {version, cards}"]
+    if doc.get("version") != 1:
+        errs.append("version must be 1")
+    cards = doc.get("cards")
+    if not isinstance(cards, list):
+        return errs + ["cards must be a list"]
+    seen: set[str] = set()
+    for i, c in enumerate(cards):
+        at = f"cards[{i}]"
+        if not isinstance(c, dict) or not set(c) <= {"id", "kind", "ref", "text", "order"} or not {"id", "kind", "order"} <= set(c):
+            errs.append(f"{at} must have id, kind, order and at most ref, text")
+            continue
+        if not isinstance(c["id"], str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", c["id"]) or c["id"] in seen:
+            errs.append(f"{at}.id is invalid or used twice")
+        else:
+            seen.add(c["id"])
+        if c["kind"] not in BOARD_CARD_KINDS:
+            errs.append(f"{at}.kind must be one of {', '.join(BOARD_CARD_KINDS)}")
+        if not isinstance(c["order"], int) or isinstance(c["order"], bool):
+            errs.append(f"{at}.order must be an integer")
+        if "ref" in c and (not isinstance(c["ref"], str) or len(c["ref"]) > 512 or c["ref"].startswith("/") or ".." in c["ref"].split("/")):
+            errs.append(f"{at}.ref must be a relative path or reference of at most 512 characters")
+        if "text" in c and (not isinstance(c["text"], str) or len(c["text"]) > 2000):
+            errs.append(f"{at}.text must be text of at most 2000 characters")
+    return errs
+
+
+def write_board(sess: WebChatSession, doc: dict[str, Any]) -> None:
+    """Atomically replace the board (temp file in the same directory, then ``os.replace``). Raises ValueError with
+    every error for an invalid board or one over the size limit; nothing is written then."""
+    errs = board_errors(doc)
+    data = (json.dumps(doc, ensure_ascii=False, sort_keys=True) + "\n").encode("utf-8")
+    if not errs and len(data) > BOARD_MAX_BYTES:
+        errs = [f"the board is larger than {BOARD_MAX_BYTES} bytes"]
+    if errs:
+        raise ValueError("; ".join(errs))
+    sess.workdir.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=".corvin-board.", suffix=".tmp", dir=str(sess.workdir))
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, sess.workdir / BOARD_FILE)       # replaces a planted link itself, never writes through it
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        raise
 
 
 def _new_session(tenant_id: str, title: str, *, kind: str = "main", parent_sid: str | None = None) -> WebChatSession:

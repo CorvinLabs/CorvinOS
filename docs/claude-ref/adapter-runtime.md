@@ -1377,6 +1377,11 @@ evicts **main** chats only: a side chat (`kind: "side"`, `parent_sid`; the idea 
 main chat, `POST /v1/console/chat/sessions {"kind": "side", "parent_sid": ...}`) is outside it and is deleted together
 with its main chat - on an explicit delete (the route answers `cascaded: [<side sid>]` and audits it as
 `chat.session.delete` with `trigger="cascade"`) and on an eviction. A main chat whose side chat runs a turn is not evicted.
+A chat's idea board (ADR-2364, T-0652) is the dot-file `.corvin-board.json` in its workdir, read and replaced through
+`GET|PUT /v1/console/chat/sessions/{sid}/board` (`{version: 1, cards: [{id, kind: note|message|drawing|visual|attachment,
+ref?, text? <= 2000, order}]}`, <= 256 KB, every error named at once, 422 leaves the stored board unchanged). Written via
+`mkstemp` + `os.replace`, read with `O_NOFOLLOW`; an invalid file reads as an empty board; the artifact scan skips it;
+it goes with the workdir on delete or erasure (no extra deletion path); audited as `chat.board.write`, never content.
 
 **Tool-card diffs (ADR-2241, 2026-10-09).** For an Edit / MultiEdit / Write the console
 streams `tool_use` with the tool-use `id`, then — when the tool actually RAN — a
