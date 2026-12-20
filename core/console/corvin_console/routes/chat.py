@@ -9,6 +9,9 @@ Endpoints
   POST   /v1/console/chat/sessions                 → create session
   DELETE /v1/console/chat/sessions/{sid}           → delete session
   POST   /v1/console/chat/sessions/{sid}/btw       → mid-stream /btw inject (ADR-2220)
+  GET    /v1/console/chat/sessions/{sid}/board     → the chat's idea board (ADR-2364)
+  PUT    /v1/console/chat/sessions/{sid}/board     → replace the idea board (ADR-2364)
+  (POST  /v1/console/chat/sessions takes kind="side" + parent_sid: the side chat of a main chat, ADR-2363)
   WS     /v1/console/chat/sessions/{sid}/stream    → bidirectional turn stream
 
 WebSocket protocol
@@ -337,6 +340,51 @@ async def send_btw_note(
     if body.client_id:
         out["client_id"] = body.client_id
     return out
+
+@router.get("/chat/sessions/{sid}/board")
+def get_chat_board(
+    sid: str,
+    rec: Annotated[session_auth.SessionRecord, Depends(require_session)],
+) -> dict[str, Any]:
+    """ADR-2364 (T-0652): the chat's idea board (an empty board when it has none or the file is not valid)."""
+    sess = chat_runtime.get_session(rec.tenant_id, sid)
+    if sess is None:
+        raise HTTPException(http_status.HTTP_404_NOT_FOUND, "session not found")
+    return {"ok": True, "sid": sid, "board": chat_runtime.read_board(sess)}
+
+
+@router.put("/chat/sessions/{sid}/board")
+async def put_chat_board(
+    sid: str,
+    request: Request,
+    rec: Annotated[session_auth.SessionRecord, Depends(require_csrf)],
+) -> dict[str, Any]:
+    """ADR-2364 (T-0652): replace the chat's idea board. The body is the board itself ({version: 1, cards: [...]});
+    an invalid board or one over 256 KB is refused (422) with every error and the stored board is unchanged.
+    Audited as ``chat.board.write`` - never a card's text or a file name."""
+    sess = chat_runtime.get_session(rec.tenant_id, sid)
+    if sess is None:
+        raise HTTPException(http_status.HTTP_404_NOT_FOUND, "session not found")
+    raw = await request.body()
+    if len(raw) > chat_runtime.BOARD_MAX_BYTES:
+        raise HTTPException(422, f"the board is larger than {chat_runtime.BOARD_MAX_BYTES} bytes")
+    try:
+        doc = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        raise HTTPException(422, "the board is not JSON") from None
+    try:
+        await asyncio.to_thread(chat_runtime.write_board, sess, doc)
+    except ValueError as e:
+        raise HTTPException(422, str(e)) from None
+    console_audit.action_performed(
+        tenant_id=rec.tenant_id,
+        sid_fingerprint=rec.sid_fingerprint,
+        action="chat.board.write",
+        target_kind="chat",
+        target_id=sid,
+    )
+    return {"ok": True, "sid": sid, "cards": len(doc["cards"])}
+
 
 @router.get("/chat/sessions/{sid}/turns")
 def get_chat_turns(
