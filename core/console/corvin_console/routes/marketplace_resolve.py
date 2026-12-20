@@ -267,6 +267,7 @@ def record_from_manifest(manifest: dict, *, plugin_dir: Path) -> "PluginRecord":
     """
     plugin_id = str(manifest["plugin_id"])
     origin, _source = _bootstrap.origin_for_plugin_dir(plugin_dir)
+    ide_surface, surface_loops = _declared_ide_surface(manifest, plugin_dir)
     return PluginRecord(
         plugin_id=plugin_id,
         version=str(manifest.get("version", "0.0.0")),
@@ -294,11 +295,33 @@ def record_from_manifest(manifest: dict, *, plugin_dir: Path) -> "PluginRecord":
         console_panel=dict(manifest["console_panel"]) if isinstance(manifest.get("console_panel"), dict) else None,
         # Learning loops the plugin declares (ADR-0906): only entries that pass the schema reach the
         # registry, so a malformed declaration costs the plugin its loop, never the install.
-        learning_loops=_declared_learning_loops(manifest),
+        learning_loops=_declared_learning_loops(manifest) or surface_loops,
         # The chat the plugin owns (ADR-2333 app-bound channel), validated against
         # the plugin directory; an invalid declaration costs the channel, never the install.
         bridge_channel=_declared_bridge_channel(manifest, plugin_dir),
+        # The plugin's own IDE window (ADR-2365): the manifest's `ide_surface`, or - for a `surface` plugin - the
+        # window of its corvin.surface file (ADR-2366). PluginLifecycle.install validates it against the origin.
+        ide_surface=ide_surface,
     )
+
+
+def _declared_ide_surface(manifest: dict, plugin_dir: Path) -> tuple:
+    """``(ide_surface, learning_loops_for_it)``. A ``surface`` plugin's file goes through the same checker as a
+    file import; a refused file refuses the install (raised: the caller reports "invalid manifest")."""
+    if str(manifest.get("plugin_type") or "") != "surface":
+        decl = manifest.get("ide_surface")
+        return (dict(decl) if isinstance(decl, dict) else None), []
+    from corvin_plugins import surface_pack  # noqa: PLC0415
+
+    name = str(manifest.get("surface_file") or "")
+    path = (plugin_dir / name).resolve()
+    if not name.endswith(surface_pack.FILE_SUFFIX) or path.parent != plugin_dir.resolve() or not path.is_file():
+        raise ValueError(f"a surface plugin names its *{surface_pack.FILE_SUFFIX} file in surface_file")
+    doc, errors, _sha = surface_pack.check(path.read_bytes())
+    if doc is None:
+        raise ValueError("the corvin.surface file was refused: " + "; ".join(errors[:5]))
+    record = surface_pack.record_from_pack(doc, plugin_id=str(manifest["plugin_id"]))
+    return record.ide_surface, record.learning_loops
 
 
 def _declared_bridge_channel(manifest: dict, plugin_dir: Path) -> dict | None:
