@@ -28,8 +28,12 @@ import urllib.parse
 from pathlib import Path
 
 import httpx
-from mcp.server.fastmcp import FastMCP
-from mcp.server.fastmcp.utilities.types import Image
+try:
+    from mcp.server.fastmcp import FastMCP
+    from mcp.server.fastmcp.utilities.types import Image
+except ImportError:  # mcp 2.x renamed FastMCP to MCPServer (the installed runtime carries mcp 2.4; the server died at import)
+    from mcp.server.mcpserver import MCPServer as FastMCP  # type: ignore
+    from mcp.server.mcpserver.utilities.types import Image  # type: ignore
 
 _HERE = Path(__file__).resolve().parent
 _BRIDGES_SHARED = _HERE.parents[2] / "bridges" / "shared"

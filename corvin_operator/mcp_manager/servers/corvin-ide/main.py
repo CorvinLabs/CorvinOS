@@ -12,7 +12,10 @@ import os
 from typing import Any
 
 import httpx
-from mcp.server.fastmcp import FastMCP
+try:
+    from mcp.server.fastmcp import FastMCP
+except ImportError:  # mcp 2.x renamed FastMCP to MCPServer (the installed runtime carries mcp 2.4; the server died at import)
+    from mcp.server.mcpserver import MCPServer as FastMCP  # type: ignore
 
 _HTTP_TIMEOUT = 170.0  # the IDE may park an approval prompt for its person (console waits up to 150 s)
 _DEFAULT_BASE_URL = "http://127.0.0.1:8765"
