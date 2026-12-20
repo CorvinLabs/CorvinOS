@@ -341,4 +341,6 @@ KNOWN_PLUGIN_TYPES: frozenset[str] = frozenset({
     "web_surface",           # UI  — WebSurface (Console is the first instance)
     # ADR-0599 (CEL/TDE context-selection seam)
     "context_retriever",     # CEL/TDE — ContextRetriever (ADR-0599)
+    # ADR-2366 (a shared IDE window, data only: no code, no on_load - its whole content is its ide_surface)
+    "surface",               # IDE — a corvin.surface v1 window (CONCEPT-0152)
 })

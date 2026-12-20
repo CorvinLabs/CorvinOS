@@ -2034,6 +2034,38 @@ Audit events: `plugin.installed`, `plugin.enabled`, `plugin.enable_denied`,
 `plugin.uninstalled` — all real, hash-chained, and `config_changed` records
 **key names only** (setting values can contain a webhook URL or an account id).
 
+### A plugin's own IDE window (`ide_surface`, ADR-2365) and sharing it (`corvin.surface` v1, ADR-2366)
+
+The fourth surface a plugin declares, next to `console_panel`, `learning_loops` and `bridge_channel`
+(CONCEPT-0152). `PluginRecord.ide_surface` holds the declaration normalised by
+`corvin_plugins/ide_surface.py::validate` (protocol 1: `title`, `places` `slot|tab|chat_tool`, `content`
+`spec` (closed vocabulary: heading, markdown, text, list, table, field, button, image, status, tool) or `tool`
+(a host tool by name, today `sketch`), `actions` `chat_prompt|none` with input schemas, `ide_actions` bounded by
+`origin` (community: read/layout only), `context`, `learning_loop` = one of the plugin's own loops). `frame` is
+refused in protocol 1. `PluginLifecycle.install` validates it (`_checked_ide_surface`): an invalid one is
+dropped and audited `plugin.ide_surface.rejected` with a reason code - the install goes on.
+`_sync_ide_surface` records `plugin.ide_surface.{enabled,disabled,unregistered}`. There is no separate surface
+registry: `GET /v1/console/ide/surfaces` derives the list from the tenant registry (enabled records with a window).
+
+`POST /v1/console/ide/surfaces/{plugin_id}/invoke` runs one declared action: input checked against its schema,
+`console.action_performed(action="ide.surface.invoke")` written with `strict=True` **before** anything else (no
+record, no action), then a `skill_executed` learning event for the window's loop (`EventStore.write_event`,
+chain first; skill `surface.<plugin_id>` or the loop's `owner_skill`; ids only), then the result - for
+`chat_prompt` the filled prompt (values cannot leave their slot; a drawing is summarised, never stored), which
+the IDE puts in the chat composer for the person to send. The run is rated through the existing
+`POST /v1/console/skills/{skill}/rating` (ADR-0534 gate, `task_id` = `run_id`).
+
+Sharing: `corvin_plugins/surface_pack.py` checks a `*.corvin-surface.json` file (`format: corvin.surface`,
+`version: 1`, `surface`, `requires`, `provenance`, `integrity.sha256` over the canonical JSON without that block;
+256 KB; data only - `frame` and change/danger IDE actions refused; bundled `skills` are refused by this importer
+for now). `POST /v1/console/ide/surfaces/import` `{file, mode: preview}` shows what the window shows, does and asks
+for with its hash; `{mode: confirm, sha256}` installs exactly that hash as plugin type `surface` (`community`,
+`installed`, local, no egress, no code) and enables it - the confirmation is the consent. A newer file with the
+same id replaces the previous `surface` plugin. `GET /v1/console/ide/surfaces/{plugin_id}/export` returns the
+canonical file (no settings, grades or tenant data). Audit: `plugin.ide_surface.{imported,import_refused,exported}`,
+never content. Test: `core/console/tests/test_ide_surface_sketch_e2e.py` (the sketch window: import on install A,
+export to disk, import on install B, invoke, audit before the learning run, rating counted; refusals).
+
 ### App-bound channels (`bridge_channel`, ADR-2333)
 
 A plugin may own one messaging chat: its messages go to the plugin's handler and

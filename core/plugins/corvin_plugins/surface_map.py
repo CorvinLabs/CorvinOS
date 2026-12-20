@@ -107,6 +107,20 @@ SURFACES: tuple[ExtensionSurface, ...] = (
         ),
     ),
     ExtensionSurface(
+        plugin_type="surface",
+        # No code and no registry: a surface plugin (ADR-2366) is a record whose whole content is its
+        # ide_surface declaration. The console finds enabled records by plugin_id and lists / invokes them.
+        ctx_handle="plugin_id",
+        provider_module=None,
+        template=None,
+        consumed_by="core/console/corvin_console/routes/ide_surfaces.py",
+        dead_reason=None,
+        invariant=(
+            "Data only: a surface plugin carries no class_path and no code; its window is a closed spec or a "
+            "host tool, and its actions run in the console (audited before acting), never in the IDE."
+        ),
+    ),
+    ExtensionSurface(
         plugin_type="summary_provider",
         ctx_handle="summary_registry",
         provider_module="summary_provider",

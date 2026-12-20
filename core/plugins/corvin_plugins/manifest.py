@@ -456,6 +456,12 @@ class PluginRecord:
     #: is not broken by a plugin that declares no channel.
     bridge_channel: Optional[Dict[str, Any]] = None
 
+    #: The plugin's own IDE window (ADR-2365, CONCEPT-0152): the declaration ``ide_surface.validate`` normalised,
+    #: copied here at install like ``console_panel``. ``PluginLifecycle`` validates it on install (an invalid one is
+    #: dropped and audited, never the install) and records its enable/disable/uninstall; the console lists it for
+    #: the IDE host (``routes/ide_surfaces.py``). Persisted only when set (older readers reject unknown keys).
+    ide_surface: Optional[Dict[str, Any]] = None
+
     def __post_init__(self) -> None:
         if self.plugin_type not in KNOWN_PLUGIN_TYPES:
             raise UnknownPluginType(
@@ -569,6 +575,8 @@ class PluginRecord:
             data["learning_loops"] = [dict(loop) for loop in self.learning_loops]
         if self.bridge_channel is not None:
             data["bridge_channel"] = dict(self.bridge_channel)
+        if self.ide_surface is not None:
+            data["ide_surface"] = dict(self.ide_surface)
         return data
 
     @classmethod
@@ -640,6 +648,8 @@ class PluginRecord:
                                 if isinstance(loop, dict)],
                 bridge_channel=(dict(data["bridge_channel"])
                                 if isinstance(data.get("bridge_channel"), dict) else None),
+                ide_surface=(dict(data["ide_surface"])
+                             if isinstance(data.get("ide_surface"), dict) else None),
             )
         except KeyError as exc:
             raise PluginError(f"registry record missing required field {exc}") from exc

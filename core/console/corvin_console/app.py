@@ -193,6 +193,8 @@ from .routes import (
     browser as browser_route,
     # IDE control: the assistant steers the IDE its chat is open in (loopback, per-turn token only)
     ide as ide_route,
+    # ADR-2365/2366: plugins' own IDE windows and their sharing as corvin.surface files
+    ide_surfaces as ide_surfaces_route,
     # Local instance stats (no remote API)
     local_stats as local_stats_route,
     # ADR-0212 — Ecosystem Feature Telemetry
@@ -543,6 +545,7 @@ router.include_router(aco_route.router, tags=["console-aco"])
 router.include_router(healing_config_route.router, tags=["console-healing-config"])
 router.include_router(browser_route.router, tags=["console-browser"])
 router.include_router(ide_route.router, tags=["console-ide"])
+router.include_router(ide_surfaces_route.router, tags=["console-ide-surfaces"])
 router.include_router(local_stats_route.router, tags=["console-local-stats"])
 # ADR-0245 — Live Model Discovery (model registry + live fetch)
 router.include_router(models_route.router, tags=["console-models"])

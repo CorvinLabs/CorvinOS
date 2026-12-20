@@ -383,6 +383,8 @@ def test_the_unconsumed_set_is_recorded_not_incidental():
         # ADR-0356/0365: the Console's routes/capabilities.py asks the registry
         # for loaded web_surface plugins and calls spa_dist_dir() on them.
         "web_surface",
+        # ADR-2366: routes/ide_surfaces.py lists and invokes enabled surface records by plugin_id.
+        "surface",
     }
 
 

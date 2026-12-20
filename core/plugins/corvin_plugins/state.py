@@ -718,6 +718,10 @@ class PluginLifecycle:
         settings = record.settings or validator.defaults()
         validator.validate(settings)
 
+        # The plugin's own IDE window (ADR-2365): validated against its origin and its own learning loops. An
+        # invalid declaration costs the window, never the install, and the reason is recorded (no content).
+        record = self._checked_ide_surface(record)
+
         stored = PluginRecord.from_dict(
             {
                 **record.to_dict(),
@@ -831,6 +835,7 @@ class PluginLifecycle:
             tenant_id=self.tenant_id,
         )
         self._sync_console_panel(enabled, "enable")
+        self._sync_ide_surface(enabled, "enable")
         return enabled
 
     def _assert_flow_declarations(self, record: PluginRecord) -> None:
@@ -923,6 +928,44 @@ class PluginLifecycle:
                 "hot-load of %r failed (%s)", record.plugin_id, type(exc).__name__
             )
             return False
+
+    def _checked_ide_surface(self, record: PluginRecord) -> PluginRecord:
+        """``record`` with its ``ide_surface`` normalised, or without it when it does not validate (ADR-2365)."""
+        decl = record.ide_surface
+        if decl is None:
+            return record
+        from . import ide_surface as _ide_surface  # noqa: PLC0415
+
+        loop_ids = [str(loop.get("id")) for loop in (record.learning_loops or []) if isinstance(loop, dict)]
+        reason = ""
+        if record.boot_layer not in (BootLayer.BUNDLED, BootLayer.INSTALLED):
+            reason = "boot_layer"
+            norm = None
+        else:
+            norm, errors = _ide_surface.validate(decl, origin=record.origin.value, loop_ids=loop_ids)
+            if norm is None:
+                reason = "invalid_declaration"
+                log.warning("plugin %s: ide_surface dropped: %s", record.plugin_id, "; ".join(errors)[:500])
+        if norm is None:
+            _audit("plugin.ide_surface.rejected",
+                   {"plugin_id": record.full_id, "reason": reason, "origin": record.origin.value},
+                   tenant_id=self.tenant_id)
+            return replace(record, ide_surface=None)
+        _audit("plugin.ide_surface.registered",
+               {"plugin_id": record.full_id, "places": ",".join(norm["places"]),
+                "content_kind": norm["content"]["kind"], "protocol": norm["protocol"]},
+               tenant_id=self.tenant_id)
+        return replace(record, ide_surface=norm)
+
+    def _sync_ide_surface(self, record: PluginRecord, action: str) -> None:
+        """Record that a plugin's IDE window became visible / hidden / gone with the plugin (ADR-2365). The list the
+        IDE host reads is derived from the registry itself (``routes/ide_surfaces.py``), so there is nothing else
+        to keep in step - no second registry. Best-effort like ``_sync_console_panel``."""
+        if not record.ide_surface:
+            return
+        event = {"enable": "enabled", "disable": "disabled", "uninstall": "unregistered"}.get(action)
+        if event:
+            _audit(f"plugin.ide_surface.{event}", {"plugin_id": record.full_id}, tenant_id=self.tenant_id)
 
     def _sync_console_panel(self, record: PluginRecord, action: str) -> None:
         """Reflect an enable/disable/uninstall transition onto the plugin's
@@ -1180,6 +1223,7 @@ class PluginLifecycle:
         )
         if old.enabled:
             self._sync_console_panel(upgraded, "enable")
+            self._sync_ide_surface(upgraded, "enable")
         return upgraded, {
             "from_version": old.version,
             "to_version": upgraded.version,
@@ -1284,6 +1328,7 @@ class PluginLifecycle:
             "plugin.disabled", {"plugin_id": disabled.full_id}, tenant_id=self.tenant_id
         )
         self._sync_console_panel(disabled, "disable")
+        self._sync_ide_surface(disabled, "disable")
         return disabled
 
     def uninstall(self, plugin_id: str, *, purge_state: bool = True) -> None:
@@ -1334,6 +1379,7 @@ class PluginLifecycle:
             tenant_id=self.tenant_id,
         )
         self._sync_console_panel(record, "uninstall")
+        self._sync_ide_surface(record, "uninstall")
 
 
 # ── App-bound channels (ADR-2333) ───────────────────────────────────────────
