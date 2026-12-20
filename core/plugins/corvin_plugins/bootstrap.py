@@ -1324,6 +1324,11 @@ def bootstrap_builtin(
                 "declaration wins; discovery skips it", plugin_id,
             )
             continue
+        if str(manifest.get("plugin_type") or "") == "surface":
+            # ADR-2366: a surface plugin is data (an IDE window), not code - there is nothing to load at boot. It
+            # becomes a tenant record through the Marketplace install or a file import, never through discovery.
+            log.debug("builtin %r is a surface plugin (data only) — not loaded at boot", plugin_id)
+            continue
 
         # ADR-0247 gate — a manifest that does not validate is NOT loaded.
         report = validate_manifest_file(manifest_path)

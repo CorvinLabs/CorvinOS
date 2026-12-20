@@ -238,7 +238,10 @@ async def import_surface(body: ImportIn, rec: Annotated[Any, Depends(require_csr
         if old.plugin_type != "surface":
             await asyncio.to_thread(_refused, rec, "id_taken", body.source)
             raise HTTPException(http_status.HTTP_409_CONFLICT, "a plugin with this id exists and is not a shared window")
-        await asyncio.to_thread(lifecycle.uninstall, record.plugin_id)   # an update replaces the previous version
+        # an update replaces the previous version: the lifecycle uninstalls only a disabled record
+        if old.enabled:
+            await asyncio.to_thread(lifecycle.disable, record.plugin_id)
+        await asyncio.to_thread(lifecycle.uninstall, record.plugin_id)
     try:
         stored = await asyncio.to_thread(lifecycle.install, record, installed_by="console")
         if not stored.ide_surface:   # the lifecycle's own check refused what the file check accepted: never half-install

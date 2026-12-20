@@ -170,6 +170,24 @@ class SketchWindowSharingE2E(unittest.TestCase):
             self.assertIn(ev, a_chain)
         self.assertNotIn("Draw what you mean", a_chain, "no window text in the audit chain")
 
+    def test_importing_a_newer_file_replaces_the_installed_window(self):
+        """An update (same surface.id, new hash) is shown as one in the preview and replaces the enabled window."""
+        shipped = json.loads(SKETCH_FILE.read_text(encoding="utf-8"))
+        _p, conf = self._import("a", shipped)
+        self.assertEqual(conf.status_code, 200, conf.text)
+        from corvin_plugins import surface_pack
+        newer = json.loads(json.dumps(shipped))
+        newer["surface"]["title"] = "Sketch an idea (v2)"
+        newer.pop("integrity")
+        newer["integrity"] = {"sha256": surface_pack.digest(newer)}
+        prev, conf2 = self._import("a", newer)
+        self.assertEqual(prev["update_of"], "1.0.0", "the preview says it replaces the installed version")
+        self.assertEqual(conf2.status_code, 200, conf2.text)
+        self.assertTrue(conf2.json()["updated"])
+        a = self._on("a")
+        listed = a.get("/v1/console/ide/surfaces").json()["surfaces"]
+        self.assertEqual([(s["plugin_id"], s["title"]) for s in listed], [("surface-sketch_window", "Sketch an idea (v2)")])
+
     def test_sharing_refusals(self):
         shipped = json.loads(SKETCH_FILE.read_text(encoding="utf-8"))
         # a confirm with another hash than the preview installs nothing
