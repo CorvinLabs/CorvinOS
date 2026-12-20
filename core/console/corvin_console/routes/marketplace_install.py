@@ -47,6 +47,7 @@ Security contract:
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import re
 import threading
@@ -464,6 +465,20 @@ def _run_install(
         return _fail(str(exc))
     except Exception as exc:  # noqa: BLE001 - mapped to a failed job
         return _fail(f"install failed: {type(exc).__name__}")
+
+    if record.plugin_type == "surface":
+        # ADR-2366: a shared window installed from the Marketplace is recorded like a file import (source marketplace)
+        try:
+            from corvin_plugins import surface_pack as _surface_pack  # noqa: PLC0415
+            from corvin_plugins.state import _audit as _plugin_audit  # noqa: PLC0415
+
+            _sha = _surface_pack.digest(json.loads(
+                (plugin_dir / str(manifest.get("surface_file"))).read_text(encoding="utf-8")))
+            _plugin_audit("plugin.ide_surface.imported",
+                          {"plugin_id": record.full_id, "sha256": _sha, "source": "marketplace"},
+                          tenant_id=rec.tenant_id)
+        except Exception:  # noqa: BLE001 - the install happened; the extra record is best-effort like the panel sync
+            pass
 
     # A bare install intentionally leaves the record disabled (ADR-0124 Inv. 6: enable
     # is its own audited, hot-loading step — never implicit in install). A caller that

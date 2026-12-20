@@ -2066,6 +2066,14 @@ canonical file (no settings, grades or tenant data). Audit: `plugin.ide_surface.
 never content. Test: `core/console/tests/test_ide_surface_sketch_e2e.py` (the sketch window: import on install A,
 export to disk, import on install B, invoke, audit before the learning run, rating counted; refusals).
 
+From the Marketplace (T-0662): a directory whose `plugin.yaml` says `plugin_type: surface` and names its file in
+`surface_file` (a manifest-only key) installs through the normal Marketplace install - no `src/`, no class_path.
+`marketplace_resolve.record_from_manifest` runs the same `surface_pack.check` as a file import (a refused file
+refuses the install: "invalid manifest") and takes the window and its learning loop from the file; the installer
+records `plugin.ide_surface.imported` with `source: marketplace`. Any other plugin may declare `ide_surface`
+directly in its `plugin.yaml`. Example: Corvin-Marketplace `plugins/buildin/integration/sketch_window/`. Test:
+`core/console/tests/test_surface_marketplace_install_e2e.py`.
+
 ### App-bound channels (`bridge_channel`, ADR-2333)
 
 A plugin may own one messaging chat: its messages go to the plugin's handler and

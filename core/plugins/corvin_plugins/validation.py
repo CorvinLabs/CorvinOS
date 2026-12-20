@@ -93,6 +93,8 @@ _MANIFEST_ONLY_KEYS: frozenset[str] = frozenset({
     "capabilities_note",
     "infrastructure_plugin",
     "orchestration_support",
+    # ADR-2366: a `surface` plugin names its corvin.surface file; the record gets the file's window, not the name.
+    "surface_file",
 })
 
 
