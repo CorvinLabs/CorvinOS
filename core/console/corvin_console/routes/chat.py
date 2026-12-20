@@ -142,6 +142,9 @@ def _project(sess: chat_runtime.WebChatSession) -> dict[str, Any]:
         "last_active_at":  sess.last_active_at,
         "turn_count":      sess.turn_count,
         "has_workdir":     sess.workdir is not None,
+        # ADR-2363: "main" or "side" (the idea board of the main chat parent_sid)
+        "kind":            sess.kind,
+        "parent_sid":      sess.parent_sid,
     }
 
 
@@ -199,6 +202,9 @@ def list_chat_sessions(
 class CreateSessionRequest(BaseModel):
     title:         str = Field("", max_length=120)
     re_auth_token: str | None = None  # Optional — sessions are cheap, no PIN required.
+    # ADR-2363: a side chat (the idea board of the main chat parent_sid) - one per main chat, outside the 50-chat cap
+    kind:          Literal["main", "side"] = "main"
+    parent_sid:    str | None = Field(default=None, min_length=8, max_length=64, pattern=r"^[A-Za-z0-9_-]+$")
     model_config = {"extra": "forbid"}
 
 @router.post("/chat/sessions")
@@ -206,13 +212,24 @@ def create_chat_session(
     body: CreateSessionRequest,
     rec: Annotated[session_auth.SessionRecord, Depends(require_csrf)],
 ) -> dict[str, Any]:
-    sess = chat_runtime.create_session(rec.tenant_id, title=body.title or "")
+    if body.kind == "main" and body.parent_sid:
+        raise HTTPException(http_status.HTTP_422_UNPROCESSABLE_ENTITY, "parent_sid is only for a side chat")
+    if body.kind == "side":
+        existing = chat_runtime.side_session_of(rec.tenant_id, body.parent_sid) if body.parent_sid else None
+        if existing is not None:
+            return {"ok": True, "session": _project(existing), "existing": True}
+    try:
+        sess = chat_runtime.create_session(rec.tenant_id, title=body.title or "", kind=body.kind,
+                                           parent_sid=body.parent_sid)
+    except chat_runtime.SideChatParentError as e:
+        raise HTTPException(http_status.HTTP_404_NOT_FOUND, str(e)) from None
     console_audit.action_performed(
         tenant_id=rec.tenant_id,
         sid_fingerprint=rec.sid_fingerprint,
         action="chat.session.create",
         target_kind="chat_session",
         target_id=sess.sid,
+        **({"trigger": "side"} if sess.kind == "side" else {}),
     )
     return {"ok": True, "session": _project(sess)}
 
@@ -221,17 +238,20 @@ def delete_chat_session(
     sid: str,
     rec: Annotated[session_auth.SessionRecord, Depends(require_csrf)],
 ) -> dict[str, Any]:
-    if not chat_runtime.delete_session(rec.tenant_id, sid):
+    cascaded: list[str] = []
+    if not chat_runtime.delete_session(rec.tenant_id, sid, cascaded=cascaded):
         raise HTTPException(http_status.HTTP_404_NOT_FOUND, "session not found")
-    followup_grading.forget_chat(rec.tenant_id, f"web:{sid}")
-    console_audit.action_performed(
-        tenant_id=rec.tenant_id,
-        sid_fingerprint=rec.sid_fingerprint,
-        action="chat.session.delete",
-        target_kind="chat_session",
-        target_id=sid,
-    )
-    return {"ok": True, "sid": sid}
+    for gone in [sid, *cascaded]:            # ADR-2363: a main chat's side chat goes with it, recorded like any delete
+        followup_grading.forget_chat(rec.tenant_id, f"web:{gone}")
+        console_audit.action_performed(
+            tenant_id=rec.tenant_id,
+            sid_fingerprint=rec.sid_fingerprint,
+            action="chat.session.delete",
+            target_kind="chat_session",
+            target_id=gone,
+            **({"trigger": "cascade"} if gone != sid else {}),
+        )
+    return {"ok": True, "sid": sid, "cascaded": cascaded}
 
 class RenameSessionRequest(BaseModel):
     title: str = Field("", max_length=120)
