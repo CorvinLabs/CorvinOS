@@ -163,6 +163,9 @@ def test_the_route_never_lists_elements_for_a_sensitive_panel_and_drops_malforme
     ('<input data-ide-el={id} data-ide-kind="field" data-ide-label="X" />', "literal string"),
     ('<input data-ide-el="workflows.a" data-ide-kind="field" data-ide-label="X" /><b data-ide-el="workflows.a" data-ide-kind="field" data-ide-label="Y" />', "declared twice"),
     ('<input data-ide-el="nopanel.a" data-ide-kind="field" data-ide-label="X" />', "no console panel"),
+    ('<input {...props} data-ide-el="workflows.a" data-ide-kind="field" data-ide-label="X" />', "spread props"),
+    ('<button data-ide-el="api-keys.reveal" data-ide-kind="button" data-ide-label="Reveal" />', "sensitive or the chat"),
+    ('<button data-ide-el="chat.send" data-ide-kind="button" data-ide-label="Send" />', "sensitive or the chat"),
     ('<input data-ide-el="workflows.a" data-ide-kind="link" data-ide-label="X" />', "field\\\" or \\\"button"),
 ])
 def test_a_bad_marker_fails_the_build(tmp_path, bad, message):
@@ -171,6 +174,6 @@ def test_a_bad_marker_fails_the_build(tmp_path, bad, message):
         pytest.skip("node + the console's node_modules are needed")
     (tmp_path / "x.tsx").write_text(f"export const X = () => (<div>{bad}</div>);\n", encoding="utf-8")
     out = subprocess.run([node, "--input-type=module", "-e",
-                          "const m = await import(process.argv[1]); try { m.readElements(process.argv[2], new Set(['workflows'])); console.log('NO ERROR'); } catch (e) { console.log(e.message); }",
+                          "const m = await import(process.argv[1]); try { m.readElements(process.argv[2], new Set(['workflows', 'api-keys', 'chat'])); console.log('NO ERROR'); } catch (e) { console.log(e.message); }",
                           str(_WEB / "vite-panel-catalog.mjs"), str(tmp_path)], capture_output=True, text=True, timeout=60, check=True)
     assert "NO ERROR" not in out.stdout and message.replace('\\"', '"').replace("\\", "") in out.stdout, out.stdout
