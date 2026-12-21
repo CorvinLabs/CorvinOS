@@ -172,6 +172,8 @@ def preview(doc: Dict[str, Any], sha256: str) -> Dict[str, Any]:
         "actions": [{"id": a["id"], "kind": a["kind"], "label": a.get("label"), "template": a.get("template")}
                     for a in s["actions"]],
         "context": s["context"], "ide_actions": s["ide_actions"], "learning_loop": s.get("learning_loop"),
+        # ADR-2367: whether Corvin may operate its fields and buttons (each change asked in VS Code), said before installing
+        "agent_control": s.get("agent_control", True),
         "provenance": doc.get("provenance") or {}, "requires": doc.get("requires") or {},
     }
 

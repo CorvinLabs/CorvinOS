@@ -59,6 +59,14 @@ def ide_run(action: str, args: dict | None = None) -> str:
     Arrange: file.open {path, line?, col?, endLine?}; view.show {view: explorer|search|git|debug|extensions|problems|terminal|output|chat|decision};
     layout.sidebar {side: left|right, open?}; layout.panel {open?}; decision.layout {to: tab|window|dock};
     browser.watch (shows your corvin-browser session live in the IDE; it also opens by itself when you use that browser).
+    Plugin windows: surface.open {plugin, place?}; surface.focus {plugin}; surface.close {plugin}.
+    Inside an OPEN plugin window, declared elements only (ADR-2367) - call surface.read {plugin} first: it lists the fields, buttons and
+    tool elements with their ids, whether each is controllable, and the window's rev (a field marked sensitive shows only whether it is
+    filled). Then: surface.fill {plugin, element, value, rev} sets a field (nothing is sent); surface.press {plugin, action, rev} presses
+    a button - the window's action runs exactly as on a click, a chat prompt lands in the chat's input box for the user to send;
+    surface.tool {plugin, element, op, args?, rev} runs an operation a tool element offers (sketch: get, load {drawing}, clear, undo).
+    Every fill, press and changing tool operation is asked in VS Code first. A changed rev means the window changed: read it again.
+    Never available: frame windows, the rating, the AI notice, dialogs, the chat's own input and send.
     Change, after the user says yes: edit.replace {path, startLine, endLine, text} replaces whole lines (1-based, inclusive) and does not save.
     Run, after a yes each time: terminal.run {command} (one line, at most 1000 characters, output is not returned); command.run {id, args?: array}.
     Paths are relative to the open folder. If the user declines, ok is false: do not ask again for the same thing."""

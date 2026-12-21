@@ -6,6 +6,7 @@ SPA never steers an IDE. The token names the chat, so a turn can reach only the 
 from __future__ import annotations
 
 import contextlib
+import re
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Header, HTTPException
@@ -35,11 +36,29 @@ async def status(x_corvin_ide_token: Annotated[str | None, Header()] = None) -> 
     return {"connected": ide_bridge.connected(tenant_id, sid), "actions": ide_bridge.actions_of(tenant_id, sid)}
 
 
+_ID_SHAPED = re.compile(r"[A-Za-z0-9_.-]{1,80}")
+
+
+def _surface_target(action: str, args: dict[str, Any]) -> str | None:
+    """For an element action on a plugin window (ADR-2367): ``<plugin>/<element>`` - ids only, each id-shaped or ``?``. Never a value,
+    a drawing or a prompt: those are what the person typed or the agent proposed, and the audit trail records metadata only."""
+    if not action.startswith("surface."):
+        return None
+
+    def _id(v: Any) -> str:
+        return v if isinstance(v, str) and _ID_SHAPED.fullmatch(v) else "?"
+
+    element = args.get("element", args.get("action"))
+    return f"{_id(args.get('plugin'))}/{_id(element)}" if element is not None else _id(args.get("plugin"))
+
+
 @router.post("/ide/act")
 async def act(body: ActReq, x_corvin_ide_token: Annotated[str | None, Header()] = None) -> dict[str, Any]:
     tenant_id, sid, fp = _who(x_corvin_ide_token)
     out = await ide_bridge.request(tenant_id, sid, body.action, body.args)
+    target = _surface_target(body.action, body.args)
     with contextlib.suppress(Exception):
         console_audit.action_performed(tenant_id=tenant_id, sid_fingerprint=fp, action="ide.action", target_kind="chat",
-                                       target_id=f"{sid}:{body.action}:{'ok' if out.get('ok') else 'fail'}")
+                                       target_id=f"{sid}:{body.action}:{'ok' if out.get('ok') else 'fail'}",
+                                       **({"trigger": target} if target else {}))
     return out
