@@ -689,6 +689,25 @@ def _served_catalog() -> dict:
         return {"panels": [], "reason": "the served build's panel catalog is unreadable"}
 
 
+_ELEMENT_ID = re.compile(r"[a-z0-9-]+\.[a-z0-9][a-z0-9-]{0,47}")
+
+
+def _declared_elements(panel_id: str, raw: Any) -> list[dict]:
+    """ADR-2370: a panel's build-time declared elements, re-validated here (the build checks the same): id ``<panel>.<element>`` of THIS
+    panel, kind field|button, a label; ``safe`` only on a button. Anything else is dropped."""
+    out: list[dict] = []
+    for e in raw if isinstance(raw, list) else []:
+        if not isinstance(e, dict):
+            continue
+        eid, kind, label = e.get("id"), e.get("kind"), e.get("label")
+        if not (isinstance(eid, str) and _ELEMENT_ID.fullmatch(eid) and eid.split(".")[0] == panel_id):
+            continue
+        if kind not in ("field", "button") or not isinstance(label, str) or not label.strip() or len(label) > 80:
+            continue
+        out.append({"id": eid, "kind": kind, "label": label, "safe": kind == "button" and e.get("safe") is True})
+    return out
+
+
 def panels_catalog(gated_panels: list[dict], flags: dict, tier: Any) -> dict:
     """ADR-2368: the build's core panels gated like the sidebar (flag, capability, tier) plus the gated plugin panels; each with
     ``ide`` and ``sensitive``. The chat itself is not a window of this kind (the IDE has its own chat)."""
@@ -707,16 +726,19 @@ def panels_catalog(gated_panels: list[dict], flags: dict, tier: Any) -> dict:
         if isinstance(tiers, list) and tier not in tiers:
             continue
         seen.add(pid)
+        sensitive = c.get("sensitive") is True or pid in SENSITIVE_PANEL_IDS
         out.append({"id": pid, "title": str(c.get("title") or pid), "route": route, "group": c.get("group_label") or c.get("group"),
                     "icon": c.get("icon"), "source": "core", "ide": c.get("ide", True) is not False,
-                    "sensitive": c.get("sensitive") is True or pid in SENSITIVE_PANEL_IDS})
+                    "sensitive": sensitive,
+                    # ADR-2370: the elements Corvin may operate - declared in the source, read at build time; NEVER for a sensitive panel
+                    "elements": [] if sensitive else _declared_elements(pid, c.get("elements"))})
     for p in gated_panels:
         if p.get("kind") != "plugin" or not isinstance(p.get("route"), str):
             continue
         route = p["route"] if p["route"].startswith("/") else f"/app/{p['route']}"
         out.append({"id": p["id"], "title": p.get("title") or p["id"], "route": route, "group": "Plugins", "icon": p.get("icon"),
                     "source": "plugin", "element_kind": (p.get("element") or {}).get("kind"), "ide": p.get("ide", True) is not False,
-                    "sensitive": p.get("sensitive") is True, "frame_origins": list(p.get("frame_origins") or [])})
+                    "sensitive": p.get("sensitive") is True, "frame_origins": list(p.get("frame_origins") or []), "elements": []})
     return {"panels": out, "reason": served["reason"]}
 
 

@@ -48,7 +48,59 @@ export function readCatalog(layoutFile) {
     }
   }
   if (panels.length < 5) throw new Error(`panel catalog: only ${panels.length} panels read from NAV_GROUPS - the parser no longer understands it`);
+  const elements = readElements(path.join(path.dirname(layoutFile), ".."), new Set(panels.map((p) => p.id)));
+  for (const p of panels) p.elements = elements.get(p.id) || [];
   return { format: "corvin.panel-catalog", version: 1, source: "NAV_GROUPS (src/components/layout.tsx)", panels };
+}
+
+/**
+ * ADR-2370 (T-0676): the elements Corvin may operate in a console page, DECLARED in the source - `data-ide-el="<panel>.<element>"` with
+ * `data-ide-kind="field|button"`, `data-ide-label="..."` and, on a button, an optional bare `data-ide-safe`. Read here at BUILD time from
+ * every .tsx under src/: only these ids are ever controllable; an element that shows up in the DOM at runtime (rendered markdown, data) never
+ * is. The id's prefix names its panel. A non-literal value, an unknown kind, a duplicate id or an unknown panel fails the build.
+ */
+export function readElements(srcDir, panelIds) {
+  const out = new Map();
+  const seen = new Set();
+  const files = [];
+  const walk = (d) => { for (const e of fs.readdirSync(d, { withFileTypes: true })) { const f = path.join(d, e.name); if (e.isDirectory()) walk(f); else if (/\.tsx$/.test(e.name)) files.push(f); } };
+  walk(srcDir);
+  for (const file of files) {
+    const text = fs.readFileSync(file, "utf8");
+    if (!text.includes("data-ide-el")) continue;
+    const src = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+    const visit = (n) => {
+      if (ts.isJsxAttributes(n)) {
+        const attrs = new Map(n.properties.filter(ts.isJsxAttribute).map((a) => [a.name.getText(), a]));
+        const el = attrs.get("data-ide-el");
+        if (el) {
+          const lit = (name) => {
+            const a = attrs.get(name);
+            if (!a) return undefined;
+            if (!a.initializer) return true;                                      // a bare attribute
+            if (ts.isStringLiteral(a.initializer)) return a.initializer.text;
+            throw new Error(`${path.relative(srcDir, file)}: ${name} must be a literal string (ADR-2370), not an expression`);
+          };
+          const id = lit("data-ide-el");
+          const kind = lit("data-ide-kind");
+          const label = lit("data-ide-label");
+          const where = path.relative(srcDir, file);
+          if (typeof id !== "string" || !/^[a-z0-9-]+\.[a-z0-9][a-z0-9-]{0,47}$/.test(id)) throw new Error(`${where}: data-ide-el "${id}" must be "<panel>.<element>" (ADR-2370)`);
+          if (kind !== "field" && kind !== "button") throw new Error(`${where}: ${id}: data-ide-kind must be "field" or "button"`);
+          if (typeof label !== "string" || !label.trim() || label.length > 80) throw new Error(`${where}: ${id}: data-ide-label is required (at most 80 characters)`);
+          const panel = id.split(".")[0];
+          if (!panelIds.has(panel)) throw new Error(`${where}: ${id}: no console panel "${panel}" in NAV_GROUPS`);
+          if (seen.has(id)) throw new Error(`${where}: ${id} is declared twice - an element id is unique (ADR-2370)`);
+          seen.add(id);
+          if (!out.has(panel)) out.set(panel, []);
+          out.get(panel).push({ id, kind, label, safe: kind === "button" && lit("data-ide-safe") === true });
+        }
+      }
+      ts.forEachChild(n, visit);
+    };
+    visit(src);
+  }
+  return out;
 }
 
 /** The vite plugin: emits panel-catalog.json into whatever outDir the build writes (dist/ or console-deploy.sh's dist.next/). */

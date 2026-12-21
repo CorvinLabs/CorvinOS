@@ -64,6 +64,7 @@ export function CatalogTab({ onUseFor }: { onUseFor: (id: string, turn: "os" | "
         <div className="flex flex-wrap items-center gap-3">
           <input
             id="catalog-filter"
+            data-ide-el="models.catalog-filter" data-ide-kind="field" data-ide-label="Search models"
             className="h-9 rounded-md border bg-background px-3 text-sm"
             placeholder="Search models…"
             value={filter}
