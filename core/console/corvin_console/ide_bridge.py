@@ -31,6 +31,12 @@ _TOKENS: dict[str, tuple[str, str, str, float]] = {}      # token -> (tenant, ch
 _CLIENTS: dict[tuple[str, str], list["_Client"]] = {}     # (tenant, chat sid) -> the IDE windows on that chat, the one in use last
 _WROTE: dict[tuple[str, str], str] = {}                   # (tenant, chat sid) -> the IDE window the person last wrote from
 _PENDING: dict[str, tuple["asyncio.Future[dict[str, Any]]", tuple[str, str], "_Client"]] = {}
+_ORIGIN: dict[str, "str | None"] = {}                     # token -> the IDE window its turn was written from (None: a browser tab)
+#: How the IDE says it handled an action (ADR-2369): asked the person, ran it without a question (armed autonomy), or refused it
+#: under an absolute bound. Closed vocabularies: anything else from the socket is dropped, never recorded.
+MODES = frozenset({"asked", "autonomous", "refused", "direct"})
+BOUNDS = frozenset({"chat_send", "rating", "consent", "frame", "sensitive", "danger", "executing_file", "forbidden_command",
+                    "community", "origin", "not_armed", "level", "rate_limit", "untrusted"})
 
 
 class _Client:
@@ -49,8 +55,18 @@ def mint(tenant_id: str, sid: str, sid_fingerprint: str, *, ttl_s: float = _TOKE
     with _LOCK:
         for t in [t for t, (_, _, _, exp) in _TOKENS.items() if exp <= now]:
             _TOKENS.pop(t, None)
+            _ORIGIN.pop(t, None)
         _TOKENS[token] = (tenant_id, sid, sid_fingerprint, now + ttl_s)
+        # The IDE window the person wrote this turn from (``touch`` ran on their message, before the turn): None for a browser tab.
+        # The IDE runs an action without a question (ADR-2369) only for a turn started in that same window.
+        _ORIGIN[token] = _WROTE.get((tenant_id, sid))
     return token
+
+
+def origin_of(token: str) -> str | None:
+    """The IDE window the turn of ``token`` was written from, or ``None`` (a browser tab, an unknown token)."""
+    with _LOCK:
+        return _ORIGIN.get(token or "")
 
 
 def verify(token: str) -> tuple[str, str, str] | None:
@@ -154,16 +170,20 @@ def resolve(tenant_id: str, sid: str, ws: Any, msg: dict[str, Any]) -> bool:
     fut = entry[0]
     if fut.done():
         return False
+    meta = {k: msg[k] for k, allowed in (("mode", MODES), ("bound", BOUNDS)) if isinstance(msg.get(k), str) and msg[k] in allowed}
     if msg.get("ok") is True:
-        fut.set_result({"ok": True, "result": msg.get("result")})
+        fut.set_result({"ok": True, "result": msg.get("result"), **meta})
     else:
         err = msg.get("error")
-        fut.set_result({"ok": False, "error": err[:500] if isinstance(err, str) else "the IDE refused"})
+        fut.set_result({"ok": False, "error": err[:500] if isinstance(err, str) else "the IDE refused", **meta})
     return True
 
 
-async def request(tenant_id: str, sid: str, action: str, args: Any = None, *, timeout_s: float = REQUEST_TIMEOUT_S) -> dict[str, Any]:
-    """One action on the IDE of chat ``sid``. Always answers ``{ok, result | error}``; never raises for an IDE that is absent, slow or says no."""
+async def request(tenant_id: str, sid: str, action: str, args: Any = None, *, timeout_s: float = REQUEST_TIMEOUT_S,
+                  origin_window: str | None = None) -> dict[str, Any]:
+    """One action on the IDE of chat ``sid``. Always answers ``{ok, result | error}`` (plus the IDE's ``mode``/``bound`` when it gave
+    them); never raises for an IDE that is absent, slow or says no. ``origin_window`` is the window the turn was written from
+    (``origin_of``): the request tells the IDE whether that is the window it reaches (``origin: "this_window"``) or not."""
     if not isinstance(action, str) or not 0 < len(action) <= MAX_ACTION_CHARS:
         return {"ok": False, "error": "action must be a short string"}
     if args is None:
@@ -185,7 +205,8 @@ async def request(tenant_id: str, sid: str, action: str, args: Any = None, *, ti
         _PENDING[rid] = (fut, (tenant_id, sid), client)
     try:
         async with client.lock:
-            await client.ws.send_json({"type": "ide", "id": rid, "action": action, "args": args})
+            origin = "this_window" if origin_window is not None and client.window == origin_window else "other"
+            await client.ws.send_json({"type": "ide", "id": rid, "action": action, "args": args, "origin": origin})
         out = await asyncio.wait_for(fut, timeout=timeout_s)
     except asyncio.TimeoutError:
         return {"ok": False, "error": "the IDE did not answer in time (is a question waiting in VS Code?)"}
@@ -200,9 +221,40 @@ async def request(tenant_id: str, sid: str, action: str, args: Any = None, *, ti
     return out
 
 
+#: ``{type: "ide_autonomy", event, level, minutes | reason}`` from an IDE on the chat socket (ADR-2369): the person armed or the mode
+#: ended. Closed vocabularies; the record is attributed to the socket's chat, never trusted for anything else.
+AUTONOMY_EVENTS = frozenset({"armed", "disarmed"})
+AUTONOMY_LEVELS = frozenset({"fill", "press"})
+DISARM_REASONS = frozenset({"stop", "expiry", "chat_switch", "restart", "breaker", "setting", "disconnect"})
+
+
+def autonomy_report(tenant_id: str, sid: str, ws: Any, msg: dict[str, Any]) -> dict[str, Any] | None:
+    """The validated fields of an ``ide_autonomy`` message from an IDE registered on this chat, else ``None`` (dropped)."""
+    with _LOCK:
+        mine = next((c for c in _CLIENTS.get((tenant_id, sid), []) if c.ws is ws), None)
+    if mine is None:
+        return None
+    event, level = msg.get("event"), msg.get("level")
+    if event not in AUTONOMY_EVENTS or level not in AUTONOMY_LEVELS:
+        return None
+    out: dict[str, Any] = {"event": event, "level": level, "window": mine.window[:64]}
+    if event == "armed":
+        minutes = msg.get("minutes")
+        if not isinstance(minutes, int) or isinstance(minutes, bool) or not 1 <= minutes <= 480:
+            return None
+        out["minutes"] = minutes
+    else:
+        reason = msg.get("reason")
+        if reason not in DISARM_REASONS:
+            return None
+        out["reason"] = reason
+    return out
+
+
 def _reset_for_tests() -> None:
     with _LOCK:
         _TOKENS.clear()
         _CLIENTS.clear()
         _WROTE.clear()
         _PENDING.clear()
+        _ORIGIN.clear()
