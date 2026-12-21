@@ -169,7 +169,8 @@ def preview(doc: Dict[str, Any], sha256: str) -> Dict[str, Any]:
         "places": s["places"], "content_kind": s["content"]["kind"],
         "tool": s["content"].get("tool"),
         "elements": [e["type"] for e in s["content"].get("spec", {}).get("sections", [])],
-        "actions": [{"id": a["id"], "kind": a["kind"], "label": a.get("label"), "template": a.get("template")}
+        "actions": [{"id": a["id"], "kind": a["kind"], "label": a.get("label"), "template": a.get("template"),
+                     "safe": a.get("safe", False)}      # ADR-2369: shown before installing (an imported window is never pressed unasked)
                     for a in s["actions"]],
         "context": s["context"], "ide_actions": s["ide_actions"], "learning_loop": s.get("learning_loop"),
         # ADR-2367: whether Corvin may operate its fields and buttons (each change asked in VS Code), said before installing

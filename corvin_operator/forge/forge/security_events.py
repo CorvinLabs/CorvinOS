@@ -389,6 +389,11 @@ EVENT_SEVERITY: dict[str, str] = {
     # Review SRF-1 — DNS-rebinding guard (corvin_console/host_guard.py, whatsapp daemon)
     "http.host_rejected":               "WARNING",
     "console.action_performed":         "INFO",
+    # ADR-2369 - autonomous IDE control: arming is a WARNING (Corvin acts without single confirmations), the end INFO,
+    # a refusal under an absolute bound a WARNING.
+    "ide.autonomy.armed":               "WARNING",
+    "ide.autonomy.disarmed":            "INFO",
+    "ide.autonomy.refused":             "WARNING",
     "console.action_failed":            "WARNING",
     "console.engine_setting_updated":   "INFO",  # ADR-0067 M2.4
     # Layer 26 — autonomous user-style learner (closed-loop bullet pipeline)
@@ -6180,7 +6185,11 @@ _EVENT_ALLOWLIST_EXTENSIONS: dict[str, frozenset[str]] = {
     "confidence_updated": frozenset({"audit_ref", "decision", "duration_ms", "enabled", "error_type", "flag_id", "latency_ms", "lom", "lom_hash", "operation", "reason_code", "run_id", "skill_id", "skill_version", "status", "tenant_id", "tier", "tool"}),
     "console.action_denied": frozenset({"run_id", "target_kind"}),
     "console.action_failed": frozenset({"target_kind"}),
-    "console.action_performed": frozenset({"run_id", "step_id", "target_kind", "trigger"}),
+    "console.action_performed": frozenset({"run_id", "step_id", "target_kind", "trigger", "mode", "bound"}),
+    # ADR-2369 - autonomous IDE control: closed codes and ids only (corvin_console.audit.ide_autonomy*).
+    "ide.autonomy.armed": frozenset({"tenant_id", "sid_fingerprint", "target_id", "level", "minutes", "window"}),
+    "ide.autonomy.disarmed": frozenset({"tenant_id", "sid_fingerprint", "target_id", "level", "reason", "window"}),
+    "ide.autonomy.refused": frozenset({"tenant_id", "sid_fingerprint", "target_id", "action", "bound"}),
     "learning.plugin_executed": frozenset({"session_id", "skill_name", "tags"}),
     "learning.production_complete": frozenset({"audit_ref", "session_id", "skill_name", "tags"}),
     "learning.quality_feedback": frozenset({"audit_ref", "session_id", "skill_name", "tags"}),

@@ -2086,6 +2086,24 @@ stale `rev` before any question; the console relays only actions the IDE adverti
 prompt; a press also records `ide.surface.invoke` before it runs. Test: `core/console/tests/test_ide_element_control_e2e.py`;
 the whole chain with a real turn and VS Code's real dialog: Corvin-Marketplace ide_chat `vscode/test/ui-element-control.mjs`.
 
+**Autonomous IDE control (ADR-2369 + Amendment 1, T-0672..T-0675).** The IDE setting `corvinos.ide.autonomy`
+(`off` | `fill` | `press`) only chooses a level; the PERSON arms it in VS Code for one chat and at most 8 hours, never
+persisted. Armed, `fill` lifts the question for `surface.fill` (not a sensitive field) and `surface.tool` changes in
+any declared window; `press` also for `surface.press` in builtin/vetted windows when the action is `chat_prompt` or its
+author declared `safe: true` (new optional action key, validated in `ide_surface.py`, listed to the host, shown in the
+import preview). File edits, `terminal.run`, `command.run` stay asked on every level. Absolute on every level, also
+unarmed, refused without a question: the chat itself (input, send, rating), a send command of any chat assistant
+(`corvinos.*`, `workbench.action.chat.*`, `inlineChat.*`), a button whose action id or label names a rating, consent,
+licence, install, import or disclosure, frame windows. Console side: `ide_bridge.mint` records the window the turn was
+written from (`touch` runs on the person's message first) and every relayed request carries `origin: this_window|other`
+- the IDE lifts a question only for `this_window`. The IDE answers `mode` (`asked`/`autonomous`/`refused`/`direct`) and
+for a refusal `bound`; both are closed vocabularies (`ide_bridge.MODES`/`BOUNDS`, anything else dropped) and land on the
+`ide.action` record (`mode: autonomous` = not individually confirmed); a refusal also records `ide.autonomy.refused`.
+`{type: "ide_autonomy", event: armed|disarmed, level, minutes|reason}` on the chat socket, only from a registered IDE
+socket of that chat, records `ide.autonomy.armed` / `ide.autonomy.disarmed`. Test:
+`core/console/tests/test_ide_autonomy_audit_e2e.py`; VS Code side: ide_chat `tests/ide-autonomy.test.mjs`,
+`vscode/test/autonomy-suite.js`.
+
 ### App-bound channels (`bridge_channel`, ADR-2333)
 
 A plugin may own one messaging chat: its messages go to the plugin's handler and

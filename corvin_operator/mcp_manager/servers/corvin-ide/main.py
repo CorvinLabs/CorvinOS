@@ -4,6 +4,11 @@ A thin loopback client: the console holds the chat socket the IDE is connected t
 ``POST /v1/console/ide/act`` and the console relays to the IDE, which checks its own ``corvinos.ide.control``
 setting and, for changing/dangerous actions, asks its person. Auth is the per-turn token (``CORVIN_IDE_TOKEN``)
 sent as ``X-Corvin-Ide-Token``; it names the chat, so a turn can only reach its own IDE.
+
+Autonomous IDE control (ADR-2369): when the person armed it in VS Code (a level from ``corvinos.ide.autonomy``, for one chat
+and a bounded time), some actions run without a question; the answer then carries ``mode: "autonomous"``. No level lets
+the assistant send a chat message, rate, consent, install or license anything, run a terminal or a command unasked, or
+touch a frame window or a sensitive field - such a request is refused (``mode: "refused"``) or asked as usual.
 """
 from __future__ import annotations
 

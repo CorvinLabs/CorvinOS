@@ -112,6 +112,18 @@ router = APIRouter()
 
 logger = logging.getLogger(__name__)
 
+
+async def _record_ide_autonomy(rec: Any, sid: str, websocket: Any, msg: dict[str, Any]) -> None:
+    """ADR-2369: an IDE on this chat says its person armed autonomous control, or that it ended. Validated (closed codes,
+    only from a registered IDE socket of this chat) and recorded in the chain; an invalid message is dropped. Off the
+    event loop (awaited to_thread: "Console Event Loop Stays Free")."""
+    report = ide_bridge.autonomy_report(rec.tenant_id, sid, websocket, msg)
+    if report is None:
+        return
+    with contextlib.suppress(Exception):
+        await asyncio.to_thread(console_audit.ide_autonomy, tenant_id=rec.tenant_id, sid_fingerprint=rec.sid_fingerprint,
+                                chat_sid=sid, report=report)
+
 # Per-(tenant, sid) turn lock (adversarial review finding): a chat session
 # has no server-side concurrency control — two browser tabs open on the
 # same session both load their own in-memory WebChatSession copy and, if
@@ -1220,6 +1232,8 @@ async def chat_stream(
                             # The assistant's own IDE tool runs INSIDE a turn: its answer (and a changed setting) arrive mid-turn.
                             if side_msg.get("type") == "ide_result":
                                 ide_bridge.resolve(rec.tenant_id, sid, websocket, side_msg)
+                            elif side_msg.get("type") == "ide_autonomy":
+                                await _record_ide_autonomy(rec, sid, websocket, side_msg)
                             elif side_msg.get("type") == "ide_hello":
                                 ide_bridge.register(rec.tenant_id, sid, websocket, side_msg.get("actions"), side_msg.get("host"), side_msg.get("window"))
                             if side_msg.get("type") == "ping":
@@ -1264,6 +1278,8 @@ async def chat_stream(
                 ide_bridge.register(rec.tenant_id, sid, websocket, msg.get("actions"), msg.get("host"), msg.get("window"))
             elif mtype == "ide_result":
                 ide_bridge.resolve(rec.tenant_id, sid, websocket, msg)
+            elif mtype == "ide_autonomy":
+                await _record_ide_autonomy(rec, sid, websocket, msg)
             elif mtype == "cancel":
                 # Not this socket's turn. If the chat has a live turn started
                 # elsewhere (this tab before a reload, another tab) and this

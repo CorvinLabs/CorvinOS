@@ -49,6 +49,19 @@ _ALLOWED_FIELDS: dict[str, frozenset[str]] = {
         "run_id",          # optional — workflow run correlation ID (DSGVO Art. 30)
         "step_id",         # optional — checkpoint step that was approved (EU AI Act Art. 14)
         "trigger",         # optional — "manual" | "scheduled" | "api"
+        "mode",            # optional — ide.action (ADR-2369): "asked" | "autonomous" (not individually confirmed) | "refused" | "direct"
+        "bound",           # optional — ide.action refused under an absolute bound (ADR-2369): a closed code, never a value
+    }),
+    # ADR-2369 - the person armed autonomous IDE control, or it ended. Closed codes and the window id only.
+    "ide.autonomy.armed": frozenset({
+        "tenant_id", "sid_fingerprint", "target_id", "level", "minutes", "window",
+    }),
+    "ide.autonomy.disarmed": frozenset({
+        "tenant_id", "sid_fingerprint", "target_id", "level", "reason", "window",
+    }),
+    # ADR-2369 - an IDE action refused under an absolute bound (no level lifts it). The action name and the bound, never a value.
+    "ide.autonomy.refused": frozenset({
+        "tenant_id", "sid_fingerprint", "target_id", "action", "bound",
     }),
     "console.action_denied": frozenset({
         "action", "target_kind", "target_id",
@@ -436,6 +449,8 @@ def action_performed(
     step_id: str | None = None,
     trigger: str | None = None,
     strict: bool = False,
+    mode: str | None = None,
+    bound: str | None = None,
 ) -> None:
     """One emit per successful mutation. Audit details are curated;
     NEVER include the cleartext memory body, persona JSON or tool
@@ -461,6 +476,10 @@ def action_performed(
         details["step_id"] = step_id
     if trigger is not None:
         details["trigger"] = trigger
+    if mode is not None:
+        details["mode"] = mode
+    if bound is not None:
+        details["bound"] = bound
     _emit(
         "console.action_performed",
         tenant_id=tenant_id,
@@ -468,6 +487,22 @@ def action_performed(
         severity="INFO",
         strict=strict,
     )
+
+
+def ide_autonomy(*, tenant_id: str, sid_fingerprint: str, chat_sid: str, report: dict[str, Any]) -> None:
+    """ADR-2369: the person armed autonomous IDE control for a chat, or it ended (``ide_bridge.autonomy_report`` validated it)."""
+    event = "ide.autonomy.armed" if report["event"] == "armed" else "ide.autonomy.disarmed"
+    details: dict[str, Any] = {"tenant_id": tenant_id, "sid_fingerprint": sid_fingerprint, "target_id": chat_sid,
+                               "level": report["level"], "window": report["window"]}
+    details.update({"minutes": report["minutes"]} if event == "ide.autonomy.armed" else {"reason": report["reason"]})
+    _emit(event, tenant_id=tenant_id, details=details, severity="WARNING" if event == "ide.autonomy.armed" else "INFO")
+
+
+def ide_autonomy_refused(*, tenant_id: str, sid_fingerprint: str, chat_sid: str, action: str, bound: str) -> None:
+    """ADR-2369: the IDE refused an action under an absolute bound - no autonomy level lifts it."""
+    _emit("ide.autonomy.refused", tenant_id=tenant_id, severity="WARNING",
+          details={"tenant_id": tenant_id, "sid_fingerprint": sid_fingerprint, "target_id": chat_sid, "action": action,
+                   "bound": bound})
 
 
 def action_denied(

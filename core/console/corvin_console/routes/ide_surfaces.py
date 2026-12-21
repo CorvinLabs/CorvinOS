@@ -63,7 +63,7 @@ def _public(record) -> Dict[str, Any]:
     out = {"plugin_id": record.plugin_id, "plugin_type": record.plugin_type, "origin": record.origin.value,
            "version": record.version, **{k: s[k] for k in _LISTED_KEYS if k in s}}
     # the host needs ids, kinds, labels and inputs to draw a form - the template stays on the server
-    out["actions"] = [{k: a[k] for k in ("id", "kind", "label", "inputs") if k in a} for a in s.get("actions", [])]
+    out["actions"] = [{k: a[k] for k in ("id", "kind", "label", "inputs", "safe") if k in a} for a in s.get("actions", [])]
     return out
 
 

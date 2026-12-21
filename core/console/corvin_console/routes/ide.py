@@ -55,10 +55,18 @@ def _surface_target(action: str, args: dict[str, Any]) -> str | None:
 @router.post("/ide/act")
 async def act(body: ActReq, x_corvin_ide_token: Annotated[str | None, Header()] = None) -> dict[str, Any]:
     tenant_id, sid, fp = _who(x_corvin_ide_token)
-    out = await ide_bridge.request(tenant_id, sid, body.action, body.args)
+    out = await ide_bridge.request(tenant_id, sid, body.action, body.args, origin_window=ide_bridge.origin_of(x_corvin_ide_token or ""))
     target = _surface_target(body.action, body.args)
+    # ADR-2369: how the IDE handled it - asked the person, ran it without a question ("autonomous": not individually
+    # confirmed), or refused it under an absolute bound. Closed codes only (ide_bridge.MODES / BOUNDS).
+    mode, bound = out.pop("mode", None), out.pop("bound", None)
     with contextlib.suppress(Exception):
         console_audit.action_performed(tenant_id=tenant_id, sid_fingerprint=fp, action="ide.action", target_kind="chat",
                                        target_id=f"{sid}:{body.action}:{'ok' if out.get('ok') else 'fail'}",
-                                       **({"trigger": target} if target else {}))
+                                       **({"trigger": target} if target else {}), mode=mode, bound=bound)
+    if bound is not None and mode == "refused":
+        with contextlib.suppress(Exception):
+            console_audit.ide_autonomy_refused(tenant_id=tenant_id, sid_fingerprint=fp, chat_sid=sid, action=body.action, bound=bound)
+    if mode is not None:
+        out["mode"] = mode          # the assistant sees whether a person confirmed it
     return out

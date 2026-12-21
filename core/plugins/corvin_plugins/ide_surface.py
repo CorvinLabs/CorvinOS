@@ -175,7 +175,7 @@ def _action(a: Any, i: int, errs: List[str], seen: set) -> Optional[Dict[str, An
     if not isinstance(a, dict):
         errs.append(f"{at} must be an object")
         return None
-    extra = sorted(set(a) - {"id", "kind", "label", "template", "inputs"})
+    extra = sorted(set(a) - {"id", "kind", "label", "template", "inputs", "safe"})
     if extra:
         errs.append(f"{at}: unknown field(s) {extra}")
     aid = a.get("id")
@@ -187,6 +187,14 @@ def _action(a: Any, i: int, errs: List[str], seen: set) -> Optional[Dict[str, An
     if kind not in ACTION_KINDS:
         errs.append(f"{at}.kind must be one of {', '.join(ACTION_KINDS)}")
     out: Dict[str, Any] = {"id": aid, "kind": kind}
+    # ADR-2369 Amendment 1: the author declares the action free of effects beyond the window (no data deleted, sent or
+    # changed elsewhere). Only then - or for a chat_prompt, which only fills the chat's input - may an armed autonomy
+    # level `press` run it without a question, and only in a builtin/vetted window. Absent means false.
+    if "safe" in a:
+        if not isinstance(a["safe"], bool):
+            errs.append(f"{at}.safe must be true or false")
+        else:
+            out["safe"] = a["safe"]
     if "label" in a:
         out["label"] = _text(a.get("label"), 60, f"{at}.label", errs)
     inputs = a.get("inputs") or {}
