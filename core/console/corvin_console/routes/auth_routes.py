@@ -178,6 +178,7 @@ def local_login(
     request: Request,
     response: Response,
     user_agent: Annotated[str | None, Header(alias="user-agent")] = None,
+    x_corvin_ide: Annotated[str | None, Header(alias="x-corvin-ide-kind")] = None,
     next: str | None = None,
 ) -> RedirectResponse:
     """Auto-login for localhost operators — no token needed.
@@ -214,6 +215,19 @@ def local_login(
     # local auto-login always succeed → no login friction, no loop. (A local
     # process could call session_auth.create_session directly anyway, so the cap
     # added no real protection.) See the cap-raise history in 0.9.4.
+
+    # ADR-0212 ecosystem telemetry: an IDE plugin names itself here (X-Corvin-IDE-Kind,
+    # vscode|jetbrains) since it has no other identifying header - both clients otherwise
+    # send the identical User-Agent (CorvinOS-IDE-Chat/x.y.z). Recorded as a last-seen
+    # timestamp (corvin_core.aco.ide_client_seen), read back into the heartbeat's feature
+    # snapshot - never blocks or slows down the login itself.
+    if x_corvin_ide in ("vscode", "jetbrains"):
+        try:
+            from forge import paths as _forge_paths  # noqa: PLC0415
+            from corvin_core.aco.ide_client_seen import record_ide_client_seen  # noqa: PLC0415
+            record_ide_client_seen(_forge_paths.corvin_home(), x_corvin_ide)
+        except Exception:  # noqa: BLE001 - best-effort telemetry, never fails the login
+            pass
 
     # Local login always uses _default tenant (never env var)
     tenant_id = "_default"

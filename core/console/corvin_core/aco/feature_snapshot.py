@@ -29,6 +29,8 @@ _KNOWN_FEATURES = {
     "artifacts_created",
     "agent_types_used",
     "mcp_servers_connected",
+    "ide_vscode_connected",
+    "ide_jetbrains_connected",
 }
 
 
@@ -132,6 +134,19 @@ def collect_feature_snapshot(home: Path) -> Optional[dict]:
         mcp_dir = home / "mcp" / "servers"
         if mcp_dir.is_dir():
             snapshot["mcp_servers_connected"] = len(list(mcp_dir.glob("*.json")))
+    except Exception:  # noqa: BLE001
+        pass
+
+    # IDE plugins (ADR-0212 extension): has the VS Code / JetBrains plugin logged in to
+    # this console's local-login within the last 14 days (see ide_client_seen.py)? Both
+    # clients identify themselves via X-Corvin-IDE-Kind at login time.
+    try:
+        from .ide_client_seen import recent_ide_clients
+        seen = recent_ide_clients(home)
+        if "vscode" in seen:
+            snapshot["ide_vscode_connected"] = True
+        if "jetbrains" in seen:
+            snapshot["ide_jetbrains_connected"] = True
     except Exception:  # noqa: BLE001
         pass
 
