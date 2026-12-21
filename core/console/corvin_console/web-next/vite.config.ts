@@ -1,5 +1,6 @@
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
+import panelCatalog from "./vite-panel-catalog.mjs";
 import path from "node:path";
 
 // Frontend builds into ./dist/, served by FastAPI mount_static(...).

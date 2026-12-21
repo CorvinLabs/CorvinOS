@@ -2104,6 +2104,25 @@ socket of that chat, records `ide.autonomy.armed` / `ide.autonomy.disarmed`. Tes
 `core/console/tests/test_ide_autonomy_audit_e2e.py`; VS Code side: ide_chat `tests/ide-autonomy.test.mjs`,
 `vscode/test/autonomy-suite.js`.
 
+**Console panels as VS Code windows - the standard for every panel (ADR-2368, T-0667..T-0671).** Every console panel - core
+pages and plugin panels alike - is also a VS Code window of the ide_chat extension, with no extra code: a plugin that declares
+a `console_panel` gets its VS Code window automatically. The pieces:
+- **Catalog from the build** (`web-next/vite-panel-catalog.mjs`, a vite plugin): reads `NAV_GROUPS` in `layout.tsx` with the
+  TypeScript AST and emits `dist/panel-catalog.json` (id, route, title, group, icon, gates, `sensitive`, `ide`). There is no
+  second list; a NAV_GROUPS it cannot read fails the build.
+- **Served per session** (`routes/capabilities.py`): `GET /v1/console/capabilities/manifest` carries `panels_catalog`. That is
+  the served build's catalog, gated like the sidebar (flag, capability, tier), without the chat, plus the gated plugin panels.
+  A build without a catalog gives `[]` plus a `reason`.
+- **Sensitive panels** are deny-by-default in the IDE: those with `sensitive: true` in NAV_GROUPS or `console_panel`, and those
+  in `SENSITIVE_PANEL_IDS` (api-keys, tenant-backup, compliance, people, orgs, license, consent, secrets, vault). The IDE offers
+  them only after the person allows each one (`corvinos.consolePanels.allow`).
+- **Author opt-out:** `console_panel.ide: false` keeps a panel out of the IDE. `ide` and `sensitive` are stored by
+  `plugin_panel_registry.PanelEntry` and passed through `_sync_console_panel` -> `ensure_panel`.
+- **Embed form:** `/console/app/<route>?embed=1` renders the page without the sidebar and header (`layout.tsx::isEmbedded`,
+  kept for the tab in sessionStorage). Same route, same session, same gates.
+- **Plugin-Builder:** it generates no `console_panel`, so a built plugin follows the standard by default (`ide` absent = true).
+- **Test:** `core/console/tests/test_panel_catalog_e2e.py` (the real generator on the real `layout.tsx`, through the route).
+
 ### App-bound channels (`bridge_channel`, ADR-2333)
 
 A plugin may own one messaging chat: its messages go to the plugin's handler and

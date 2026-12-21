@@ -277,6 +277,10 @@ def _get_plugin_panels(tenant_id: str = "_default") -> list[dict]:
                 "version": p.get("version", "1.0.0"),
                 "audit_events": ["console_panel_opened", "plugin_executed"],
                 "tenant_scoped": True,
+                # ADR-2368: the author keeps the panel out of the IDE (`ide: false`) or marks it sensitive (offered in the IDE
+                # only after the person allows it)
+                "ide": p.get("ide", True) is not False,
+                "sensitive": p.get("sensitive") is True,
             }
             for p in panels
         ]
@@ -353,6 +357,7 @@ async def get_surfaces(session: Any = Depends(require_session)) -> dict:
 import hashlib
 import json
 from datetime import datetime
+from pathlib import Path
 from typing import Optional
 
 
@@ -636,6 +641,61 @@ def _compute_manifest_hash(manifest: dict) -> str:
     ).hexdigest()
 
 
+#: ADR-2368: panel ids that are sensitive whatever the build says (secrets, backup/restore, audit exports, users/roles, licence,
+#: consent). A panel here or marked `sensitive` is listed with `sensitive: true`; the IDE offers it only after the person allows it.
+SENSITIVE_PANEL_IDS = frozenset({"api-keys", "tenant-backup", "compliance", "people", "orgs", "license", "licensing-audit",
+                                 "consent", "secrets", "vault"})
+#: The catalog of the served build (the same dist/ that app.py mounts).
+_CATALOG_FILE = Path(__file__).resolve().parents[1] / "web-next" / "dist" / "panel-catalog.json"
+
+
+def _served_catalog() -> dict:
+    """The panel catalog of the build this console serves (``dist/panel-catalog.json``, written by vite-panel-catalog.mjs).
+    Missing or unreadable: an empty list plus the reason - never invented entries."""
+    p = _CATALOG_FILE
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+        panels = data.get("panels") if isinstance(data, dict) else None
+        if not isinstance(panels, list):
+            return {"panels": [], "reason": "the served build has no readable panel catalog"}
+        return {"panels": [x for x in panels if isinstance(x, dict)], "reason": None}
+    except FileNotFoundError:
+        return {"panels": [], "reason": "the served build has no panel catalog (built before ADR-2368)"}
+    except Exception:  # noqa: BLE001
+        return {"panels": [], "reason": "the served build's panel catalog is unreadable"}
+
+
+def panels_catalog(gated_panels: list[dict], flags: dict, tier: Any) -> dict:
+    """ADR-2368: the build's core panels gated like the sidebar (flag, capability, tier) plus the gated plugin panels; each with
+    ``ide`` and ``sensitive``. The chat itself is not a window of this kind (the IDE has its own chat)."""
+    served = _served_catalog()
+    out: list[dict] = []
+    seen: set[str] = set()
+    for c in served["panels"]:
+        pid, route = c.get("id"), c.get("route")
+        if not isinstance(pid, str) or not isinstance(route, str) or not route.startswith("/app/") or pid == "chat" or pid in seen:
+            continue
+        if c.get("requiredFlag") and not flags.get(c["requiredFlag"], False):
+            continue
+        if c.get("requiredCapability") and c["requiredCapability"] not in CORE_CAPABILITIES:
+            continue
+        tiers = c.get("requiredTier")
+        if isinstance(tiers, list) and tier not in tiers:
+            continue
+        seen.add(pid)
+        out.append({"id": pid, "title": str(c.get("title") or pid), "route": route, "group": c.get("group_label") or c.get("group"),
+                    "icon": c.get("icon"), "source": "core", "ide": c.get("ide", True) is not False,
+                    "sensitive": c.get("sensitive") is True or pid in SENSITIVE_PANEL_IDS})
+    for p in gated_panels:
+        if p.get("kind") != "plugin" or not isinstance(p.get("route"), str):
+            continue
+        route = p["route"] if p["route"].startswith("/") else f"/app/{p['route']}"
+        out.append({"id": p["id"], "title": p.get("title") or p["id"], "route": route, "group": "Plugins", "icon": p.get("icon"),
+                    "source": "plugin", "element_kind": (p.get("element") or {}).get("kind"), "ide": p.get("ide", True) is not False,
+                    "sensitive": p.get("sensitive") is True})
+    return {"panels": out, "reason": served["reason"]}
+
+
 @router.get("/manifest")
 async def get_console_manifest(session: Any = Depends(require_session)) -> dict:
     """
@@ -685,6 +745,8 @@ async def get_console_manifest(session: Any = Depends(require_session)) -> dict:
         "panels": gated_panels,
         "nav_groups": nav_groups,
         "learning_loops": learning_loops,
+        # ADR-2368 (T-0668): every panel this session may open - the build's own catalog + plugin panels - for derived IDE windows
+        "panels_catalog": panels_catalog(gated_panels, flags, getattr(session, "tier", None)),
     }
 
     # Compute hash for caching + invalidation

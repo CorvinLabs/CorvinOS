@@ -74,6 +74,9 @@ class PanelEntry:
     element_kind: str = "plugin-inspector"
     component: Optional[str] = None
     src: Optional[str] = None
+    # ADR-2368: `ide: false` keeps the panel out of VS Code; `sensitive: true` offers it there only after the person allows it
+    ide: bool = True
+    sensitive: bool = False
     registered_at: int = None
     enabled_at: Optional[int] = None
     disabled_at: Optional[int] = None
@@ -151,6 +154,8 @@ class PluginPanelRegistry:
             element_kind=panel_spec.get("element_kind", "plugin-inspector"),
             component=panel_spec.get("component"),
             src=panel_spec.get("src"),
+            ide=panel_spec.get("ide", True) is not False,
+            sensitive=panel_spec.get("sensitive") is True,
         )
 
         self.data["panels"].append(asdict(entry))
@@ -188,6 +193,8 @@ class PluginPanelRegistry:
             "element_kind": panel_spec.get("element_kind", "plugin-inspector"),
             "component": panel_spec.get("component"),
             "src": panel_spec.get("src"),
+            "ide": panel_spec.get("ide", True) is not False,
+            "sensitive": panel_spec.get("sensitive") is True,
         })
         if not existing.get("enabled", True):
             existing["enabled"] = True
