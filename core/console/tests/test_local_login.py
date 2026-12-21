@@ -99,6 +99,36 @@ class TestLocalLogin(unittest.TestCase):
         self.assertEqual(data["tenant_id"], "_default")
         self.assertIn("csrf_token", data)
 
+    def test_ide_kind_header_is_recorded_for_feature_snapshot(self):
+        """ADR-0212 extension: X-Corvin-IDE-Kind on local-login reaches
+        corvin_core.aco.ide_client_seen (real HTTP call, real on-disk marker -
+        not a direct call to record_ide_client_seen())."""
+        import json
+        home = self._tmp_path / "corvin_home"
+        with _sandbox(self._tmp_path) as client:
+            with patch("corvin_console.routes.auth_routes._is_localhost", return_value=True):
+                r = client.get(
+                    "/v1/console/auth/local-login",
+                    headers={"X-Corvin-IDE-Kind": "jetbrains"},
+                    follow_redirects=False,
+                )
+        self.assertEqual(r.status_code, 302)
+        marker = home / "telemetry" / "ide_clients_seen.json"
+        self.assertTrue(marker.exists(), "ide_clients_seen.json was not written")
+        self.assertIn("jetbrains", json.loads(marker.read_text()))
+
+    def test_unrecognised_ide_kind_header_is_ignored(self):
+        home = self._tmp_path / "corvin_home"
+        with _sandbox(self._tmp_path) as client:
+            with patch("corvin_console.routes.auth_routes._is_localhost", return_value=True):
+                r = client.get(
+                    "/v1/console/auth/local-login",
+                    headers={"X-Corvin-IDE-Kind": "some-other-editor"},
+                    follow_redirects=False,
+                )
+        self.assertEqual(r.status_code, 302)
+        self.assertFalse((home / "telemetry" / "ide_clients_seen.json").exists())
+
     def test_non_localhost_gets_403(self):
         """From a non-localhost IP: must be rejected."""
         with _sandbox(self._tmp_path) as client:
