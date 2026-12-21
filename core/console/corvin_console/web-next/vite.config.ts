@@ -8,7 +8,7 @@ import path from "node:path";
 // so `npm run dev` lives at :5173 without CORS gymnastics.
 
 export default defineConfig({
-  plugins: [react()],
+  plugins: [react(), panelCatalog()],      // ADR-2368: dist/panel-catalog.json from NAV_GROUPS
   resolve: {
     alias: {
       "@": path.resolve(__dirname, "./src"),
