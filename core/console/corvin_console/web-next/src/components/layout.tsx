@@ -112,6 +112,11 @@ interface NavItem {
    *  sidebar does not advertise a page whose actions would all answer 403; the
    *  backend check remains the real gate. Unknown tier = hidden. */
   requiredTier?: readonly string[];
+  /** ADR-2368: a sensitive panel (secrets, backup/restore, audit exports, users/roles, licence, consent) is not offered as a VS Code
+   *  window until the person allows it there. Read at build time into dist/panel-catalog.json (vite-panel-catalog.mjs). */
+  sensitive?: boolean;
+  /** ADR-2368: false keeps this panel out of the IDE entirely. */
+  ide?: boolean;
 }
 
 interface NavGroup {
@@ -273,13 +278,13 @@ export const NAV_GROUPS: NavGroup[] = [
     collapsible: true,
     defaultOpen: false,
     items: [
-      { to: "/app/api-keys",       label: "API Keys",           icon: KeyRound },
+      { to: "/app/api-keys",       label: "API Keys",           icon: KeyRound, sensitive: true },
       // Licensing Audit was folded into the Audit & Compliance panel as its
       // "Learning events" section (2026-09-20). It read the same
       // /v1/console/v1/licensing/audit-events store the Learnings panel's
       // "Audit Events" tab did, so the records had two homes and neither was
       // the compliance page where an auditor looks. Its route redirects here.
-      { to: "/app/compliance",     label: "Audit & Compliance", icon: ShieldCheck },
+      { to: "/app/compliance",     label: "Audit & Compliance", icon: ShieldCheck, sensitive: true },
       { to: "/app/ldd",            label: "Quality",            icon: Boxes },
       // Ex-"Observability" group, moved here so it sits directly above Settings.
       { to: "/app/quality",        label: "Quality Gates",      icon: CheckCircle },
@@ -516,6 +521,16 @@ const MANIFEST_ICONS: Record<string, React.ComponentType<{ className?: string }>
   Video,
 };
 
+/** ADR-2368: is this tab an embedded console page (`?embed=1` once, remembered for the tab in sessionStorage)? */
+export function isEmbedded(): boolean {
+  try {
+    if (new URLSearchParams(window.location.search).get("embed") === "1") sessionStorage.setItem("corvin.embed", "1");
+    return sessionStorage.getItem("corvin.embed") === "1";
+  } catch {
+    return false;
+  }
+}
+
 export function AppLayout() {
   const { session, logout } = useAuth();
   const navigate = useNavigate();
@@ -546,6 +561,18 @@ export function AppLayout() {
 
   // Close mobile nav on route change
   React.useEffect(() => { setMobileNavOpen(false); }, [location.pathname]);
+
+  // ADR-2368 (T-0667): embedded in another surface (a VS Code window) - the page alone, without the sidebar and the header. Same route,
+  // same session, same gates: only the chrome is left out. Kept for the tab's lifetime, so a link inside the page stays embedded.
+  if (isEmbedded()) {
+    return (
+      <main className="min-h-screen bg-background px-4 py-4" data-embed="1">
+        <RouteErrorBoundary key={location.pathname} label={location.pathname}>
+          <Outlet />
+        </RouteErrorBoundary>
+      </main>
+    );
+  }
 
   const sidebarContent = (
     <>
