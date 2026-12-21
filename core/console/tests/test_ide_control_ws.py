@@ -21,6 +21,8 @@ class _Sess:
     created_at = last_active_at = 0.0
     turn_count = 0
     workdir = None
+    kind = "main"           # ADR-2363: a session is a main or a side chat
+    parent_sid = None
 
 
 async def _turn(sess, prompt, **_kw):  # noqa: ANN001

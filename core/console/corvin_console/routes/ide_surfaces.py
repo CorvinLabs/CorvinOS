@@ -33,7 +33,8 @@ from ..deps import require_csrf, require_session
 log = logging.getLogger("corvin.console.ide_surfaces")
 router = APIRouter()
 
-_LISTED_KEYS = ("title", "places", "default_place", "content", "context", "ide_actions", "learning_loop", "protocol")
+_LISTED_KEYS = ("title", "places", "default_place", "content", "context", "ide_actions", "learning_loop", "protocol",
+                "agent_control")   # ADR-2367: the host needs it to refuse element control of an excluded window
 #: Seconds between two runs of one action of one window: a run is a person pressing a button, not a counter that
 #: would let ratings pass the learning gate's reality check (same reasoning as plugins.AGENT_RUN_MIN_INTERVAL_S).
 INVOKE_MIN_INTERVAL_S = 2.0

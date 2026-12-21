@@ -43,7 +43,10 @@ _PLACEHOLDER = re.compile(r"\{\{\s*([a-z0-9_]{1,48})\s*\}\}")
 _HTML = re.compile(r"<\s*/?\s*[a-zA-Z!]")
 _DATA_IMAGE = re.compile(r"data:image/(png|jpeg|gif|webp);base64,[A-Za-z0-9+/=]+")
 _TOP_KEYS = {"protocol", "title", "places", "default_place", "content", "actions", "ide_actions", "context",
-             "learning_loop"}
+             "learning_loop", "agent_control"}
+#: Element control by the agent (ADR-2367): every declared field/button/tool element is controllable unless its author says
+#: `agent: false`; a field with `sensitive: true` is never read back to the agent; `agent_control: false` excludes the window.
+_AGENT_KEYS = {"field": {"agent", "sensitive"}, "button": {"agent"}, "tool": {"agent"}}
 
 
 def _text(v: Any, limit: int, where: str, errs: List[str], *, required: bool = True, html_ok: bool = False) -> Optional[str]:
@@ -74,11 +77,16 @@ def _spec_element(el: Any, i: int, errs: List[str], action_ids: set, ids: set) -
         "heading": {"text"}, "markdown": {"text"}, "text": {"text"}, "list": {"items"},
         "table": {"columns", "rows"}, "field": {"id", "label", "input", "options", "max_length", "placeholder"},
         "button": {"action", "label"}, "image": {"src", "alt"}, "status": {"text", "tone"}, "tool": {"tool", "id", "label"},
-    }[t] | {"type"}
+    }[t] | {"type"} | _AGENT_KEYS.get(t, set())
     extra = sorted(set(el) - allowed)
     if extra:
         errs.append(f"{at}: unknown field(s) {extra}")
     out: Dict[str, Any] = {"type": t}
+    for flag in sorted(_AGENT_KEYS.get(t, set()) & set(el)):
+        if not isinstance(el[flag], bool):
+            errs.append(f"{at}.{flag} must be true or false")
+        else:
+            out[flag] = el[flag]
     if t in ("heading", "text"):
         out["text"] = _text(el.get("text"), 200 if t == "heading" else MAX_TEXT, f"{at}.text", errs)
     elif t == "markdown":
@@ -288,6 +296,11 @@ def validate(decl: Any, *, origin: str = "community", loop_ids: Iterable[str] = 
         errs.append(f"context must be a list of {', '.join(CONTEXT_KEYS)}")
         ctx = []
     out["context"] = list(dict.fromkeys(ctx))
+    if "agent_control" in decl:
+        if not isinstance(decl["agent_control"], bool):
+            errs.append("agent_control must be true or false")
+        else:
+            out["agent_control"] = decl["agent_control"]
     loop = decl.get("learning_loop")
     if loop is not None:
         if loop not in set(loop_ids):
