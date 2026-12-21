@@ -55,7 +55,7 @@ def _surface_target(action: str, args: dict[str, Any]) -> str | None:
 @router.post("/ide/act")
 async def act(body: ActReq, x_corvin_ide_token: Annotated[str | None, Header()] = None) -> dict[str, Any]:
     tenant_id, sid, fp = _who(x_corvin_ide_token)
-    out = await ide_bridge.request(tenant_id, sid, body.action, body.args, origin_window=ide_bridge.origin_of(x_corvin_ide_token or ""))
+    out = await ide_bridge.request(tenant_id, sid, body.action, body.args, origin_socket=ide_bridge.origin_of(x_corvin_ide_token or ""))
     target = _surface_target(body.action, body.args)
     # ADR-2369: how the IDE handled it - asked the person, ran it without a question ("autonomous": not individually
     # confirmed), or refused it under an absolute bound. Closed codes only (ide_bridge.MODES / BOUNDS).

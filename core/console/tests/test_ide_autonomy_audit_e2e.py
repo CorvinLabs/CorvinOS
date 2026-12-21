@@ -44,7 +44,14 @@ class _Sess:
 
 
 async def _turn(sess, prompt, **_kw):  # noqa: ANN001
-    """The corvin-ide tool's call, with a token minted INSIDE the turn (after ``touch`` on the person's message)."""
+    """The corvin-ide tool's call, with a token minted INSIDE the turn (after ``touch`` on the person's message). A prompt "later" makes
+    no call; a held prompt waits (as a turn queued on the session lock does) until the test releases it."""
+    if prompt == "later":
+        yield {"type": "done"}
+        return
+    if CALL.get("hold") is not None and prompt == "first":
+        import asyncio  # noqa: PLC0415
+        await asyncio.to_thread(CALL["hold"].wait, 10)
     token = ide_bridge.mint("_default", "s1", "fp")
     out = await ide_route.act(ide_route.ActReq(action=CALL["action"], args=CALL["args"]), x_corvin_ide_token=token)
     yield {"type": "result", "text": json.dumps(out)}
@@ -141,6 +148,42 @@ def test_a_turn_written_elsewhere_is_other(client):
         _until(tab, "done")
 
 
+def test_a_queued_turn_keeps_its_own_origin_when_the_ide_window_writes_later(client):
+    """Review 2026-12-21 finding 3: a turn written in a browser tab that waits (session lock) while the person then writes in the IDE
+    window must stay ``other`` - its origin is carried by its own task, not read from the chat's latest writer."""
+    import threading  # noqa: PLC0415
+    CALL["hold"] = threading.Event()
+    try:
+        with client.websocket_connect(URL) as ide_ws, client.websocket_connect(URL) as tab:
+            _hello(ide_ws, ["surface.fill"])
+            _until(tab, "ready")
+            CALL.update(action="surface.fill", args={"plugin": "surface-x", "element": "topic", "value": "v", "rev": "r1"})
+            tab.send_json({"type": "user", "text": "first"})        # written in the browser tab; its turn waits
+            _sync(tab)
+            ide_ws.send_json({"type": "user", "text": "later"})     # then the person writes in the IDE window
+            _sync(ide_ws)                                           # its message (and `touch`) has been handled
+            CALL["hold"].set()                                      # the browser tab's turn now mints its token
+            req = _until(ide_ws, "ide")
+            assert req["origin"] == "other", req
+            ide_ws.send_json({"type": "ide_result", "id": req["id"], "ok": True, "mode": "asked", "result": {}})
+            _until(tab, "done")
+    finally:
+        CALL.pop("hold", None)
+
+
+def test_a_socket_claiming_the_same_window_id_is_not_this_window(client):
+    """Review finding 4: origin is the socket object, not a window id string another socket could claim."""
+    with client.websocket_connect(URL) as ide_ws, client.websocket_connect(URL) as impostor:
+        _hello(ide_ws, ["surface.fill"], window="W")
+        _hello(impostor, [], window="W")                            # offers nothing: never steered, but writes as "W"
+        CALL.update(action="surface.fill", args={"plugin": "surface-x", "element": "topic", "value": "v", "rev": "r1"})
+        impostor.send_json({"type": "user", "text": "do it"})
+        req = _until(ide_ws, "ide")
+        assert req["origin"] == "other", req
+        ide_ws.send_json({"type": "ide_result", "id": req["id"], "ok": True, "mode": "asked", "result": {}})
+        _until(impostor, "done")
+
+
 def test_a_refusal_under_a_bound_is_recorded_twice_and_an_unknown_code_is_dropped(client):
     with client.websocket_connect(URL) as ws:
         _hello(ws, ["surface.press"])
@@ -176,7 +219,10 @@ def test_arming_and_disarming_are_recorded_and_invalid_reports_are_dropped(clien
         _sync(tab)
         fresh = _chain()[n0:]
         armed, disarmed = _events(fresh, "ide.autonomy.armed"), _events(fresh, "ide.autonomy.disarmed")
-        assert [(a["level"], a["minutes"], a["window"], a["target_id"]) for a in armed] == [("press", 60, "W1", "s1")], armed
+        import hashlib  # noqa: PLC0415
+        digest = hashlib.sha256(b"W1").hexdigest()[:12]                 # the raw window id never enters the chain
+        assert [(a["level"], a["minutes"], a["window"], a["target_id"]) for a in armed] == [("press", 60, digest, "s1")], armed
+        assert "W1" not in json.dumps(fresh)
         assert [(d["level"], d["reason"]) for d in disarmed] == [("press", "stop")], disarmed
 
 
