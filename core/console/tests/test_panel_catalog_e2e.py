@@ -124,3 +124,53 @@ def test_the_catalog_carries_frame_origins(tmp_path, monkeypatch):
              "frame_origins": cap.frame_origins_of({"element_kind": "react-component", "component": "TradingAgentPage"})}])
         pc = tc.get("/v1/console/capabilities/manifest").json()["panels_catalog"]
     assert pc["panels"][0]["frame_origins"] == ["http://127.0.0.1:8780"] and pc["panels"][0]["route"] == "/app/trading-agent"
+
+
+# ---- ADR-2370 (T-0676): declared elements -------------------------------------------------------------------------------------------
+
+def test_the_generator_reads_the_declared_elements_of_the_real_pages():
+    by = {p["id"]: p for p in _real_catalog()["panels"]}
+    wf = {e["id"]: e for e in by["workflows"]["elements"]}
+    assert set(wf) == {"workflows.new", "workflows.new-title", "workflows.new-id", "workflows.new-cancel", "workflows.new-create"}, wf
+    assert wf["workflows.new"]["safe"] is True and wf["workflows.new-create"]["safe"] is False and wf["workflows.new-title"]["kind"] == "field"
+    assert [e["id"] for e in by["models"]["elements"]] == ["models.catalog-filter"]
+    assert all(not p["elements"] for p in by.values() if p["id"] not in ("workflows", "models"))
+
+
+def test_the_route_never_lists_elements_for_a_sensitive_panel_and_drops_malformed_ones(tmp_path, monkeypatch):
+    cat = {"panels": [
+        {"id": "workflows", "route": "/app/workflows", "title": "Workflows", "elements": [
+            {"id": "workflows.new", "kind": "button", "label": "New", "safe": True},
+            {"id": "forge.sneak", "kind": "button", "label": "Another panel's id"},
+            {"id": "workflows.x", "kind": "script", "label": "Unknown kind"},
+            {"id": "workflows.f", "kind": "field", "label": "A field", "safe": True}]},
+        {"id": "api-keys", "route": "/app/api-keys", "title": "API Keys", "sensitive": True,
+         "elements": [{"id": "api-keys.reveal", "kind": "button", "label": "Reveal"}]},
+        {"id": "tenant-backup", "route": "/app/tenant-backup", "title": "Backup", "elements": [{"id": "tenant-backup.restore", "kind": "button", "label": "Restore"}]}]}
+    f = tmp_path / "panel-catalog.json"
+    f.write_text(json.dumps(cat), encoding="utf-8")
+    with _client(tmp_path) as tc:
+        from corvin_console.routes import capabilities as cap
+        monkeypatch.setattr(cap, "_CATALOG_FILE", f)
+        monkeypatch.setattr(cap, "_get_plugin_panels", lambda tid: [])
+        by = {p["id"]: p for p in tc.get("/v1/console/capabilities/manifest").json()["panels_catalog"]["panels"]}
+    assert by["workflows"]["elements"] == [{"id": "workflows.new", "kind": "button", "label": "New", "safe": True},
+                                           {"id": "workflows.f", "kind": "field", "label": "A field", "safe": False}]
+    assert by["api-keys"]["elements"] == [] and by["tenant-backup"]["elements"] == [], "a sensitive panel never has controllable elements"
+
+
+@pytest.mark.parametrize("bad, message", [
+    ('<input data-ide-el={id} data-ide-kind="field" data-ide-label="X" />', "literal string"),
+    ('<input data-ide-el="workflows.a" data-ide-kind="field" data-ide-label="X" /><b data-ide-el="workflows.a" data-ide-kind="field" data-ide-label="Y" />', "declared twice"),
+    ('<input data-ide-el="nopanel.a" data-ide-kind="field" data-ide-label="X" />', "no console panel"),
+    ('<input data-ide-el="workflows.a" data-ide-kind="link" data-ide-label="X" />', "field\\\" or \\\"button"),
+])
+def test_a_bad_marker_fails_the_build(tmp_path, bad, message):
+    node = _node()
+    if node is None or not (_WEB / "node_modules" / "typescript").exists():
+        pytest.skip("node + the console's node_modules are needed")
+    (tmp_path / "x.tsx").write_text(f"export const X = () => (<div>{bad}</div>);\n", encoding="utf-8")
+    out = subprocess.run([node, "--input-type=module", "-e",
+                          "const m = await import(process.argv[1]); try { m.readElements(process.argv[2], new Set(['workflows'])); console.log('NO ERROR'); } catch (e) { console.log(e.message); }",
+                          str(_WEB / "vite-panel-catalog.mjs"), str(tmp_path)], capture_output=True, text=True, timeout=60, check=True)
+    assert "NO ERROR" not in out.stdout and message.replace('\\"', '"').replace("\\", "") in out.stdout, out.stdout

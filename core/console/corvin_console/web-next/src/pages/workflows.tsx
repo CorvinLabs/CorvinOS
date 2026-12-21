@@ -1714,6 +1714,7 @@ function CreateWorkflowDialog({
             <Label htmlFor="wf-title" className="mb-1.5 block text-xs">Title</Label>
             <Input
               id="wf-title"
+              data-ide-el="workflows.new-title" data-ide-kind="field" data-ide-label="Workflow title"
               value={title}
               onChange={(e) => handleTitleChange(e.target.value)}
               placeholder="Morning Digest"
@@ -1724,6 +1725,7 @@ function CreateWorkflowDialog({
             <Label htmlFor="wf-id" className="mb-1.5 block text-xs">Workflow ID (snake_case)</Label>
             <Input
               id="wf-id"
+              data-ide-el="workflows.new-id" data-ide-kind="field" data-ide-label="Workflow ID"
               value={id}
               onChange={(e) => setId(e.target.value)}
               placeholder="morning_digest"
@@ -1732,8 +1734,10 @@ function CreateWorkflowDialog({
           </div>
           {error && <p className="text-xs text-destructive">{error}</p>}
           <div className="flex justify-end gap-2">
-            <Button variant="ghost" size="sm" onClick={() => onOpenChange(false)}>Cancel</Button>
-            <Button size="sm" onClick={create} disabled={saving || !id}>
+            <Button variant="ghost" size="sm" onClick={() => onOpenChange(false)}
+              data-ide-el="workflows.new-cancel" data-ide-kind="button" data-ide-label="Cancel" data-ide-safe>Cancel</Button>
+            <Button size="sm" onClick={create} disabled={saving || !id}
+              data-ide-el="workflows.new-create" data-ide-kind="button" data-ide-label="Create workflow">
               {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : "Create"}
             </Button>
           </div>
@@ -2051,6 +2055,7 @@ export function WorkflowsListPage() {
             disabled={atWfLimit}
             title={atWfLimit ? `Free tier: ${wfMax} workflow max. Upgrade to Member Licensed for unlimited.` : undefined}
             onClick={() => setCreateOpen(true)}
+            data-ide-el="workflows.new" data-ide-kind="button" data-ide-label="New workflow" data-ide-safe
           >
             <Plus className="h-4 w-4" />
             New workflow

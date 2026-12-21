@@ -2126,7 +2126,15 @@ a `console_panel` gets its VS Code window automatically. The pieces:
   `COMPONENT_FRAME_ORIGINS` for a page bundled in core (TradingAgentPage -> `http://127.0.0.1:8780`, pinned to the page's constant
   by test). Only `http://127.0.0.1|localhost:<port>` survives. The IDE's pass-through gives every console page it serves a CSP
   `frame-src 'self' <catalogued origins>`, so a console page in VS Code can frame only those.
-- **Test:** `core/console/tests/test_panel_catalog_e2e.py` (the real generator on the real `layout.tsx`, through the route).
+- **Declared elements** (ADR-2370, T-0676): a page element is controllable by Corvin only if its source marks it with literal
+  attributes: `data-ide-el="<panel>.<element>"`, `data-ide-kind="field|button"`, `data-ide-label="..."`, and optionally a bare
+  `data-ide-safe` on a button that has no effect beyond the page (it opens a dialog, cancels).
+  - The catalog build reads them from every `.tsx` (`readElements`) into `elements` per panel. A non-literal value, an unknown kind,
+    an unknown panel or a duplicate id fails the build.
+  - `panels_catalog` re-validates the list and gives a sensitive panel none, ever.
+  - Marked today: Workflows (new, title, id, cancel, create) and Models (the catalog search).
+  - The IDE side (asked like ADR-2367, autonomy as ADR-2369) is ide_chat 0.6.50.
+- **Test:** `core/console/tests/test_panel_catalog_e2e.py` (the real generator on the real `layout.tsx` and pages, through the route).
 
 ### App-bound channels (`bridge_channel`, ADR-2333)
 
