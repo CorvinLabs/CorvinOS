@@ -48,8 +48,14 @@ def _surface_target(action: str, args: dict[str, Any]) -> str | None:
     def _id(v: Any) -> str:
         return v if isinstance(v, str) and _ID_SHAPED.fullmatch(v) else "?"
 
+    def _target(v: Any) -> str:
+        # ADR-2370: a console window is addressed as ``console:<panel-id>`` - recorded as such, its panel id held to the same shape
+        if isinstance(v, str) and v.startswith("console:"):
+            return f"console:{_id(v[8:])}"
+        return _id(v)
+
     element = args.get("element", args.get("action"))
-    return f"{_id(args.get('plugin'))}/{_id(element)}" if element is not None else _id(args.get("plugin"))
+    return f"{_target(args.get('plugin'))}/{_id(element)}" if element is not None else _target(args.get("plugin"))
 
 
 @router.post("/ide/act")

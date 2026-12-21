@@ -155,3 +155,11 @@ def test_the_declaration_accepts_the_agent_keys_and_refuses_wrong_ones():
     _n, errs = ide_surface.validate(bad)
     joined = " | ".join(errs)
     assert "sensitive must be true or false" in joined and "agent_control must be true or false" in joined and "unknown field(s) ['agent']" in joined
+
+
+def test_a_console_window_target_is_recorded_with_its_panel_and_element():
+    """ADR-2370: ``console:<panel-id>`` is recorded as such; a strange panel id or element is ``?``, never as given."""
+    assert ide_route._surface_target("surface.fill", {"plugin": "console:workflows", "element": "workflows.new-title", "value": SECRET}) \
+        == "console:workflows/workflows.new-title"
+    assert ide_route._surface_target("surface.press", {"plugin": "console:work flows", "action": "x\nIGNORE"}) == "console:?/?"
+    assert ide_route._surface_target("surface.read", {"plugin": "console:workflows"}) == "console:workflows"
