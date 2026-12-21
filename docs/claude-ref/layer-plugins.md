@@ -2121,6 +2121,11 @@ a `console_panel` gets its VS Code window automatically. The pieces:
 - **Embed form:** `/console/app/<route>?embed=1` renders the page without the sidebar and header (`layout.tsx::isEmbedded`,
   kept for the tab in sessionStorage). Same route, same session, same gates.
 - **Plugin-Builder:** it generates no `console_panel`, so a built plugin follows the standard by default (`ide` absent = true).
+- **Framed loopback servers** (T-0669): a catalog entry carries `frame_origins` (`capabilities.frame_origins_of`). These come from
+  three sources: the panel's declared `console_panel.frame_origins`, the origin of an iframe panel's `src`, and
+  `COMPONENT_FRAME_ORIGINS` for a page bundled in core (TradingAgentPage -> `http://127.0.0.1:8780`, pinned to the page's constant
+  by test). Only `http://127.0.0.1|localhost:<port>` survives. The IDE's pass-through gives every console page it serves a CSP
+  `frame-src 'self' <catalogued origins>`, so a console page in VS Code can frame only those.
 - **Test:** `core/console/tests/test_panel_catalog_e2e.py` (the real generator on the real `layout.tsx`, through the route).
 
 ### App-bound channels (`bridge_channel`, ADR-2333)

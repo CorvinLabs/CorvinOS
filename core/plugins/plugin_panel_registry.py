@@ -77,6 +77,8 @@ class PanelEntry:
     # ADR-2368: `ide: false` keeps the panel out of VS Code; `sensitive: true` offers it there only after the person allows it
     ide: bool = True
     sensitive: bool = False
+    # ADR-2368: loopback origins the panel frames (its own server); validated where the catalog is served (capabilities.py)
+    frame_origins: Optional[list] = None
     registered_at: int = None
     enabled_at: Optional[int] = None
     disabled_at: Optional[int] = None
@@ -156,6 +158,7 @@ class PluginPanelRegistry:
             src=panel_spec.get("src"),
             ide=panel_spec.get("ide", True) is not False,
             sensitive=panel_spec.get("sensitive") is True,
+            frame_origins=[o for o in (panel_spec.get("frame_origins") or []) if isinstance(o, str)][:5] or None,
         )
 
         self.data["panels"].append(asdict(entry))
@@ -195,6 +198,7 @@ class PluginPanelRegistry:
             "src": panel_spec.get("src"),
             "ide": panel_spec.get("ide", True) is not False,
             "sensitive": panel_spec.get("sensitive") is True,
+            "frame_origins": [o for o in (panel_spec.get("frame_origins") or []) if isinstance(o, str)][:5] or None,
         })
         if not existing.get("enabled", True):
             existing["enabled"] = True

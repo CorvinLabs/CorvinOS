@@ -22,6 +22,7 @@ makes that later change non-breaking.
 """
 from __future__ import annotations
 
+import re
 import threading
 import time
 
@@ -211,6 +212,28 @@ def _read_flags_uncached(tenant_id: str) -> dict[str, bool]:
         return {flag: False for flag in GATED_FLAGS}
 
 
+#: ADR-2368 (T-0669): a page bundled in the core frontend that frames a plugin's own loopback server names that server here - pinned
+#: against the page's constant by test_panel_catalog_e2e.py (trading-agent.tsx TRADING_AGENT_PANEL_BASE).
+COMPONENT_FRAME_ORIGINS: dict[str, tuple[str, ...]] = {"TradingAgentPage": ("http://127.0.0.1:8780",)}
+_LOOPBACK_ORIGIN = re.compile(r"http://(127\.0\.0\.1|localhost):\d{1,5}")
+
+
+def frame_origins_of(p: dict) -> list[str]:
+    """ADR-2368: the loopback origins a plugin panel may frame - its declared ``frame_origins``, the origin of an iframe panel's ``src``,
+    and what the core declares for a bundled page. Anything not ``http://127.0.0.1|localhost:<port>`` is dropped. The IDE's console
+    window lets its page frame exactly these (and itself), nothing else."""
+    found: list[str] = []
+    for o in p.get("frame_origins") or []:
+        if isinstance(o, str):
+            found.append(o.rstrip("/"))
+    if p.get("element_kind") == "iframe" and isinstance(p.get("src"), str):
+        m = re.match(r"(http://[^/]+)", p["src"])
+        if m:
+            found.append(m.group(1))
+    found.extend(COMPONENT_FRAME_ORIGINS.get(p.get("component") or "", ()))
+    return sorted({o for o in found if _LOOPBACK_ORIGIN.fullmatch(o)})
+
+
 def _plugin_panel_element(p: dict) -> dict:
     """Build the PanelElement for a registered plugin panel.
 
@@ -281,6 +304,7 @@ def _get_plugin_panels(tenant_id: str = "_default") -> list[dict]:
                 # only after the person allows it)
                 "ide": p.get("ide", True) is not False,
                 "sensitive": p.get("sensitive") is True,
+                "frame_origins": frame_origins_of(p),
             }
             for p in panels
         ]
@@ -692,7 +716,7 @@ def panels_catalog(gated_panels: list[dict], flags: dict, tier: Any) -> dict:
         route = p["route"] if p["route"].startswith("/") else f"/app/{p['route']}"
         out.append({"id": p["id"], "title": p.get("title") or p["id"], "route": route, "group": "Plugins", "icon": p.get("icon"),
                     "source": "plugin", "element_kind": (p.get("element") or {}).get("kind"), "ide": p.get("ide", True) is not False,
-                    "sensitive": p.get("sensitive") is True})
+                    "sensitive": p.get("sensitive") is True, "frame_origins": list(p.get("frame_origins") or [])})
     return {"panels": out, "reason": served["reason"]}
 
 
