@@ -7,7 +7,7 @@
   "license": "Apache-2.0",
   "scripts": {
     "dev": "vite",
-    "build": "tsc -b && vite build",
+    "build": "tsc -b && vite build --config vite.config.ts",
     "build:watch": "npm run build -- --watch",
     "type-check": "tsc -b",
     "preview": "vite preview",
