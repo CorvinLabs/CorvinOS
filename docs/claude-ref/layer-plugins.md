@@ -2074,6 +2074,18 @@ records `plugin.ide_surface.imported` with `source: marketplace`. Any other plug
 directly in its `plugin.yaml`. Example: Corvin-Marketplace `plugins/buildin/integration/sketch_window/`. Test:
 `core/console/tests/test_surface_marketplace_install_e2e.py`.
 
+**Element control by the agent (ADR-2367, T-0664..T-0666).** Through the existing IDE control channel (`corvin-ide`
+tool -> `POST /v1/console/ide/act` -> `ide_bridge` -> the IDE), four actions reach the DECLARED elements of an open
+spec/tool window: `surface.read` (read), `surface.fill` (change), `surface.press` (danger), `surface.tool` (get read,
+else change). The IDE asks the person before every change (ide_chat `ideactions.js`: modal question with the full
+value, community windows every time, a press every time) and refuses frame windows, excluded elements/windows and a
+stale `rev` before any question; the console relays only actions the IDE advertised. Declaration keys (validated in
+`ide_surface.py`): `agent: false` on a field/button/tool element, `sensitive: true` on a field (never read back),
+`agent_control: false` on the window (listed to the host; the import preview says it). Audit: `ide.action` with
+`trigger` = `<plugin>/<element>` (ids only, a non-id recorded as `?`) and the outcome - never a value, drawing or
+prompt; a press also records `ide.surface.invoke` before it runs. Test: `core/console/tests/test_ide_element_control_e2e.py`;
+the whole chain with a real turn and VS Code's real dialog: Corvin-Marketplace ide_chat `vscode/test/ui-element-control.mjs`.
+
 ### App-bound channels (`bridge_channel`, ADR-2333)
 
 A plugin may own one messaging chat: its messages go to the plugin's handler and
