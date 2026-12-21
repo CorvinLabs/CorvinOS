@@ -48,7 +48,9 @@ export function readCatalog(layoutFile) {
     }
   }
   if (panels.length < 5) throw new Error(`panel catalog: only ${panels.length} panels read from NAV_GROUPS - the parser no longer understands it`);
-  const elements = readElements(path.join(path.dirname(layoutFile), ".."), new Set(panels.map((p) => p.id)));
+  // never on a sensitive panel or the chat (review finding 12): a marker there fails the build, the server drops it as well
+  const closed = new Set([...panels.filter((p) => p.sensitive).map((p) => p.id), ...NEVER_CONTROLLED]);
+  const elements = readElements(path.join(path.dirname(layoutFile), ".."), new Set(panels.map((p) => p.id)), closed);
   for (const p of panels) p.elements = elements.get(p.id) || [];
   return { format: "corvin.panel-catalog", version: 1, source: "NAV_GROUPS (src/components/layout.tsx)", panels };
 }
@@ -59,11 +61,14 @@ export function readCatalog(layoutFile) {
  * every .tsx under src/: only these ids are ever controllable; an element that shows up in the DOM at runtime (rendered markdown, data) never
  * is. The id's prefix names its panel. A non-literal value, an unknown kind, a duplicate id or an unknown panel fails the build.
  */
-export function readElements(srcDir, panelIds) {
+/** Panels whose pages may never declare controllable elements, whatever NAV_GROUPS says (mirrors capabilities.SENSITIVE_PANEL_IDS + the chat). */
+export const NEVER_CONTROLLED = ["chat", "api-keys", "tenant-backup", "compliance", "people", "orgs", "license", "licensing-audit", "consent", "secrets", "vault"];
+
+export function readElements(srcDir, panelIds, closed = new Set(NEVER_CONTROLLED)) {
   const out = new Map();
   const seen = new Set();
   const files = [];
-  const walk = (d) => { for (const e of fs.readdirSync(d, { withFileTypes: true })) { const f = path.join(d, e.name); if (e.isDirectory()) walk(f); else if (/\.tsx$/.test(e.name)) files.push(f); } };
+  const walk = (d) => { for (const e of fs.readdirSync(d, { withFileTypes: true })) { const f = path.join(d, e.name); if (e.isDirectory()) walk(f); else if (/\.(tsx|jsx)$/.test(e.name)) files.push(f); } };
   walk(srcDir);
   for (const file of files) {
     const text = fs.readFileSync(file, "utf8");
@@ -73,6 +78,9 @@ export function readElements(srcDir, panelIds) {
       if (ts.isJsxAttributes(n)) {
         const attrs = new Map(n.properties.filter(ts.isJsxAttribute).map((a) => [a.name.getText(), a]));
         const el = attrs.get("data-ide-el");
+        if (el && n.properties.some(ts.isJsxSpreadAttribute)) {
+          throw new Error(`${path.relative(srcDir, file)}: an element with data-ide-el must not take spread props ({...x}) - they could override its id (ADR-2370)`);
+        }
         if (el) {
           const lit = (name) => {
             const a = attrs.get(name);
@@ -90,6 +98,7 @@ export function readElements(srcDir, panelIds) {
           if (typeof label !== "string" || !label.trim() || label.length > 80) throw new Error(`${where}: ${id}: data-ide-label is required (at most 80 characters)`);
           const panel = id.split(".")[0];
           if (!panelIds.has(panel)) throw new Error(`${where}: ${id}: no console panel "${panel}" in NAV_GROUPS`);
+          if (closed.has(panel)) throw new Error(`${where}: ${id}: "${panel}" is sensitive or the chat - Corvin never operates it, so it declares no elements (ADR-2370)`);
           if (seen.has(id)) throw new Error(`${where}: ${id} is declared twice - an element id is unique (ADR-2370)`);
           seen.add(id);
           if (!out.has(panel)) out.set(panel, []);
