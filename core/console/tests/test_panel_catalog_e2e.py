@@ -177,3 +177,15 @@ def test_a_bad_marker_fails_the_build(tmp_path, bad, message):
                           "const m = await import(process.argv[1]); try { m.readElements(process.argv[2], new Set(['workflows', 'api-keys', 'chat'])); console.log('NO ERROR'); } catch (e) { console.log(e.message); }",
                           str(_WEB / "vite-panel-catalog.mjs"), str(tmp_path)], capture_output=True, text=True, timeout=60, check=True)
     assert "NO ERROR" not in out.stdout and message.replace('\\"', '"').replace("\\", "") in out.stdout, out.stdout
+
+
+def test_the_build_and_the_server_close_the_same_panels():
+    """Review round 2, N6: the build's NEVER_CONTROLLED and the server's SENSITIVE_PANEL_IDS (+ the chat) are one list in two places."""
+    node = _node()
+    if node is None or not (_WEB / "node_modules" / "typescript").exists():
+        pytest.skip("node + the console's node_modules are needed")
+    out = subprocess.run([node, "--input-type=module", "-e",
+                          "const m = await import(process.argv[1]); process.stdout.write(JSON.stringify(m.NEVER_CONTROLLED))",
+                          str(_WEB / "vite-panel-catalog.mjs")], capture_output=True, text=True, timeout=60, check=True)
+    from corvin_console.routes import capabilities as cap  # noqa: PLC0415
+    assert set(json.loads(out.stdout)) == set(cap.SENSITIVE_PANEL_IDS) | {"chat"}
