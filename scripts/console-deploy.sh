@@ -108,9 +108,9 @@ if [ "${CONSOLE_DEPLOY_SKIP_TSC:-0}" = "1" ]; then
   TSC_STEP=""
 fi
 if [ "$FAST" -eq 1 ]; then
-  BUILD_CMD=(sh -c "$TSC_STEP ./node_modules/.bin/vite build --minify esbuild --outDir $STAGE")
+  BUILD_CMD=(sh -c "$TSC_STEP ./node_modules/.bin/vite build --config vite.config.ts --minify esbuild --outDir $STAGE")
 else
-  BUILD_CMD=(sh -c "$TSC_STEP ./node_modules/.bin/vite build --outDir $STAGE")
+  BUILD_CMD=(sh -c "$TSC_STEP ./node_modules/.bin/vite build --config vite.config.ts --outDir $STAGE")
 fi
 if ! "${BUILD_CMD[@]}" >"$BUILD_LOG" 2>&1; then
   echo "BUILD FAILED" >&2
