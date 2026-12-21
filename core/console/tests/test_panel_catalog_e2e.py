@@ -89,6 +89,38 @@ def test_the_registry_keeps_ide_and_sensitive(tmp_path):
     sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "plugins"))
     from plugin_panel_registry import PluginPanelRegistry  # noqa: PLC0415
     reg = PluginPanelRegistry(str(tmp_path / "panels.json"))
-    reg.register_panel("p1", {"id": "plugin-p1", "label": "P1", "route": "/app/p1", "icon": "X", "group": "g", "ide": False, "sensitive": True})
+    reg.register_panel("p1", {"id": "plugin-p1", "label": "P1", "route": "/app/p1", "icon": "X", "group": "g", "ide": False, "sensitive": True,
+                              "frame_origins": ["http://127.0.0.1:8790"]})
     p = reg.get_panel("plugin-p1")
-    assert p["ide"] is False and p["sensitive"] is True
+    assert p["ide"] is False and p["sensitive"] is True and p["frame_origins"] == ["http://127.0.0.1:8790"]
+
+
+def test_frame_origins_are_loopback_only_and_the_trading_page_is_pinned():
+    """T-0669: what a console window may frame comes from the catalog - declared loopback origins, an iframe panel's src origin, and the
+    core's entry for a bundled page; anything else is dropped. The core entry is pinned to the page's own constant."""
+    from corvin_console.routes import capabilities as cap  # noqa: PLC0415
+    assert cap.frame_origins_of({"frame_origins": ["http://127.0.0.1:8790/", "https://evil.example", "http://10.0.0.5:80", "file:///etc"]}) \
+        == ["http://127.0.0.1:8790"]
+    assert cap.frame_origins_of({"element_kind": "iframe", "src": "http://localhost:9100/app/x"}) == ["http://localhost:9100"]
+    assert cap.frame_origins_of({"element_kind": "react-component", "component": "TradingAgentPage"}) == ["http://127.0.0.1:8780"]
+    page_file = _WEB / "src" / "pages" / "trading-agent.tsx"
+    if not page_file.exists():
+        pytest.skip("this checkout does not ship the trading agent's page (it lives on the branch that serves the console)")
+    page = page_file.read_text(encoding="utf-8")
+    import re  # noqa: PLC0415
+    base = re.search(r'TRADING_AGENT_PANEL_BASE\s*=\s*"([^"]+)"', page).group(1)
+    assert base.rstrip("/") in cap.COMPONENT_FRAME_ORIGINS["TradingAgentPage"], "the core's entry must name the page's own server"
+
+
+def test_the_catalog_carries_frame_origins(tmp_path, monkeypatch):
+    f = tmp_path / "panel-catalog.json"
+    f.write_text(json.dumps({"panels": []}), encoding="utf-8")
+    with _client(tmp_path) as tc:
+        from corvin_console.routes import capabilities as cap
+        monkeypatch.setattr(cap, "_CATALOG_FILE", f)
+        monkeypatch.setattr(cap, "_get_plugin_panels", lambda tid: [
+            {"id": "plugin-trading_agent", "title": "Trading Agent", "route": "trading-agent", "icon": "Package", "kind": "plugin",
+             "requiredFlag": None, "requiredCapability": None, "element": {"kind": "react-component"}, "ide": True, "sensitive": False,
+             "frame_origins": cap.frame_origins_of({"element_kind": "react-component", "component": "TradingAgentPage"})}])
+        pc = tc.get("/v1/console/capabilities/manifest").json()["panels_catalog"]
+    assert pc["panels"][0]["frame_origins"] == ["http://127.0.0.1:8780"] and pc["panels"][0]["route"] == "/app/trading-agent"
