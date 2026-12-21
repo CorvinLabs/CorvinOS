@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import contextvars
 import secrets
 import threading
 import time
@@ -31,7 +32,12 @@ _TOKENS: dict[str, tuple[str, str, str, float]] = {}      # token -> (tenant, ch
 _CLIENTS: dict[tuple[str, str], list["_Client"]] = {}     # (tenant, chat sid) -> the IDE windows on that chat, the one in use last
 _WROTE: dict[tuple[str, str], str] = {}                   # (tenant, chat sid) -> the IDE window the person last wrote from
 _PENDING: dict[str, tuple["asyncio.Future[dict[str, Any]]", tuple[str, str], "_Client"]] = {}
-_ORIGIN: dict[str, "str | None"] = {}                     # token -> the IDE window its turn was written from (None: a browser tab)
+_ORIGIN: dict[str, Any] = {}                              # token -> the IDE SOCKET its turn was written from (None: a browser tab)
+#: The IDE socket the person wrote THIS turn from (ADR-2369; review 2026-12-21 findings 3/4). Set by ``touch`` in the socket handler, right
+#: before the turn's task is created - ``asyncio.create_task`` copies it into that turn alone - and read by ``mint`` inside the turn. A
+#: per-chat global would hand a later message's window to an earlier turn still waiting for the session lock, and a window id string
+#: could be claimed by any socket; the socket object itself can be neither.
+TURN_ORIGIN: contextvars.ContextVar[Any] = contextvars.ContextVar("corvin_ide_turn_origin", default=None)
 #: How the IDE says it handled an action (ADR-2369): asked the person, ran it without a question (armed autonomy), or refused it
 #: under an absolute bound. Closed vocabularies: anything else from the socket is dropped, never recorded.
 MODES = frozenset({"asked", "autonomous", "refused", "direct"})
@@ -57,14 +63,14 @@ def mint(tenant_id: str, sid: str, sid_fingerprint: str, *, ttl_s: float = _TOKE
             _TOKENS.pop(t, None)
             _ORIGIN.pop(t, None)
         _TOKENS[token] = (tenant_id, sid, sid_fingerprint, now + ttl_s)
-        # The IDE window the person wrote this turn from (``touch`` ran on their message, before the turn): None for a browser tab.
-        # The IDE runs an action without a question (ADR-2369) only for a turn started in that same window.
-        _ORIGIN[token] = _WROTE.get((tenant_id, sid))
+        # The IDE socket the person wrote THIS turn from (TURN_ORIGIN, carried by the turn's own task): None for a browser tab.
+        # The IDE runs an action without a question (ADR-2369) only for a turn started from that same socket.
+        _ORIGIN[token] = TURN_ORIGIN.get()
     return token
 
 
-def origin_of(token: str) -> str | None:
-    """The IDE window the turn of ``token`` was written from, or ``None`` (a browser tab, an unknown token)."""
+def origin_of(token: str) -> Any:
+    """The IDE socket the turn of ``token`` was written from, or ``None`` (a browser tab, an unknown token)."""
     with _LOCK:
         return _ORIGIN.get(token or "")
 
@@ -111,6 +117,7 @@ def touch(tenant_id: str, sid: str, ws: Any) -> None:
             while len(_WROTE) >= 1000:
                 _WROTE.pop(next(iter(_WROTE)))
             _WROTE[key] = mine.window
+    TURN_ORIGIN.set(mine.ws if mine is not None else None)     # the turn about to be created carries it (see TURN_ORIGIN)
 
 
 def _pick(key: tuple[str, str]) -> "_Client | None":
@@ -180,10 +187,10 @@ def resolve(tenant_id: str, sid: str, ws: Any, msg: dict[str, Any]) -> bool:
 
 
 async def request(tenant_id: str, sid: str, action: str, args: Any = None, *, timeout_s: float = REQUEST_TIMEOUT_S,
-                  origin_window: str | None = None) -> dict[str, Any]:
+                  origin_socket: Any = None) -> dict[str, Any]:
     """One action on the IDE of chat ``sid``. Always answers ``{ok, result | error}`` (plus the IDE's ``mode``/``bound`` when it gave
-    them); never raises for an IDE that is absent, slow or says no. ``origin_window`` is the window the turn was written from
-    (``origin_of``): the request tells the IDE whether that is the window it reaches (``origin: "this_window"``) or not."""
+    them); never raises for an IDE that is absent, slow or says no. ``origin_socket`` is the IDE socket the turn was written from
+    (``origin_of``): the request tells the IDE whether it is that very socket (``origin: "this_window"``) or not."""
     if not isinstance(action, str) or not 0 < len(action) <= MAX_ACTION_CHARS:
         return {"ok": False, "error": "action must be a short string"}
     if args is None:
@@ -205,7 +212,7 @@ async def request(tenant_id: str, sid: str, action: str, args: Any = None, *, ti
         _PENDING[rid] = (fut, (tenant_id, sid), client)
     try:
         async with client.lock:
-            origin = "this_window" if origin_window is not None and client.window == origin_window else "other"
+            origin = "this_window" if origin_socket is not None and client.ws is origin_socket else "other"
             await client.ws.send_json({"type": "ide", "id": rid, "action": action, "args": args, "origin": origin})
         out = await asyncio.wait_for(fut, timeout=timeout_s)
     except asyncio.TimeoutError:
@@ -237,7 +244,9 @@ def autonomy_report(tenant_id: str, sid: str, ws: Any, msg: dict[str, Any]) -> d
     event, level = msg.get("event"), msg.get("level")
     if event not in AUTONOMY_EVENTS or level not in AUTONOMY_LEVELS:
         return None
-    out: dict[str, Any] = {"event": event, "level": level, "window": mine.window[:64]}
+    # the window id only as a short digest: the raw id names the window the console steers, so it never enters the chain (review finding 4)
+    import hashlib  # noqa: PLC0415
+    out: dict[str, Any] = {"event": event, "level": level, "window": hashlib.sha256(mine.window.encode("utf-8")).hexdigest()[:12]}
     if event == "armed":
         minutes = msg.get("minutes")
         if not isinstance(minutes, int) or isinstance(minutes, bool) or not 1 <= minutes <= 480:
