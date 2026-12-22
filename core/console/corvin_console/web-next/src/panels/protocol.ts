@@ -38,10 +38,28 @@ export interface PanelHostContext {
   dataPaths?: string[];
 }
 
+/** Real host colors threaded through alongside `corvin:host:theme`, as ready-to-use
+ *  CSS color strings (e.g. "hsl(220 13% 18%)") — never raw "H S% L%" triples, so a
+ *  receiving panel can pass each straight to `style.setProperty`. Present only when
+ *  the host itself resolved real colors from its own environment (see PanelHost.tsx's
+ *  `useHostColors` — today that means a VS Code IDE host, via the Corvin-Marketplace
+ *  `console-theme.js` injection and its `data-ide-theme` marker). Absence of this
+ *  field on a `corvin:host:theme` message means "no real host colors available",
+ *  never "these are the defaults" — a receiving panel must not guess them either. */
+export interface HostColors {
+  background?: string;
+  foreground?: string;
+  card?: string;
+  muted?: string;
+  border?: string;
+  accent?: string;
+  destructive?: string;
+}
+
 /** Host → Panel. */
 export type HostToPanel =
   | { type: "corvin:host:hello"; protocolVersion: string; ctx: PanelHostContext }
-  | { type: "corvin:host:theme"; theme: "light" | "dark" }
+  | { type: "corvin:host:theme"; theme: "light" | "dark"; colors?: HostColors }
   /** Answer to `corvin:panel:fetch`, matched by `id`. */
   | { type: "corvin:host:data"; id: string; ok: true; status: number; data: unknown }
   | { type: "corvin:host:data"; id: string; ok: false; status: number; error: string };

@@ -34,6 +34,7 @@ import {
   grantablePanelPaths,
   isPanelFetch,
   isPanelToHost,
+  type HostColors,
   type HostToPanel,
   type PanelHostContext,
 } from "./protocol";
@@ -217,6 +218,54 @@ export function useConsoleTheme(): "light" | "dark" {
   return theme;
 }
 
+/** The real colors a VS Code host resolved and set on the Console's own `<html>` —
+ *  the Corvin-Marketplace extension's `console-theme.js` (unchanged by this task)
+ *  reads them from the IDE and sets BOTH `data-ide-theme` and a set of CSS variables
+ *  (`--background`, `--foreground`, `--card`, `--muted`, `--border`, `--accent`,
+ *  `--destructive`) on `document.documentElement`, as "H S% L%" triples (no `hsl()`
+ *  wrapper). `data-ide-theme` is the trust boundary: only when it is present do we
+ *  know these are real IDE colors and not whatever a plain browser tab's stylesheet
+ *  happens to resolve for an unset custom property — so a normal browser tab (no IDE,
+ *  no marker) gets `undefined` here, never a guessed value. */
+function readHostColors(): HostColors | undefined {
+  if (typeof document === "undefined") return undefined;
+  if (!document.documentElement.hasAttribute("data-ide-theme")) return undefined;
+  const style = getComputedStyle(document.documentElement);
+  const hsl = (name: string): string | undefined => {
+    const v = style.getPropertyValue(name).trim();
+    return v ? `hsl(${v})` : undefined;
+  };
+  const colors: HostColors = {
+    background: hsl("--background"),
+    foreground: hsl("--foreground"),
+    card: hsl("--card"),
+    muted: hsl("--muted"),
+    border: hsl("--border"),
+    accent: hsl("--accent"),
+    destructive: hsl("--destructive"),
+  };
+  return Object.values(colors).some((v) => v !== undefined) ? colors : undefined;
+}
+
+/** Tracks `readHostColors()` across the SAME `<html>` mutations `useConsoleTheme`
+ *  reacts to, widened to the inline `style` attribute: `console-theme.js` sets the
+ *  resolved colors as inline custom properties on `<html>`, and a pure color change
+ *  with no light/dark flip (e.g. the IDE's accent color changing while staying in
+ *  dark mode) touches only `style`, never `data-theme`. Returns `undefined` outside
+ *  an IDE host — see `readHostColors`. */
+export function useHostColors(): HostColors | undefined {
+  const [colors, setColors] = useState<HostColors | undefined>(readHostColors);
+  useEffect(() => {
+    const obs = new MutationObserver(() => setColors(readHostColors()));
+    obs.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["data-theme", "data-ide-theme", "style"],
+    });
+    return () => obs.disconnect();
+  }, []);
+  return colors;
+}
+
 export function makeHostContext(
   p: PanelHostProps,
   effectiveTheme?: "light" | "dark",
@@ -236,6 +285,7 @@ export default function PanelHost(props: PanelHostProps) {
   const navigate = useNavigate();
   const [height, setHeight] = useState<number>(600);
   const consoleTheme = useConsoleTheme();
+  const hostColors = useHostColors();
   const apiBase = baseUrl ?? "/v1/console";
   const grantedPaths = usePanelDataPaths({ src, srcDoc, baseUrl: apiBase, dataPaths: props.dataPaths });
   const ctx = useMemo(
@@ -255,6 +305,10 @@ export default function PanelHost(props: PanelHostProps) {
   // closed-over ctx would send stale "light". The ref is always current.
   const ctxRef = useRef(ctx);
   ctxRef.current = ctx;
+  // Same reasoning as ctxRef: the onLoad handler's closure must read the CURRENT
+  // host colors, not whatever was resolved on first render.
+  const hostColorsRef = useRef(hostColors);
+  hostColorsRef.current = hostColors;
 
   // targetOrigin per panel type:
   //  - a frame that KEEPS its origin (sandbox with allow-same-origin): the origin of
@@ -270,12 +324,17 @@ export default function PanelHost(props: PanelHostProps) {
 
   // Push theme changes to an already-connected panel (initial theme rides in
   // host:hello; this covers the operator toggling AND the case where the panel
-  // connected before the theme was resolved).
+  // connected before the theme was resolved). `colors` rides along whenever the
+  // host resolved real ones (useHostColors) — undefined on a plain browser tab,
+  // so the field is simply omitted rather than sent as a guess.
   useEffect(() => {
     const win = ref.current?.contentWindow;
     if (!win) return;
-    win.postMessage({ type: "corvin:host:theme", theme: ctx.theme }, targetOriginFor());
-  }, [ctx.theme, targetOriginFor]);
+    win.postMessage(
+      { type: "corvin:host:theme", theme: ctx.theme, ...(hostColors ? { colors: hostColors } : {}) },
+      targetOriginFor(),
+    );
+  }, [ctx.theme, hostColors, targetOriginFor]);
 
   useEffect(() => {
     function onMessage(ev: MessageEvent) {
@@ -366,9 +425,16 @@ export default function PanelHost(props: PanelHostProps) {
       title="Console panel"
       onLoad={() => {
         // Belt-and-suspenders: if the panel was ready before we could answer,
-        // push the current theme once the frame has loaded.
+        // push the current theme (and real host colors, if any) once the frame
+        // has loaded.
         const win = ref.current?.contentWindow;
-        if (win) win.postMessage({ type: "corvin:host:theme", theme: ctxRef.current.theme }, targetOriginFor());
+        const colors = hostColorsRef.current;
+        if (win) {
+          win.postMessage(
+            { type: "corvin:host:theme", theme: ctxRef.current.theme, ...(colors ? { colors } : {}) },
+            targetOriginFor(),
+          );
+        }
       }}
       style={{ width: "100%", height, border: "none" }}
     />

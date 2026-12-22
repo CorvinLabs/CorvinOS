@@ -1,8 +1,8 @@
 /** Host-side dispatch proof for P5 (ADR-0363): PanelHost replies host:hello with
  *  the ctx when the embedded panel announces panel:ready. Closes the handshake
  *  loop with the P4 SDK-side test. */
-import { describe, it, expect, vi } from "vitest";
-import { render } from "@testing-library/react";
+import { describe, it, expect, vi, afterEach } from "vitest";
+import { render, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import PanelHost from "@/panels/PanelHost";
 
@@ -187,5 +187,96 @@ describe("isSafeInternalNavTarget (P4/review hardening)", () => {
     expect(isSafeInternalNavTarget("app/x")).toBe(false);
     expect(isSafeInternalNavTarget(42)).toBe(false);
     expect(isSafeInternalNavTarget(null)).toBe(false);
+  });
+});
+
+describe("host colors (real IDE colors threaded through corvin:host:theme)", () => {
+  afterEach(() => {
+    document.documentElement.removeAttribute("data-ide-theme");
+    document.documentElement.removeAttribute("style");
+  });
+
+  /** Theme-push messages the component sent, most recent last. */
+  function themeMessages(post: ReturnType<typeof vi.spyOn>): Array<Record<string, unknown>> {
+    return post.mock.calls
+      .map(([m]) => m as Record<string, unknown>)
+      .filter((m) => m.type === "corvin:host:theme");
+  }
+
+  it("never sends a colors field on a plain browser tab (no data-ide-theme marker)", async () => {
+    const { container, rerender } = render(
+      <MemoryRouter>
+        <PanelHost src="/external-panels/x/index.html" sandbox="allow-scripts allow-same-origin" theme="dark" />
+      </MemoryRouter>,
+    );
+    const iframe = container.querySelector("iframe") as HTMLIFrameElement;
+    const win = stubFrameWindow(iframe);
+    const post = vi.spyOn(win, "postMessage");
+    // Flip the theme prop to re-trigger the theme-push effect now that the stub is wired up.
+    rerender(
+      <MemoryRouter>
+        <PanelHost src="/external-panels/x/index.html" sandbox="allow-scripts allow-same-origin" theme="light" />
+      </MemoryRouter>,
+    );
+    const msgs = themeMessages(post);
+    expect(msgs.length).toBeGreaterThan(0);
+    for (const m of msgs) expect("colors" in m).toBe(false);
+  });
+
+  it("threads real IDE colors through as ready-to-use hsl() strings when data-ide-theme is set", () => {
+    document.documentElement.setAttribute("data-ide-theme", "dark");
+    document.documentElement.style.setProperty("--background", "220 13% 18%");
+    document.documentElement.style.setProperty("--foreground", "0 0% 95%");
+    document.documentElement.style.setProperty("--accent", "210 90% 60%");
+
+    const { container, rerender } = render(
+      <MemoryRouter>
+        <PanelHost src="/external-panels/x/index.html" sandbox="allow-scripts allow-same-origin" theme="dark" />
+      </MemoryRouter>,
+    );
+    const iframe = container.querySelector("iframe") as HTMLIFrameElement;
+    const win = stubFrameWindow(iframe);
+    const post = vi.spyOn(win, "postMessage");
+    rerender(
+      <MemoryRouter>
+        <PanelHost src="/external-panels/x/index.html" sandbox="allow-scripts allow-same-origin" theme="light" />
+      </MemoryRouter>,
+    );
+    const msgs = themeMessages(post);
+    expect(msgs.length).toBeGreaterThan(0);
+    const last = msgs[msgs.length - 1] as { colors?: Record<string, string> };
+    expect(last.colors).toMatchObject({
+      background: "hsl(220 13% 18%)",
+      foreground: "hsl(0 0% 95%)",
+      accent: "hsl(210 90% 60%)",
+    });
+    // --up/--down (the trading-agent's own data colors) are not a Console concept at
+    // all here; this just confirms the host never invents fields it did not resolve.
+    expect(last.colors?.card).toBeUndefined();
+  });
+
+  it("picks up a pure color change (no light/dark flip) via the same <html> observer", async () => {
+    document.documentElement.setAttribute("data-ide-theme", "dark");
+    document.documentElement.style.setProperty("--accent", "210 90% 60%");
+
+    const { container } = render(
+      <MemoryRouter>
+        <PanelHost src="/external-panels/x/index.html" sandbox="allow-scripts allow-same-origin" theme="dark" />
+      </MemoryRouter>,
+    );
+    const iframe = container.querySelector("iframe") as HTMLIFrameElement;
+    const win = stubFrameWindow(iframe);
+    const post = vi.spyOn(win, "postMessage");
+
+    // The IDE's accent color changes while staying in dark mode: data-theme never
+    // moves, only the inline style attribute does.
+    document.documentElement.style.setProperty("--accent", "30 90% 50%");
+
+    await waitFor(() => {
+      const msgs = themeMessages(post);
+      expect(msgs.length).toBeGreaterThan(0);
+      const last = msgs[msgs.length - 1] as { colors?: Record<string, string> };
+      expect(last.colors?.accent).toBe("hsl(30 90% 50%)");
+    });
   });
 });
