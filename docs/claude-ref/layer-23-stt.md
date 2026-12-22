@@ -17,7 +17,7 @@ small provider package:
 ```
 corvin_operator/voice/scripts/stt/
 ├── base.py            # STTProvider Protocol, TranscriptResult, STTError tree
-├── openai_whisper.py  # OpenAI audio transcription (default gpt-4o-transcribe)
+├── openai_whisper.py  # OpenAI audio transcription (default whisper-1)
 ├── local_whisper.py   # pywhispercpp / whisper.cpp — offline, air-gap, EU-residency
 └── resolver.py        # provider chain + fallback (default: openai → local)
 ```
@@ -68,8 +68,8 @@ Metrics: `corvin_voice_transcribed_total{stt_provider}` and
 |---|---|
 | `CORVIN_STT_PROVIDER` | Pin one provider (no fallback) |
 | `CORVIN_STT_CHAIN` | Override the default chain order |
-| `CORVIN_STT_OPENAI_MODEL` | OpenAI model (default `gpt-4o-transcribe`; operator feedback 2026-12-21 moved it off the cheaper `gpt-4o-mini-transcribe` for accuracy on short IDE voice notes) |
-| `CORVIN_STT_OPENAI_PROMPT` | Vocabulary-biasing prompt sent with every OpenAI transcription call (default: a generic "short IDE voice note about code/files/ADRs" hint) |
+| `CORVIN_STT_OPENAI_MODEL` | OpenAI model (default `whisper-1` since 2026-12-21 - a `gpt-4o-transcribe` experiment the same day translated a German voice note to English despite an explicit `language="de"`, a documented GPT-4o-family quirk `whisper-1`'s pure acoustic model doesn't have) |
+| `CORVIN_STT_OPENAI_PROMPT` | Vocabulary-biasing prompt sent with every OpenAI transcription call (default: a short acronym/proper-noun token list - `"ADR, PR, CI, API, repo, commit, VS Code, GitHub"` - deliberately not a full English sentence, since prose in one language measurably pulls short-clip output towards that language) |
 | `CORVIN_STT_OPENAI_KEY` / `OPENAI_API_KEY` | API key; falls back to `~/.config/corvin-voice/.env` |
 | `CORVIN_STT_LOCAL_MODEL` | GGML model name; unset = RAM-adaptive tier (`base-q5_1` / `small-q5_1` / `medium-q5_0`) |
 | `CORVIN_STT_LOCAL_ENGINE` | `faster-whisper` opts into the CTranslate2 engine; never the default |

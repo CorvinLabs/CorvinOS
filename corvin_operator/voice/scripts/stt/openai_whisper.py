@@ -1,13 +1,17 @@
 """OpenAI audio transcription provider.
 
-Default model: ``gpt-4o-transcribe`` (operator feedback 2026-12-21: STT quality
-too low on ``gpt-4o-mini-transcribe``, the cost-optimised default this file
-shipped with since 2026-08-31 and had never been revisited - the mini model is
-cheaper and scores fine on clean, slowly-dictated audio, but mis-hears short
-IDE voice notes (code/file/ADR vocabulary, clipped starts/ends, background
-noise) noticeably more than the full model). Override via
-``CORVIN_STT_OPENAI_MODEL`` to pin a different model (e.g. ``whisper-1``,
-``gpt-4o-mini-transcribe`` to go back to the cheaper one).
+Default model: ``whisper-1`` (operator feedback 2026-12-21: a German voice note came
+back TRANSLATED to English with ``gpt-4o-transcribe`` and a configured ``language="de"``
+— a real, documented failure mode of the GPT-4o-family transcription models: being
+LLM-based rather than a pure acoustic model, they sometimes "help" by translating a short
+clip to English even with an explicit `language` hint, especially when a prompt nudges
+them towards an English frame (see ``_DEFAULT_PROMPT`` below). ``whisper-1`` is the
+classic acoustic model: it has no translation behaviour to leak into the transcription
+endpoint (`audio.translations` is a SEPARATE API call this provider never makes) and
+reliably stays in the language `language=` names. This is a correctness fix, chosen
+over raw accuracy: wrong-language output is useless regardless of how clean the words
+in it are. Override via ``CORVIN_STT_OPENAI_MODEL`` to try ``gpt-4o-transcribe`` or
+``gpt-4o-mini-transcribe`` again.
 
 Uses ``openai.audio.transcriptions.create``. Network required; data is
 sent to OpenAI servers. Operators with EU-residency requirements should
@@ -30,19 +34,22 @@ from .base import (
 
 
 _DEFAULT_TIMEOUT_S = 60.0
-_DEFAULT_MODEL = "gpt-4o-transcribe"
+_DEFAULT_MODEL = "whisper-1"
 
 # A short, domain-specific prompt (OpenAI's transcription `prompt` param biases the model's
 # vocabulary expectations, it is not a system instruction and the model never "answers" it) -
 # these voice notes are short IDE dictations about code and documents, not general speech, and
 # unprimed general-purpose transcription over-corrects acronyms/identifiers towards dictionary
-# words (e.g. "ADR" -> "a dear", a file name -> the nearest real word). Override with
+# words (e.g. "ADR" -> "a dear", a file name -> the nearest real word).
+#
+# Bare tokens, not an English sentence (operator feedback 2026-12-21, same incident as the
+# model change above): OpenAI's own Whisper-prompting guidance says the prompt should match
+# the audio's language, because a full prose prompt in one language measurably pulls the
+# model's output towards that language on short clips - exactly backwards from what a
+# vocabulary hint should do. A short list of acronyms/proper nouns carries far less of that
+# pull while still being used verbatim in non-English tech speech. Override with
 # CORVIN_STT_OPENAI_PROMPT for a project-specific vocabulary hint (e.g. product or symbol names).
-_DEFAULT_PROMPT = (
-    "A short voice note dictated into a code editor: a question or command about source code, "
-    "a file, a pull request, or an architecture decision record (ADR). May include file names, "
-    "variable or function names, and technical acronyms (ADR, PR, CI, API, repo, commit)."
-)
+_DEFAULT_PROMPT = "ADR, PR, CI, API, repo, commit, VS Code, GitHub"
 
 def _resolve_voice_config_dir() -> Path:
     """SSOT for the corvin-voice config dir — byte-identical to
