@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Changed — OpenAI speech-to-text moved to the full `gpt-4o-transcribe` model (2026-12-21)
+- **Default STT model**: `gpt-4o-transcribe` instead of the cost-optimised `gpt-4o-mini-transcribe` (operator feedback: transcription quality too low on short IDE voice notes). `CORVIN_STT_OPENAI_MODEL` still overrides it either way.
+- **A vocabulary-biasing prompt** is now sent with every OpenAI transcription call by default (short IDE voice notes about code/files/ADRs, technical acronyms) - overridable via `CORVIN_STT_OPENAI_PROMPT`.
+
 ### Fixed — IDE control after an adversarial review (2026-12-19)
 - **Two IDE windows on one chat**: the assistant steers the one the person wrote from (`window` in `ide_hello`), across reconnects; closing one no longer disconnects the other. A request under way is freed at once when its window goes, also after a second hello. An IDE that switched control off no longer counts as connected.
 - **The `ide_run` tool described arguments the IDE does not take** (`edit.replace`, `command.run`); it now lists every action with its real ones.

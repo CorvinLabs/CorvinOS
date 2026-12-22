@@ -1,9 +1,13 @@
 """OpenAI audio transcription provider.
 
-Default model: ``gpt-4o-mini-transcribe`` (~$0.003/min as of 2026-05),
-which is 50 % cheaper than ``whisper-1`` and scores higher on German and
-mixed-language voice notes. Override via ``CORVIN_STT_OPENAI_MODEL`` to
-pin a different model (e.g. ``whisper-1``, ``gpt-4o-transcribe``).
+Default model: ``gpt-4o-transcribe`` (operator feedback 2026-12-21: STT quality
+too low on ``gpt-4o-mini-transcribe``, the cost-optimised default this file
+shipped with since 2026-08-31 and had never been revisited - the mini model is
+cheaper and scores fine on clean, slowly-dictated audio, but mis-hears short
+IDE voice notes (code/file/ADR vocabulary, clipped starts/ends, background
+noise) noticeably more than the full model). Override via
+``CORVIN_STT_OPENAI_MODEL`` to pin a different model (e.g. ``whisper-1``,
+``gpt-4o-mini-transcribe`` to go back to the cheaper one).
 
 Uses ``openai.audio.transcriptions.create``. Network required; data is
 sent to OpenAI servers. Operators with EU-residency requirements should
@@ -26,7 +30,19 @@ from .base import (
 
 
 _DEFAULT_TIMEOUT_S = 60.0
-_DEFAULT_MODEL = "gpt-4o-mini-transcribe"
+_DEFAULT_MODEL = "gpt-4o-transcribe"
+
+# A short, domain-specific prompt (OpenAI's transcription `prompt` param biases the model's
+# vocabulary expectations, it is not a system instruction and the model never "answers" it) -
+# these voice notes are short IDE dictations about code and documents, not general speech, and
+# unprimed general-purpose transcription over-corrects acronyms/identifiers towards dictionary
+# words (e.g. "ADR" -> "a dear", a file name -> the nearest real word). Override with
+# CORVIN_STT_OPENAI_PROMPT for a project-specific vocabulary hint (e.g. product or symbol names).
+_DEFAULT_PROMPT = (
+    "A short voice note dictated into a code editor: a question or command about source code, "
+    "a file, a pull request, or an architecture decision record (ADR). May include file names, "
+    "variable or function names, and technical acronyms (ADR, PR, CI, API, repo, commit)."
+)
 
 def _resolve_voice_config_dir() -> Path:
     """SSOT for the corvin-voice config dir — byte-identical to
@@ -165,7 +181,10 @@ class OpenAIWhisperProvider:
         # clock by ~3× past `budget`, blowing the caller's STT time budget.
         client = OpenAI(api_key=api_key, timeout=budget, max_retries=0)
         model = os.environ.get("CORVIN_STT_OPENAI_MODEL", _DEFAULT_MODEL)
+        prompt = os.environ.get("CORVIN_STT_OPENAI_PROMPT", _DEFAULT_PROMPT).strip()
         kwargs: dict = {"model": model}
+        if prompt:
+            kwargs["prompt"] = prompt
         if lang and lang != "auto":
             kwargs["language"] = lang
 
