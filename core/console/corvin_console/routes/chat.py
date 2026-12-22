@@ -359,11 +359,13 @@ def get_chat_board(
     sid: str,
     rec: Annotated[session_auth.SessionRecord, Depends(require_session)],
 ) -> dict[str, Any]:
-    """ADR-2364 (T-0652): the chat's idea board (an empty board when it has none or the file is not valid)."""
+    """ADR-2364 (T-0652): the chat's idea board (an empty board when it has none or the file is not
+    valid). Also drains any pending agent-drawn cards (T-0656 extension) into it first - see
+    ``chat_runtime.drain_agent_board_inbox``."""
     sess = chat_runtime.get_session(rec.tenant_id, sid)
     if sess is None:
         raise HTTPException(http_status.HTTP_404_NOT_FOUND, "session not found")
-    return {"ok": True, "sid": sid, "board": chat_runtime.read_board(sess)}
+    return {"ok": True, "sid": sid, "board": chat_runtime.drain_agent_board_inbox(sess)}
 
 
 @router.put("/chat/sessions/{sid}/board")
