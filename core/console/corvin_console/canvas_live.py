@@ -3,27 +3,50 @@
 Mirrors ``chat_runtime.subscribe_voice_live``/``publish_voice_event`` exactly:
 a tiny per-canvas in-process pub/sub so every open viewer of a canvas sees a
 committed op the moment it lands, regardless of which actor (user via REST,
-agent via the ops-inbox drain) committed it. Best-effort: no open WS for a
-canvas is the common case and must stay silent — the REST response to the
-op's own submitter already carries the result either way, and a late-joining
-viewer gets the full current `scene.json` on connect, not a replay of missed
-ops. Deliberately NOT a cross-process/tenant fan-out (unlike ``ccc_pubsub``) —
-this is scoped to one running console process.
+agent via the ops-inbox drain, see ``canvas_agent_inbox.py``) committed it.
+Best-effort: no open WS for a canvas is the common case and must stay
+silent — the REST response to the op's own submitter already carries the
+result either way, and a late-joining viewer gets the full current
+``scene.json`` on connect, not a replay of missed ops. Deliberately NOT a
+cross-process/tenant fan-out (unlike ``ccc_pubsub``) — this is scoped to one
+running console process.
+
+Also the registry of "which canvases currently have an open viewer" that
+``canvas_agent_inbox``'s drain polls — only canvases someone is actually
+watching are worth draining; see ``active_canvas_refs()``.
 """
 
 from __future__ import annotations
 
 import asyncio
+from dataclasses import dataclass
 from typing import Any, Callable
 
-_canvas_live_subs: dict[str, list[asyncio.Queue]] = {}
+
+@dataclass(frozen=True, slots=True)
+class CanvasRef:
+    tenant_id: str
+    owner_scope: str
+    owner_ref: str
+    canvas_id: str
+
+
+@dataclass
+class _Entry:
+    ref: CanvasRef
+    queues: list[asyncio.Queue]
+
+
+_canvas_live_subs: dict[str, _Entry] = {}
 
 
 def _key(tenant_id: str, canvas_id: str) -> str:
     return f"{tenant_id}:{canvas_id}"
 
 
-def subscribe_canvas_live(tenant_id: str, canvas_id: str) -> tuple[asyncio.Queue, Callable[[], None]]:
+def subscribe_canvas_live(
+    tenant_id: str, owner_scope: str, owner_ref: str, canvas_id: str,
+) -> tuple[asyncio.Queue, Callable[[], None]]:
     """Subscribe to live ops for one canvas.
 
     Returns the queue to await events from and an idempotent unsubscribe
@@ -31,17 +54,20 @@ def subscribe_canvas_live(tenant_id: str, canvas_id: str) -> tuple[asyncio.Queue
     """
     key = _key(tenant_id, canvas_id)
     q: asyncio.Queue = asyncio.Queue(maxsize=64)
-    _canvas_live_subs.setdefault(key, []).append(q)
+    entry = _canvas_live_subs.setdefault(
+        key, _Entry(ref=CanvasRef(tenant_id, owner_scope, owner_ref, canvas_id), queues=[]),
+    )
+    entry.queues.append(q)
 
     def _unsubscribe() -> None:
-        subs = _canvas_live_subs.get(key)
-        if not subs:
+        e = _canvas_live_subs.get(key)
+        if not e:
             return
         try:
-            subs.remove(q)
+            e.queues.remove(q)
         except ValueError:
             pass
-        if not subs:
+        if not e.queues:
             _canvas_live_subs.pop(key, None)
 
     return q, _unsubscribe
@@ -49,11 +75,20 @@ def subscribe_canvas_live(tenant_id: str, canvas_id: str) -> tuple[asyncio.Queue
 
 def publish_canvas_op(tenant_id: str, canvas_id: str, event: dict[str, Any]) -> None:
     """Push a committed-op event to every open subscriber of this canvas."""
-    subs = _canvas_live_subs.get(_key(tenant_id, canvas_id))
-    if not subs:
+    entry = _canvas_live_subs.get(_key(tenant_id, canvas_id))
+    if not entry:
         return
-    for q in list(subs):
+    for q in list(entry.queues):
         try:
             q.put_nowait(event)
         except asyncio.QueueFull:
             pass
+
+
+def active_canvas_refs() -> list[CanvasRef]:
+    """Every canvas with at least one open WS viewer right now.
+
+    Read by ``canvas_agent_inbox``'s drain loop — a canvas nobody is
+    watching is not worth polling for agent-submitted ops.
+    """
+    return [e.ref for e in _canvas_live_subs.values()]

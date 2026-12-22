@@ -81,13 +81,20 @@ def _core_write_event() -> Callable[..., Any]:
     return _security_events_module().audit_write_or_die
 
 
-def _register_allowlists_once() -> None:
+def _register_allowlists() -> None:
+    """Idempotent UNION merge (``register_event_allowlist``'s own contract) —
+    called on every :func:`emit`, deliberately NOT cached behind a "done
+    once" flag. A cached flag here went stale the moment anything else in
+    the same process reset and restored ``sys.modules["forge.security_events"]``
+    to a pre-registration snapshot (``test_admin_route._sandbox`` does
+    exactly that for its own isolation) — this module would then believe
+    registration had happened against a module instance that was later
+    swapped out from under it. Re-registering is cheap (a dict union per
+    audit write) and immune to that class of staleness.
+    """
     sec = _security_events_module()
     for event, fields in ALLOWED_FIELDS.items():
         sec.register_event_allowlist(event, fields)
-
-
-_registered = False
 
 
 def emit(event: str, *, tenant_id: str, **details: Any) -> str:
@@ -96,15 +103,12 @@ def emit(event: str, *, tenant_id: str, **details: Any) -> str:
     Raises :class:`CanvasAuditError` on any failure — a caller must treat the
     triggering canvas mutation as not having happened (not silently dropped).
     """
-    global _registered
-    if not _registered:
-        try:
-            _register_allowlists_once()
-        except Exception as exc:  # noqa: BLE001 - registration failure must not block the write below
-            # A denylisted-field refusal here is a bug in ALLOWED_FIELDS, not a
-            # transient fault; surface it loudly rather than silently retrying forever.
-            raise CanvasAuditError(f"allowlist registration failed: {exc}") from exc
-        _registered = True
+    try:
+        _register_allowlists()
+    except Exception as exc:  # noqa: BLE001 - registration failure must not block the write below
+        # A denylisted-field refusal here is a bug in ALLOWED_FIELDS, not a
+        # transient fault; surface it loudly rather than silently retrying forever.
+        raise CanvasAuditError(f"allowlist registration failed: {exc}") from exc
 
     allowed = ALLOWED_FIELDS.get(event)
     if allowed is None:

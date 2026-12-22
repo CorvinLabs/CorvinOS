@@ -25,7 +25,7 @@ from fastapi import APIRouter, Depends, HTTPException, UploadFile, WebSocket
 from pydantic import BaseModel
 
 from .. import auth as session_auth
-from .. import canvas_live
+from .. import canvas_agent_inbox, canvas_live
 from ..deps import require_session
 
 from core.canvas import storage
@@ -201,7 +201,8 @@ async def canvas_stream(
         return
 
     await websocket.accept()
-    queue, unsubscribe = canvas_live.subscribe_canvas_live(rec.tenant_id, canvas_id)
+    queue, unsubscribe = canvas_live.subscribe_canvas_live(rec.tenant_id, owner_scope, owner_ref, canvas_id)
+    canvas_agent_inbox.ensure_drain_running()
     try:
         await websocket.send_json({"type": "ready", "ts": time.time()})
         while True:
