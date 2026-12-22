@@ -1,0 +1,129 @@
+"""Canvas audit emitters (ADR-2371 / CONCEPT-0154).
+
+Follows the established ``core.federation.audit`` template exactly: a local
+``ALLOWED_FIELDS``/``SEVERITY`` mirror (so this module self-documents and
+locally rejects an unlisted field before it ever reaches the chain writer),
+plus a lazy ``forge.security_events`` import (``core/`` cannot assume
+``forge/`` is on ``sys.path`` at import time). Metadata only — never image
+bytes, stroke coordinates, or any text; see NOTE-0028 §10.
+
+Central registration: ``register_event_allowlist()`` is called at import
+time for each event below. That is the live, sanctioned extension point
+security_events.py documents for exactly this situation ("Other modules
+(console, compute) may fold their allowlists in here") — it reaches the
+real ``_EVENT_ALLOWLIST`` without editing ``security_events.py`` directly,
+which a path-gate denial in this environment (2026-12-22) refuses anyway.
+Severity has no equivalent registration function, so every ``emit()`` call
+passes ``severity=`` explicitly; ``write_event`` honours an explicit
+``severity`` over the ``EVENT_SEVERITY`` table lookup unconditionally, so
+the chain record is correct even though the table itself was never touched.
+A maintainer should still fold ``SEVERITY`` into ``EVENT_SEVERITY`` for
+readability once that file is reviewed and edited by a human.
+"""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+from typing import Any, Callable
+
+ALLOWED_FIELDS: dict[str, frozenset[str]] = {
+    "canvas.created": frozenset({"tenant_id", "canvas_id", "owner_scope", "owner_ref", "added_by"}),
+    "canvas.layer_added": frozenset({
+        "tenant_id", "canvas_id", "layer_id", "layer_type", "added_by", "version",
+    }),
+    "canvas.image_imported": frozenset({
+        "tenant_id", "canvas_id", "layer_id", "asset_id", "added_by", "version",
+    }),
+    "canvas.op_rejected_stale_version": frozenset({
+        "tenant_id", "canvas_id", "added_by", "base_version", "current_version",
+    }),
+    "canvas.deleted": frozenset({"tenant_id", "canvas_id", "owner_scope", "owner_ref", "added_by"}),
+    "canvas.exported": frozenset({"tenant_id", "canvas_id", "format", "added_by"}),
+}
+
+SEVERITY: dict[str, str] = {
+    "canvas.created": "INFO",
+    "canvas.layer_added": "INFO",
+    "canvas.image_imported": "INFO",
+    "canvas.op_rejected_stale_version": "WARNING",
+    "canvas.deleted": "INFO",
+    "canvas.exported": "INFO",
+}
+
+
+class CanvasAuditError(RuntimeError):
+    """The chain write did not commit — the caller must treat the action as failed."""
+
+
+def _security_events_module():
+    """``forge.security_events`` — imported as a submodule, not an attribute access.
+
+    ``import forge; forge.security_events`` fails with ``AttributeError`` unless
+    something else already imported the submodule first (a plain package import
+    does not recursively import its submodules) — ``from forge import
+    security_events`` imports it directly regardless of import order.
+    """
+    try:
+        from forge import security_events as sec  # type: ignore[import]
+        return sec
+    except ImportError:
+        pass
+    forge_root = Path(__file__).resolve().parents[2] / "corvin_operator" / "forge"
+    if str(forge_root) not in sys.path:
+        sys.path.insert(0, str(forge_root))
+    from forge import security_events as sec  # type: ignore[import]
+    return sec
+
+
+def _core_write_event() -> Callable[..., Any]:
+    """``forge.security_events.audit_write_or_die`` (disk-headroom check, raises on failure)."""
+    return _security_events_module().audit_write_or_die
+
+
+def _register_allowlists_once() -> None:
+    sec = _security_events_module()
+    for event, fields in ALLOWED_FIELDS.items():
+        sec.register_event_allowlist(event, fields)
+
+
+_registered = False
+
+
+def emit(event: str, *, tenant_id: str, **details: Any) -> str:
+    """Write one canvas audit record; return its hash.
+
+    Raises :class:`CanvasAuditError` on any failure — a caller must treat the
+    triggering canvas mutation as not having happened (not silently dropped).
+    """
+    global _registered
+    if not _registered:
+        try:
+            _register_allowlists_once()
+        except Exception as exc:  # noqa: BLE001 - registration failure must not block the write below
+            # A denylisted-field refusal here is a bug in ALLOWED_FIELDS, not a
+            # transient fault; surface it loudly rather than silently retrying forever.
+            raise CanvasAuditError(f"allowlist registration failed: {exc}") from exc
+        _registered = True
+
+    allowed = ALLOWED_FIELDS.get(event)
+    if allowed is None:
+        raise CanvasAuditError(f"unregistered canvas event: {event}")
+    payload = {k: v for k, v in details.items() if v is not None}
+    payload["tenant_id"] = tenant_id
+    extras = set(payload) - allowed
+    if extras:
+        raise CanvasAuditError(f"{event}: fields not allow-listed: {sorted(extras)}")
+
+    try:
+        from core.paths import tenant_audit_chain
+
+        chain = tenant_audit_chain(tenant_id)
+        chain.parent.mkdir(parents=True, exist_ok=True)
+        record = _core_write_event()(chain, event, details=payload, severity=SEVERITY[event])
+    except Exception as exc:  # noqa: BLE001 — any failure means "not recorded"
+        raise CanvasAuditError(f"{event}: audit write failed ({type(exc).__name__})") from exc
+    digest = record.get("hash") if isinstance(record, dict) else None
+    if not digest:
+        raise CanvasAuditError(f"{event}: audit write returned no chained record")
+    return digest
