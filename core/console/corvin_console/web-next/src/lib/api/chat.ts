@@ -18,6 +18,18 @@ export async function createChatSession(
   });
 }
 
+/** ADR-2363: the one side chat ("idea board") of a main chat — created on first use. */
+export async function createSideChatSession(
+  parentSid: string,
+  csrf: string,
+): Promise<{ ok: true; session: ChatSessionSummary; existing?: boolean }> {
+  return api("/chat/sessions", {
+    method: "POST",
+    csrf,
+    body: { kind: "side", parent_sid: parentSid },
+  });
+}
+
 export async function deleteChatSession(
   sid: string,
   csrf: string,
