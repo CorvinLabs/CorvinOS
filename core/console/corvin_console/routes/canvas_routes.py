@@ -35,6 +35,19 @@ from core.canvas.paths import CANVAS_OWNER_SCOPES, tenant_canvas_dir
 
 router = APIRouter()
 
+
+def _agent_inbox_path(tenant_id: str, canvas: Canvas) -> str:
+    """The side chat hands this to the agent (as context, with the canvas's current
+    ``version``) so it can call ``assistant.canvas_draw``/``assistant.canvas_import_image``
+    on THIS canvas instead of guessing a path — the JS extension host must never compose a
+    tenant path by hand (CLAUDE.md), and `canvas_agent_inbox.inbox_path_for` is the one
+    place that already does it correctly."""
+    ref = canvas_live.CanvasRef(
+        tenant_id=tenant_id, owner_scope=canvas.owner_scope, owner_ref=canvas.owner_ref,
+        canvas_id=canvas.canvas_id,
+    )
+    return canvas_agent_inbox.inbox_path_for(ref)
+
 #: An uploaded image this large would blow past what a canvas layer needs
 #: and is almost certainly the wrong file — reject before it ever reaches
 #: disk. Not a substitute for a real per-tenant storage quota (NOTE-0028 §12,
@@ -48,8 +61,8 @@ def _check_scope(owner_scope: str) -> None:
         raise HTTPException(400, f"owner_scope must be one of {sorted(CANVAS_OWNER_SCOPES)}")
 
 
-def _project_canvas(canvas: Canvas) -> dict[str, Any]:
-    return canvas.to_dict()
+def _project_canvas(canvas: Canvas, tenant_id: str) -> dict[str, Any]:
+    return {**canvas.to_dict(), "agent_inbox_path": _agent_inbox_path(tenant_id, canvas)}
 
 
 class CreateCanvasBody(BaseModel):
@@ -73,7 +86,7 @@ def list_canvas_set(
 ) -> dict[str, Any]:
     _check_scope(owner_scope)
     canvases = storage.list_canvas_set(rec.tenant_id, owner_scope, owner_ref)
-    return {"canvases": [_project_canvas(c) for c in canvases]}
+    return {"canvases": [_project_canvas(c, rec.tenant_id) for c in canvases]}
 
 
 @router.post("/canvas/sets/{owner_scope}/{owner_ref}")
@@ -83,7 +96,7 @@ def create_canvas(
 ) -> dict[str, Any]:
     _check_scope(owner_scope)
     canvas = storage.create_canvas(rec.tenant_id, owner_scope, owner_ref, title=body.title, added_by="user")
-    return _project_canvas(canvas)
+    return _project_canvas(canvas, rec.tenant_id)
 
 
 @router.get("/canvas/{owner_scope}/{owner_ref}/{canvas_id}")
@@ -96,7 +109,7 @@ def get_canvas(
         canvas = storage.load_canvas(rec.tenant_id, owner_scope, owner_ref, canvas_id)
     except storage.CanvasNotFound:
         raise HTTPException(404, "canvas not found") from None
-    return _project_canvas(canvas)
+    return _project_canvas(canvas, rec.tenant_id)
 
 
 @router.patch("/canvas/{owner_scope}/{owner_ref}/{canvas_id}")
@@ -109,7 +122,7 @@ def rename_canvas(
         canvas = storage.rename_canvas(rec.tenant_id, owner_scope, owner_ref, canvas_id, title=body.title)
     except storage.CanvasNotFound:
         raise HTTPException(404, "canvas not found") from None
-    return _project_canvas(canvas)
+    return _project_canvas(canvas, rec.tenant_id)
 
 
 @router.delete("/canvas/{owner_scope}/{owner_ref}/{canvas_id}")
@@ -190,7 +203,7 @@ def append_op(
         "type": "op", "op": body.op, "layer": layer.to_dict(),
         "added_by": "user", "version": canvas.version,
     })
-    return _project_canvas(canvas)
+    return _project_canvas(canvas, rec.tenant_id)
 
 
 @router.websocket("/canvas/{owner_scope}/{owner_ref}/{canvas_id}/stream")

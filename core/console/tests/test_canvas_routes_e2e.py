@@ -79,6 +79,29 @@ class CanvasRoutesE2E(unittest.TestCase):
                 self.assertEqual(deleted.status_code, 200)
                 self.assertEqual(client.get(f"/v1/console/canvas/chat/chat-e2e-1/{canvas_id}").status_code, 404)
 
+    def test_agent_inbox_path_is_projected_so_the_ide_plugin_never_composes_it(self):
+        """The side-chat agent-collaboration flow needs to hand the agent an exact
+        ``agent_ops_inbox.jsonl`` path for `assistant.canvas_draw`/`assistant.canvas_import_image`
+        - the JS extension host must never hand-compose a tenant path (CLAUDE.md). The canvas
+        response now carries it, derived through `canvas_agent_inbox.inbox_path_for`, the one
+        place that already resolves it correctly."""
+        with tempfile.TemporaryDirectory() as tmp:
+            with _sandbox(Path(tmp)) as (client, _csrf, _home, _clients):
+                created = client.post(
+                    "/v1/console/canvas/sets/chat/chat-e2e-3", json={"title": "Agent-aware"},
+                )
+                self.assertEqual(created.status_code, 200, created.text)
+                canvas = created.json()
+                canvas_id = canvas["canvas_id"]
+                self.assertIn("agent_inbox_path", canvas)
+                self.assertTrue(canvas["agent_inbox_path"].endswith(f"{canvas_id}/agent_ops_inbox.jsonl"))
+
+                fetched = client.get(f"/v1/console/canvas/chat/chat-e2e-3/{canvas_id}")
+                self.assertEqual(fetched.json()["agent_inbox_path"], canvas["agent_inbox_path"])
+
+                listed = client.get("/v1/console/canvas/sets/chat/chat-e2e-3")
+                self.assertEqual(listed.json()["canvases"][0]["agent_inbox_path"], canvas["agent_inbox_path"])
+
     def test_ws_viewer_sees_the_live_broadcast_of_an_op(self):
         with tempfile.TemporaryDirectory() as tmp:
             with _sandbox(Path(tmp)) as (client, _csrf, _home, _clients):
