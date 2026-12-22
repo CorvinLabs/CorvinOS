@@ -15,6 +15,9 @@ export interface ChatSessionSummary {
   last_active_at: number;
   turn_count: number;
   workdir: string;
+  /** ADR-2363: "main" or "side" (the idea board of the main chat parent_sid). */
+  kind?: "main" | "side";
+  parent_sid?: string | null;
 }
 
 export interface ChatSessionListResponse {

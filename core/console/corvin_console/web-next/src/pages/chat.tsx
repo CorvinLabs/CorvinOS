@@ -11,10 +11,12 @@ import {
   FolderOpen,
   GitGraph,
   Hammer,
+  Lightbulb,
   ListChecks,
   Loader2,
   Mic,
   Paperclip,
+  PenTool,
   Pencil,
   Plus,
   RotateCcw,
@@ -48,6 +50,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { ChatComposerField, type ComposerFieldHandle } from "@/components/chat/ChatComposerField";
 import {
   createChatSession,
+  createSideChatSession,
   deleteChatSession,
   getChatTurns,
   getProfile,
@@ -65,6 +68,7 @@ import {
   type ChatTurn,
   type VoiceClaim,
 } from "@/lib/api";
+import { CanvasPane } from "@/components/chat/CanvasPane";
 import { useLocation, useNavigate, useParams } from "react-router-dom";
 import { useAuth } from "@/lib/auth";
 import { cn, formatDate } from "@/lib/utils";
@@ -315,6 +319,29 @@ export function ChatPage() {
   const [drawerOpen, setDrawerOpen] = React.useState(false);
   const pendingCount = usePendingCount();
 
+  // ADR-2363 side chat, surfaced as a small toggle above the chat window
+  // instead of a separate page: it renders through the SAME <ChatPane>, just
+  // pointed at a different sid, so it inherits every chat feature (mic,
+  // attachments, the canvas pane below) for free rather than duplicating any
+  // of it (ADR-2371/CONCEPT-0154, operator instruction 2026-12-22).
+  const [viewMode, setViewMode] = React.useState<"main" | "side">("main");
+  React.useEffect(() => setViewMode("main"), [activeSid]);
+  const sideSession = list.data?.sessions.find(
+    (s) => s.kind === "side" && s.parent_sid === activeSid,
+  );
+  const openSideMut = useMutation({
+    mutationFn: async () => createSideChatSession(activeSid!, session!.csrf_token),
+    onSuccess: async () => {
+      setViewMode("side");
+      await qc.invalidateQueries({ queryKey: ["chat", "sessions"] });
+    },
+  });
+  const renderedSid = viewMode === "side" ? sideSession?.sid : activeSid;
+
+  // The canvas is always a large pane docked to the right once opened
+  // (operator instruction 2026-12-22) - not a separate panel route.
+  const [showCanvas, setShowCanvas] = React.useState(false);
+
   // On narrow screens the sidebar is a drawer; picking a conversation closes
   // it — keyed on the navigation, so re-picking the open one closes it too.
   const location = useLocation();
@@ -423,22 +450,72 @@ export function ChatPage() {
     </Button>
   );
 
+  const plainChat = !groupId && !peerId && !!activeSid;
+
   return (
-    <div className="-mx-6 -my-8 grid h-[calc(100vh-3.5rem)] grid-cols-1 overflow-hidden md:grid-cols-[1fr_20rem]">
+    <div
+      className={cn(
+        "-mx-6 -my-8 grid h-[calc(100vh-3.5rem)] grid-cols-1 overflow-hidden",
+        showCanvas && plainChat ? "md:grid-cols-[1fr_1.3fr_20rem]" : "md:grid-cols-[1fr_20rem]",
+      )}
+    >
       <h1 className="sr-only">Chat</h1>
       {/* The layout already owns the page's single <main> landmark. */}
       <section aria-label="Chat" className="relative flex min-h-0 flex-col overflow-hidden bg-background">
+        {plainChat && (
+          // Small icons above the chat window (operator instruction
+          // 2026-12-22) - NOT a separate panel route. The side chat renders
+          // through the identical <ChatPane> below, just pointed at a
+          // different sid, so it has every chat feature automatically.
+          <div className="flex items-center gap-1 border-b border-border px-2 py-1">
+            <Button
+              variant={viewMode === "side" ? "accent" : "ghost"}
+              size="sm"
+              className="h-6 gap-1 px-2 text-[11px]"
+              disabled={openSideMut.isPending}
+              aria-pressed={viewMode === "side"}
+              aria-label={viewMode === "side" ? "Back to main chat" : "Open side chat (idea board)"}
+              onClick={() => {
+                if (viewMode === "side") { setViewMode("main"); return; }
+                if (sideSession) { setViewMode("side"); return; }
+                openSideMut.mutate();
+              }}
+            >
+              {openSideMut.isPending ? (
+                <Loader2 className="h-3 w-3 animate-spin" />
+              ) : (
+                <Lightbulb className="h-3 w-3" />
+              )}
+              Side chat
+            </Button>
+            <Button
+              variant={showCanvas ? "accent" : "ghost"}
+              size="sm"
+              className="h-6 gap-1 px-2 text-[11px]"
+              aria-pressed={showCanvas}
+              aria-label={showCanvas ? "Hide canvas" : "Show canvas"}
+              onClick={() => setShowCanvas((v) => !v)}
+            >
+              <PenTool className="h-3 w-3" />
+              Canvas
+            </Button>
+          </div>
+        )}
         {groupId ? (
           <GroupConversation key={`g:${groupId}`} groupId={groupId} csrf={csrf} />
         ) : peerId ? (
           <PeerConversation key={`p:${peerId}`} peerId={peerId} csrf={csrf} />
-        ) : activeSid ? (
+        ) : renderedSid ? (
           <ChatPane
-            key={activeSid}
-            sid={activeSid}
-            session={list.data?.sessions.find((s) => s.sid === activeSid)}
+            key={renderedSid}
+            sid={renderedSid}
+            session={list.data?.sessions.find((s) => s.sid === renderedSid)}
             onNewChat={() => createMut.mutate()}
           />
+        ) : viewMode === "side" ? (
+          <div className="flex flex-1 items-center justify-center">
+            <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
+          </div>
         ) : (
           <EmptyState onNew={() => createMut.mutate()} pending={createMut.isPending} />
         )}
@@ -457,6 +534,12 @@ export function ChatPage() {
           )}
         </Button>
       </section>
+
+      {showCanvas && plainChat && activeSid && (
+        <section aria-label="Canvas" className="hidden min-h-0 flex-col overflow-hidden border-l border-border md:flex">
+          <CanvasPane ownerScope="chat" ownerRef={activeSid} csrf={csrf} />
+        </section>
+      )}
 
       {drawerOpen && (
         <div className="fixed inset-0 z-30 bg-black/40 md:hidden" aria-hidden onClick={() => setDrawerOpen(false)} />

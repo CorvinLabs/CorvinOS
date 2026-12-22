@@ -30,6 +30,7 @@ export * from "./api/audit";
 export * from "./api/sessions";
 export * from "./api/license";
 export * from "./api/chat";
+export * from "./api/canvas";
 export * from "./api/voice-claim";
 export * from "./api/workflows";
 export * from "./api/compute";

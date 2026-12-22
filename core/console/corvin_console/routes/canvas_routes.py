@@ -22,6 +22,7 @@ import uuid
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, WebSocket
+from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
 from .. import auth as session_auth
@@ -30,7 +31,7 @@ from ..deps import require_session
 
 from core.canvas import storage
 from core.canvas.models import Canvas, Layer
-from core.canvas.paths import CANVAS_OWNER_SCOPES
+from core.canvas.paths import CANVAS_OWNER_SCOPES, tenant_canvas_dir
 
 router = APIRouter()
 
@@ -142,6 +143,24 @@ async def upload_asset(
         raise HTTPException(404, "canvas not found") from None
     asset_id = storage.save_asset(rec.tenant_id, owner_scope, owner_ref, canvas_id, data=data, ext=ext)
     return {"asset_id": asset_id}
+
+
+@router.get("/canvas/{owner_scope}/{owner_ref}/{canvas_id}/assets/{asset_id}")
+def get_asset(
+    owner_scope: str, owner_ref: str, canvas_id: str, asset_id: str,
+    rec: Annotated[session_auth.SessionRecord, Depends(require_session)],
+) -> FileResponse:
+    _check_scope(owner_scope)
+    # asset_id comes straight from storage.save_asset's own uuid4().hex, never
+    # user-composed path segments - still re-validate the shape defensively
+    # before it reaches a filesystem glob.
+    if not asset_id.isalnum():
+        raise HTTPException(400, "malformed asset id")
+    assets_dir = tenant_canvas_dir(rec.tenant_id, owner_scope, owner_ref, canvas_id) / "assets"
+    matches = sorted(assets_dir.glob(f"{asset_id}.*")) if assets_dir.exists() else []
+    if not matches:
+        raise HTTPException(404, "asset not found")
+    return FileResponse(matches[0])
 
 
 @router.post("/canvas/{owner_scope}/{owner_ref}/{canvas_id}/ops")
