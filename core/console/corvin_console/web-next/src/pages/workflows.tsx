@@ -2009,7 +2009,7 @@ export function WorkflowsListPage() {
   });
 
   return (
-    <div className="mx-auto max-w-5xl space-y-6">
+    <div className="space-y-6">
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <h1 className="font-serif text-3xl font-light tracking-tight">Workflows</h1>
@@ -2062,35 +2062,6 @@ export function WorkflowsListPage() {
           </Button>
         </div>
       </div>
-
-      {/* License context strip */}
-      {licQ.data && (
-        <div className="flex flex-wrap items-center gap-2 rounded-md border border-border bg-card/50 px-3 py-2 text-xs">
-          <span className="text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
-            Licence
-          </span>
-          <Badge variant={licQ.data.loaded ? "ok" : "secondary"} className="text-[10px]">
-            {licQ.data.tier}
-          </Badge>
-          {licQ.data.expires_at && (
-            <span className="text-muted-foreground">
-              · Expires {new Date(licQ.data.expires_at * 1000).toLocaleDateString()}
-            </span>
-          )}
-          {Object.entries(licQ.data.features)
-            .filter(([, v]) => v)
-            .map(([k]) => (
-              <Badge key={k} variant="outline" className="text-[10px]">{k}</Badge>
-            ))}
-          {Object.entries(licQ.data.limits)
-            .filter(([, v]) => typeof v === "number")
-            .map(([k, v]) => (
-              <span key={k} className="text-muted-foreground">
-                {k}: <span className="font-medium text-foreground">{String(v)}</span>
-              </span>
-            ))}
-        </div>
-      )}
 
       {/* Workflow limit banner (free tier) */}
       {atWfLimit && (
@@ -3140,7 +3111,7 @@ export function WorkflowRunsPage() {
   });
 
   return (
-    <div className="mx-auto max-w-4xl space-y-6">
+    <div className="space-y-6">
       <div className="flex items-center gap-3">
         <Button asChild variant="ghost" size="icon" className="h-8 w-8">
           <Link to={`/app/workflows/${wid}`}>
@@ -3581,7 +3552,7 @@ export function WorkflowRunDetailPage() {
   const finalResult = completedNodes[completedNodes.length - 1];
 
   return (
-    <div className="mx-auto max-w-4xl space-y-6">
+    <div className="space-y-6">
       {/* ── Header ── */}
       <div className="flex items-center gap-3">
         <Button asChild variant="ghost" size="icon" className="h-8 w-8">
