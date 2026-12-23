@@ -612,6 +612,18 @@ export function AppLayout() {
     </>
   );
 
+  // A generated panel (ADR-0366) is shown on its own: no sidebar, no header. Its route is /app/<id>.
+  const panelOnly = (aiPanels ?? []).some((p) => location.pathname === `/app/${p.id}`);
+  if (panelOnly) {
+    return (
+      <main className="min-h-screen bg-background">
+        <RouteErrorBoundary key={location.pathname} label={location.pathname}>
+          <Outlet />
+        </RouteErrorBoundary>
+      </main>
+    );
+  }
+
   return (
     <>
     {/* A new bundle is deployed but the operator is mid-input — never reload out
