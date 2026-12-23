@@ -5,6 +5,7 @@
 // literals; an icon is recorded by its identifier name. A NAV_GROUPS that cannot be read fails the build loudly.
 import fs from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import ts from "typescript";
 
 export function readCatalog(layoutFile) {
@@ -117,7 +118,7 @@ export default function panelCatalog() {
   return {
     name: "corvin-panel-catalog",
     generateBundle() {
-      const cat = readCatalog(path.resolve(path.dirname(new URL(import.meta.url).pathname), "src/components/layout.tsx"));
+      const cat = readCatalog(path.resolve(path.dirname(fileURLToPath(import.meta.url)), "src/components/layout.tsx"));
       this.emitFile({ type: "asset", fileName: "panel-catalog.json", source: JSON.stringify(cat, null, 1) });
     },
   };

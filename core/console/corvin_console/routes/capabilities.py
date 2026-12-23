@@ -708,7 +708,19 @@ def _declared_elements(panel_id: str, raw: Any) -> list[dict]:
     return out
 
 
-def panels_catalog(gated_panels: list[dict], flags: dict, tier: Any) -> dict:
+def _generated_panels(tenant_id: str) -> list[dict]:
+    """The tenant's generated panels (ADR-0366) as catalog entries: a page like any other, no declared elements."""
+    try:
+        from .panels import _stored_panels
+
+        return [{"id": pid, "title": str(meta.get("title") or pid), "route": f"/app/{pid}", "group": "Plugins",
+                 "icon": "Sparkles", "source": "ai", "ide": True, "sensitive": False, "elements": []}
+                for pid, meta in sorted(_stored_panels(tenant_id).items())]
+    except Exception:  # noqa: BLE001 - unreadable generated panels must not empty the catalog
+        return []
+
+
+def panels_catalog(gated_panels: list[dict], flags: dict, tier: Any, tenant_id: str | None = None) -> dict:
     """ADR-2368: the build's core panels gated like the sidebar (flag, capability, tier) plus the gated plugin panels; each with
     ``ide`` and ``sensitive``. The chat itself is not a window of this kind (the IDE has its own chat)."""
     served = _served_catalog()
@@ -739,6 +751,9 @@ def panels_catalog(gated_panels: list[dict], flags: dict, tier: Any) -> dict:
         out.append({"id": p["id"], "title": p.get("title") or p["id"], "route": route, "group": "Plugins", "icon": p.get("icon"),
                     "source": "plugin", "element_kind": (p.get("element") or {}).get("kind"), "ide": p.get("ide", True) is not False,
                     "sensitive": p.get("sensitive") is True, "frame_origins": list(p.get("frame_origins") or []), "elements": []})
+    if tenant_id:
+        taken = {p["id"] for p in out}
+        out.extend(p for p in _generated_panels(tenant_id) if p["id"] not in taken)
     return {"panels": out, "reason": served["reason"]}
 
 
@@ -764,7 +779,8 @@ async def get_console_manifest(session: Any = Depends(require_session)) -> dict:
 
     # Collect all panels (builtin + plugin + skill + ai-generated)
     all_panels = _get_builtin_panels()
-    all_panels.extend(_get_plugin_panels(tenant_id))
+    plugin_panels = _get_plugin_panels(tenant_id)
+    all_panels.extend(plugin_panels)
     all_panels.extend(_get_skill_panels(flags))
 
     # Gate panels by capability + flag
@@ -792,7 +808,7 @@ async def get_console_manifest(session: Any = Depends(require_session)) -> dict:
         "nav_groups": nav_groups,
         "learning_loops": learning_loops,
         # ADR-2368 (T-0668): every panel this session may open - the build's own catalog + plugin panels - for derived IDE windows
-        "panels_catalog": panels_catalog(gated_panels, flags, getattr(session, "tier", None)),
+        "panels_catalog": panels_catalog(gated_panels, flags, getattr(session, "tier", None), tenant_id),
     }
 
     # Compute hash for caching + invalidation

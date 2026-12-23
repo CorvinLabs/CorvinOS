@@ -11,10 +11,13 @@ import "@fontsource-variable/fraunces";
 import "./index.css";
 // Initialize console API routing (adds /console prefix to /api/* requests)
 import "./lib/api-utils";
+import { isEmbedded } from "./components/layout";
 import { startTaskCleanupSchedule } from "./lib/task-lifecycle";
 import { installCsrfFetch } from "./lib/csrf-fetch";
 
 installCsrfFetch();
+// ADR-2368: remember `?embed=1` before any redirect drops the query.
+isEmbedded();
 import { ApiError } from "./lib/api";
 import {
   installPreloadErrorRecovery,

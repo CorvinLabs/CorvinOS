@@ -33,7 +33,7 @@ def _real_catalog() -> dict:
         pytest.skip("node + the console's node_modules are needed to run the real catalog generator")
     out = subprocess.run([node, "--input-type=module", "-e",
                           "const m = await import(process.argv[1]); process.stdout.write(JSON.stringify(m.readCatalog(process.argv[2])))",
-                          str(_WEB / "vite-panel-catalog.mjs"), str(_WEB / "src" / "components" / "layout.tsx")],
+                          (_WEB / "vite-panel-catalog.mjs").as_uri(), str(_WEB / "src" / "components" / "layout.tsx")],
                          capture_output=True, text=True, timeout=120, check=True)
     return json.loads(out.stdout)
 
@@ -175,7 +175,7 @@ def test_a_bad_marker_fails_the_build(tmp_path, bad, message):
     (tmp_path / "x.tsx").write_text(f"export const X = () => (<div>{bad}</div>);\n", encoding="utf-8")
     out = subprocess.run([node, "--input-type=module", "-e",
                           "const m = await import(process.argv[1]); try { m.readElements(process.argv[2], new Set(['workflows', 'api-keys', 'chat'])); console.log('NO ERROR'); } catch (e) { console.log(e.message); }",
-                          str(_WEB / "vite-panel-catalog.mjs"), str(tmp_path)], capture_output=True, text=True, timeout=60, check=True)
+                          (_WEB / "vite-panel-catalog.mjs").as_uri(), str(tmp_path)], capture_output=True, text=True, timeout=60, check=True)
     assert "NO ERROR" not in out.stdout and message.replace('\\"', '"').replace("\\", "") in out.stdout, out.stdout
 
 
@@ -186,6 +186,6 @@ def test_the_build_and_the_server_close_the_same_panels():
         pytest.skip("node + the console's node_modules are needed")
     out = subprocess.run([node, "--input-type=module", "-e",
                           "const m = await import(process.argv[1]); process.stdout.write(JSON.stringify(m.NEVER_CONTROLLED))",
-                          str(_WEB / "vite-panel-catalog.mjs")], capture_output=True, text=True, timeout=60, check=True)
+                          (_WEB / "vite-panel-catalog.mjs").as_uri()], capture_output=True, text=True, timeout=60, check=True)
     from corvin_console.routes import capabilities as cap  # noqa: PLC0415
     assert set(json.loads(out.stdout)) == set(cap.SENSITIVE_PANEL_IDS) | {"chat"}
