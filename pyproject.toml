@@ -72,6 +72,11 @@ dependencies = [
     # unconditionally, so an undeclared reportlab meant all three
     # regulator-facing reports crashed on every install (2026-09-07 review).
     "reportlab >= 4.0",
+    # Canvas panel image layers (ADR-2371/CONCEPT-0154): core/canvas/storage.py reads an imported
+    # asset's real pixel size so "add_image_layer" always places it at its own size (scaled down
+    # only to fit the canvas), never a client-guessed box - was incidentally present via another
+    # package's transitive pull, never declared (2026-12-24 finding).
+    "Pillow >= 10.0",
     "edge-tts >= 7.3.1",
     # gTTS: last-resort voice when neither an OpenAI key nor edge-tts works (no key, needs network).
     "gTTS >= 2.5.0",

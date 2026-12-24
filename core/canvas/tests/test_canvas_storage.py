@@ -133,3 +133,72 @@ def test_list_canvas_set_and_delete(monkeypatch):
     events = [e for e in _chain_events(tid) if e["event_type"] == "canvas.deleted"]
     assert len(events) == 1
     assert events[0]["details"]["canvas_id"] == c1.canvas_id
+
+
+def test_append_op_always_uses_the_real_asset_size_for_an_image_layer(monkeypatch):
+    """Operator 2026-12-24: "es soll immer die Groesse des Bildes verwendet werden" - a
+    submitted w/h on an add_image_layer op (a client guess, or the old fixed 240x180 default)
+    must never win over the asset's own real pixel size."""
+    PIL = pytest.importorskip("PIL.Image")
+    import io
+
+    tid = _tenant_id()
+    monkeypatch.setenv("CORVIN_TENANT_ID", tid)
+    canvas = storage.create_canvas(tid, "chat", "chat-img-1", title="Sized", added_by="user")
+
+    buf = io.BytesIO()
+    PIL.new("RGB", (400, 100), "red").save(buf, format="PNG")  # 4:1, well within the canvas
+    asset_id = storage.save_asset(tid, "chat", "chat-img-1", canvas.canvas_id, data=buf.getvalue(), ext="png")
+
+    wrong_sized_layer = Layer(
+        layer_id=uuid.uuid4().hex, type="image", added_by="user", created_at=time.time(),
+        asset_ref=asset_id, x=0, y=0, w=240, h=180,  # deliberately wrong (the old client default)
+    )
+    updated = storage.append_op(
+        tid, "chat", "chat-img-1", canvas.canvas_id,
+        op="add_image_layer", layer=wrong_sized_layer, added_by="user", base_version=0,
+    )
+    assert (updated.layers[0].w, updated.layers[0].h) == (400, 100)
+
+
+def test_append_op_scales_an_oversized_image_down_keeping_aspect_ratio(monkeypatch):
+    PIL = pytest.importorskip("PIL.Image")
+    import io
+
+    tid = _tenant_id()
+    monkeypatch.setenv("CORVIN_TENANT_ID", tid)
+    canvas = storage.create_canvas(tid, "chat", "chat-img-2", title="Oversized", added_by="user")
+
+    buf = io.BytesIO()
+    PIL.new("RGB", (4000, 1000), "blue").save(buf, format="PNG")  # 4:1, wider than the 960-wide canvas
+    asset_id = storage.save_asset(tid, "chat", "chat-img-2", canvas.canvas_id, data=buf.getvalue(), ext="png")
+
+    layer = Layer(
+        layer_id=uuid.uuid4().hex, type="image", added_by="agent", created_at=time.time(),
+        asset_ref=asset_id, x=0, y=0, w=50, h=50,
+    )
+    updated = storage.append_op(
+        tid, "chat", "chat-img-2", canvas.canvas_id,
+        op="add_image_layer", layer=layer, added_by="agent", base_version=0,
+    )
+    out = updated.layers[0]
+    assert out.w <= storage.CANVAS_WIDTH and out.h <= storage.CANVAS_HEIGHT
+    assert abs(out.w / out.h - 4.0) < 0.05  # aspect ratio preserved
+
+
+def test_append_op_keeps_submitted_size_when_the_asset_file_is_missing(monkeypatch):
+    """A sizing nicety must never fail (or silently zero out) the whole op - an unresolvable
+    asset_ref falls back to whatever w/h the caller already submitted."""
+    tid = _tenant_id()
+    monkeypatch.setenv("CORVIN_TENANT_ID", tid)
+    canvas = storage.create_canvas(tid, "chat", "chat-img-3", title="No asset", added_by="agent")
+
+    layer = Layer(
+        layer_id=uuid.uuid4().hex, type="image", added_by="agent", created_at=time.time(),
+        asset_ref="does-not-exist", x=0, y=0, w=240, h=180,
+    )
+    updated = storage.append_op(
+        tid, "chat", "chat-img-3", canvas.canvas_id,
+        op="add_image_layer", layer=layer, added_by="agent", base_version=0,
+    )
+    assert (updated.layers[0].w, updated.layers[0].h) == (240, 180)
