@@ -421,7 +421,21 @@ fi
 # ── 3. Python package (deps can change with the code) ───────────────────────
 step "[3/6] Python package"
 # Python range as in install.sh (no onnxruntime wheel for 3.15 yet).
-_uv_install() { uv tool install --force --python ">=3.11,<3.15" --editable "${SRC}[browser]"; }
+# Versions come from uv.lock, so the same commit installs the same dependencies.
+# If the lock cannot be exported, install without it and say so.
+_uv_lock_constraints() {  # _uv_lock_constraints SRC FILE
+    ( cd "$1" && uv export --quiet --frozen --no-hashes --no-emit-project --all-extras --format requirements-txt ) >"$2" 2>/dev/null && [ -s "$2" ]
+}
+_uv_install() {
+    _ui_c="$(mktemp "${TMPDIR:-/tmp}/corvin-constraints.XXXXXX")" || return 1
+    if _uv_lock_constraints "${SRC}" "$_ui_c"; then
+        uv tool install --force --python ">=3.11,<3.15" --constraints "$_ui_c" --editable "${SRC}[browser]"
+    else
+        echo "  uv.lock could not be read - installing the newest matching versions instead" >&2
+        uv tool install --force --python ">=3.11,<3.15" --editable "${SRC}[browser]"
+    fi
+    _ui_rc=$?; rm -f "$_ui_c"; return "$_ui_rc"
+}
 _uv_install_healing() {
     _uv_install && return 0
     echo "retry: removing the tool venv" >>"$LOG"

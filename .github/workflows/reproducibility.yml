@@ -1,0 +1,56 @@
+name: Reproducibility
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - 'uv.lock'
+      - 'pyproject.toml'
+      - 'hatch_build.py'
+      - 'core/console/corvin_console/web-next/**'
+      - 'corvin_operator/bridges/shared/model_selector.py'
+      - 'core/skills/os_skills/model_selector.py'
+      - 'scripts/repro/**'
+      - '.github/workflows/reproducibility.yml'
+  schedule:
+    - cron: '30 3 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Two clean builds are byte-identical
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: python -m pip install uv
+      - run: scripts/repro/verify_reproducible_build.sh "$RUNNER_TEMP/build.json"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: reproducible-build
+          path: ${{ runner.temp }}/build.json
+          if-no-files-found: ignore
+
+  consistency:
+    name: Same input, same routing decision
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: python -m pip install uv
+      - run: uv sync --frozen --no-install-project
+      - run: .venv/bin/python scripts/repro/verify_routing_determinism.py --runs 50 --out "$RUNNER_TEMP/routing.json"
+      - run: python scripts/repro/consistency_report.py

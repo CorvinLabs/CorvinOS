@@ -1,0 +1,23 @@
+{
+  "commit": "892a4b1347cd6427d8bb92643b9decee0c30c483",
+  "date": "2026-12-24",
+  "platform": "Linux x86_64",
+  "python": "3.13.18",
+  "node": "v22.24.0",
+  "uv": "0.11.32",
+  "identical": true,
+  "console": {
+    "files": 137,
+    "identical": true,
+    "tree_sha256": "1f2b581e73302782252c28540fb8f38e0a7516c36d4d34d74fb70981e7178e53"
+  },
+  "wheel": {
+    "files": 1,
+    "identical": true,
+    "tree_sha256": "ef32286e01da935dd394d5cb14f13502646f591f8d4785087ab759b2f12e8c26"
+  },
+  "wheel_sha256": {
+    "corvinos-2.0.0-py3-none-any.whl": "443c0b7204a859cf379cb5bf07ef34d14f0f88c0a189ac6d6818c6d1f817de8a"
+  },
+  "different_files": []
+}

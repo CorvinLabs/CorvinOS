@@ -1,0 +1,84 @@
+{
+  "runs": 50,
+  "prompts": 15,
+  "decisions": 750,
+  "distinct_results": 1,
+  "identical": true,
+  "routing": [
+    {
+      "prompt": "Hi, how are you?",
+      "model": "claude-haiku-5-5",
+      "decided_by": "classifier"
+    },
+    {
+      "prompt": "Thanks, that works.",
+      "model": "claude-haiku-5-5",
+      "decided_by": "classifier"
+    },
+    {
+      "prompt": "What does this function do?",
+      "model": "claude-sonnet-5-5",
+      "decided_by": "classifier"
+    },
+    {
+      "prompt": "Rename the variable foo to bar in utils.py.",
+      "model": "claude-sonnet-5-5",
+      "decided_by": "classifier"
+    },
+    {
+      "prompt": "Write a unit test for the date parser.",
+      "model": "claude-sonnet-5-5",
+      "decided_by": "classifier"
+    },
+    {
+      "prompt": "Fix the failing test in tests/test_orders.py.",
+      "model": "claude-sonnet-5-5",
+      "decided_by": "classifier"
+    },
+    {
+      "prompt": "Add pagination to the orders endpoint.",
+      "model": "claude-sonnet-5-5",
+      "decided_by": "classifier"
+    },
+    {
+      "prompt": "Refactor the payment module across all services and keep the public API stable.",
+      "model": "claude-sonnet-5-5",
+      "decided_by": "autoselect"
+    },
+    {
+      "prompt": "Review this pull request for race conditions and security problems.",
+      "model": "claude-opus-5-5",
+      "decided_by": "classifier"
+    },
+    {
+      "prompt": "Write an ADR on moving from polling to websockets, with alternatives and risks.",
+      "model": "claude-opus-5-5",
+      "decided_by": "classifier"
+    },
+    {
+      "prompt": "Design a multi-tenant architecture with audit logging and explain the trade-offs.",
+      "model": "claude-sonnet-5-5",
+      "decided_by": "autoselect"
+    },
+    {
+      "prompt": "Erkläre mir diese Fehlermeldung.",
+      "model": "claude-sonnet-5-5",
+      "decided_by": "classifier"
+    },
+    {
+      "prompt": "Schreibe eine Funktion, die CSV-Dateien einliest.",
+      "model": "claude-sonnet-5-5",
+      "decided_by": "classifier"
+    },
+    {
+      "prompt": "Debug the intermittent deadlock in the scheduler and prove the root cause.",
+      "model": "claude-sonnet-5-5",
+      "decided_by": "autoselect"
+    },
+    {
+      "prompt": "Summarise the last commit in one sentence.",
+      "model": "claude-sonnet-5-5",
+      "decided_by": "classifier"
+    }
+  ]
+}
