@@ -1979,6 +1979,35 @@ if ($NoClaudeCode) {
     }
 }
 
+# Versions come from uv.lock, so the same commit installs the same dependencies.
+# If the lock cannot be exported, the caller installs without it and says so.
+# Mirrors _uv_lock_constraints in install.sh/update.sh.
+# KEEP THIS FUNCTION BYTE-IDENTICAL in install.ps1 and update.ps1.
+function Get-UvLockConstraints {
+    param(
+        [Parameter(Mandatory = $true)][string]$UvCommand,
+        [Parameter(Mandatory = $true)][string]$RepoDir,
+        [Parameter(Mandatory = $true)][string]$OutFile
+    )
+    $out = $null
+    $ok = $false
+    Push-Location -LiteralPath $RepoDir
+    try {
+        $out = & $UvCommand @("export", "--quiet", "--frozen", "--no-hashes", "--no-emit-project", "--all-extras", "--format", "requirements-txt") 2>$null
+        $ok = ($LASTEXITCODE -eq 0)
+    } catch {
+        $ok = $false
+    } finally {
+        Pop-Location
+    }
+    if (-not $ok -or -not $out) { return $false }
+    # ASCII: requirements-txt lines are pinned package==version specs (always
+    # ASCII), and this avoids Set-Content's BOM on PS 5.1's default/utf8 encoding,
+    # which uv's constraints parser does not expect.
+    Set-Content -LiteralPath $OutFile -Value $out -Encoding ascii -ErrorAction SilentlyContinue
+    return ((Test-Path -LiteralPath $OutFile) -and ((Get-Item -LiteralPath $OutFile).Length -gt 0))
+}
+
 # -----------------------------------------------------------------------------
 # Phase 9: Install the corvinos package
 # -----------------------------------------------------------------------------
@@ -1994,8 +2023,14 @@ Write-Step "Installing corvinos via uv"
 # the machine, and the voice dependency onnxruntime publishes no wheel for 3.15
 # yet -- the whole install then fails to resolve. Same range in update.ps1,
 # install.sh and update.sh.
-$uvArgs = @("tool", "install", "--force", "--python", ">=3.11,<3.15",
-    "--editable", ("{0}[browser]" -f $RepoPath))
+$uvConstraintsFile = Join-Path $LogDir "uv-constraints.txt"
+$uvArgs = @("tool", "install", "--force", "--python", ">=3.11,<3.15")
+if (Get-UvLockConstraints -UvCommand "uv" -RepoDir $RepoPath -OutFile $uvConstraintsFile) {
+    $uvArgs += @("--constraints", $uvConstraintsFile)
+} else {
+    Write-Log -Message "uv.lock could not be read - installing the newest matching versions instead" -Level "Warn"
+}
+$uvArgs += @("--editable", ("{0}[browser]" -f $RepoPath))
 
 if ($DryRun) {
     Write-Log -Message "[DRY RUN] Would run: uv $($uvArgs -join ' ')" -Level "Info"

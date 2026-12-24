@@ -63,7 +63,6 @@ INSTALL_LOG="${CORVIN_INSTALL_LOG:-$STATE_DIR/corvinos-install.log}"
 OPEN_LAN=0
 EDITABLE=""
 WITH_CLAUDE=0
-FORCE_AUTOSTART=0
 ALWAYS_ON=0
 PRESET=""
 MODE="install"   # install | check | repair
@@ -155,9 +154,9 @@ while [ $# -gt 0 ]; do
             [ $# -lt 2 ] && die "--editable requires a path argument"
             EDITABLE="$2"; shift 2 ;;
         --autostart)
-            FORCE_AUTOSTART=1; shift ;;
+            shift ;;
         --always-on)
-            FORCE_AUTOSTART=1; ALWAYS_ON=1; shift ;;
+            ALWAYS_ON=1; shift ;;
         --preset)
             [ $# -lt 2 ] && die "--preset requires an argument (minimal|standard|advanced)"
             PRESET="$2"; shift 2 ;;
@@ -389,12 +388,12 @@ _load_checks
 # `systemctl --user` finds the bus through XDG_RUNTIME_DIR (/run/user/<uid>, which a running manager creates).
 if [ "$(uname -s 2>/dev/null)" = Linux ] && command -v systemctl >/dev/null 2>&1 \
    && command -v loginctl >/dev/null 2>&1 && ! _ck_have_systemd && _ck_to 10 loginctl list-users >/dev/null 2>&1; then
-    [ -d "/run/user/$(id -u)" ] && export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+    _xdg_dir="/run/user/$(id -u)"; [ -d "$_xdg_dir" ] && export XDG_RUNTIME_DIR="$_xdg_dir"
     if _linger_on_me; then
         _um_i=0
         while [ "$_um_i" -lt 15 ]; do
             # the runtime dir is created by the manager itself, so it is looked for on every pass
-            [ -d "/run/user/$(id -u)" ] && export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+            _xdg_dir="/run/user/$(id -u)"; [ -d "$_xdg_dir" ] && export XDG_RUNTIME_DIR="$_xdg_dir"
             _ck_have_systemd && break
             _um_i=$((_um_i + 1)); sleep 1
         done
@@ -410,6 +409,7 @@ CK_ONLY_PROBLEMS=1
 set +e
 ck_all
 set -e
+# shellcheck disable=SC2034  # read by _ck_unit/ck_all in scripts/install_check.sh, sourced above
 CK_ONLY_PROBLEMS=0
 for _blk in env.user env.writable env.state_dir; do
     case " $CK_FAILED_IDS " in
@@ -978,7 +978,10 @@ fi
 # supposed to be registered on EVERY system, so what is still wrong is named, not hidden.
 _autostart_proof() {
     _ap_f="$CK_FAIL"; _ap_p="$CK_PASS"; _ap_w="$CK_WARN"; CK_FAILED_IDS=""
-    CK_QUIET=1; set +e; ck_units; set -e; CK_QUIET=0
+    CK_QUIET=1
+    set +e; ck_units; set -e
+    # shellcheck disable=SC2034  # CK_QUIET is read by _ck() in scripts/install_check.sh, sourced above
+    CK_QUIET=0
     _ap_bad=""
     for _ap_id in $CK_FAILED_IDS; do
         case "$_ap_id" in svc.linger|svc.webui_unit|svc.webui_enabled|svc.autostart|svc.launchd_plist|svc.launchd_enabled) _ap_bad="$_ap_bad $_ap_id" ;; esac
