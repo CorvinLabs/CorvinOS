@@ -3,13 +3,21 @@
 against real source-of-truth lists in the CorvinOS code. Run from the repo root.
 
 Verified against a real registry/list:
-  - engines           -> corvin_operator/bridges/shared/engine_registry.py _ENGINE_BUILDERS keys
-  - model providers    -> corvin_operator/bundle/config-templates/engine_model_registry.yaml "providers" keys
-  - chat apps          -> corvin_operator/bridges/bridge_manager.py _CHANNELS
+  - engines        -> corvin_operator/bridges/shared/engine_registry.py _ENGINE_BUILDERS keys
+  - model providers -> corvin_operator/bundle/config-templates/engine_model_registry.yaml "providers" keys
+  - chat apps       -> corvin_operator/bridges/bridge_manager.py _CHANNELS
+  - data sources    -> core/compute/corvin_compute/fabric/datasources/builtin/*.py,
+                       excluding __init__.py and local_file.py (local_file is a bonus 13th file,
+                       not one of the 12 named data sources)
+  - MCP servers     -> corvin_operator/mcp_manager/mcp_manager/builtin_manifests/*.json
+                       (NOT core/console/corvin_console/routes/connectors.py -- that is a
+                       broader, different "Connectors" registry of OAuth/API-key integrations
+                       incl. Gmail, Google Drive, Spotify, Notion, Slack; it is not the MCP
+                       manifest catalog and does not contain Fetch/SQLite/Corvin Batch at all)
 
 NOT independently verified against a single source-of-truth list in this pass
-(see gaps.md): data sources, MCP servers, editors (editors are just the 2
-marketplace listings, trivially correct by inspection, not scripted).
+(see gaps.md): editors (just the 2 marketplace listings, trivially correct by
+inspection, not scripted).
 """
 import sys
 from pathlib import Path
@@ -47,29 +55,38 @@ def count_chat_apps() -> list[str]:
     return [c.strip().strip('"\'') for c in m.group(1).split(",")]
 
 
+def count_data_sources() -> list[str]:
+    d = ROOT / "core/compute/corvin_compute/fabric/datasources/builtin"
+    names = sorted(p.stem for p in d.glob("*.py") if p.stem not in ("__init__", "local_file"))
+    return names
+
+
+def count_mcp_servers() -> list[str]:
+    d = ROOT / "corvin_operator/mcp_manager/mcp_manager/builtin_manifests"
+    return sorted(p.stem for p in d.glob("*.json"))
+
+
 def main() -> int:
     engines = count_engines()
     providers = count_providers()
     chat_apps = count_chat_apps()
+    data_sources = count_data_sources()
+    mcp_servers = count_mcp_servers()
+
     print(f"engines ({len(engines)}): {engines}")
     print(f"model providers ({len(providers)}): {providers}")
     print(f"chat apps ({len(chat_apps)}): {chat_apps}")
+    print(f"data sources ({len(data_sources)}): {data_sources}")
+    print(f"MCP servers ({len(mcp_servers)}): {mcp_servers}")
     print()
     print("editors: 2 (VS Code Marketplace, JetBrains Marketplace) -- not scripted, 2 real listing URLs")
-    print("data sources: NOT independently verified -- no single source-of-truth list found")
-    print("              in core/console/corvin_console/routes/datahub_api.py or custom_provider.py")
-    print("              in the time available for this pass. See gaps.md.")
-    print("MCP servers: NOT independently verified -- corvin_operator/mcp_servers/ has no per-server")
-    print("             catalog; console/corvin_console/routes/connectors.py exists but is a DIFFERENT,")
-    print("             broader 'Connectors' registry (OAuth/API-key integrations incl. Gmail, Google")
-    print("             Drive, Spotify, Notion, Slack -- not just MCP) that does NOT contain 'Fetch',")
-    print("             'SQLite' or 'Corvin Batch' at all. See gaps.md.")
     print()
-    verified_total = len(engines) + len(providers) + 2 + len(chat_apps)
-    print(f"Verified subtotal (engines+providers+editors+chat apps): {verified_total}")
-    print("Claimed site total was 38 (4+7+2+7+12+6). Data sources (12) and MCP servers (6) unverified"
-          " -> claimed total NOT independently confirmable by this script.")
-    return 0
+
+    total = len(engines) + len(providers) + 2 + len(chat_apps) + len(data_sources) + len(mcp_servers)
+    print(f"Verified total (engines+providers+editors+chat apps+data sources+MCP servers): {total}")
+    print("Claimed site total was 38 (4+7+2+7+12+6).",
+          "MATCH" if total == 38 else "MISMATCH")
+    return 0 if total == 38 else 1
 
 
 if __name__ == "__main__":
