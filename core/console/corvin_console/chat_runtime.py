@@ -1937,6 +1937,68 @@ def write_board(sess: WebChatSession, doc: dict[str, Any]) -> None:
         raise
 
 
+#: Written only by the sandboxed Forge tool ``assistant.board_sketch`` (ADR-2371 / CONCEPT-0150
+#: T-0656 extension) via an ``x-bind: rw`` path the orchestration layer resolves - the tool has no
+#: network access and cannot call PUT .../board itself. One line per pending card. Drained (merged
+#: into the real board, then cleared) the next time the board is read, so no live poller is needed.
+AGENT_BOARD_INBOX_FILE = "agent_board_inbox.jsonl"
+_AGENT_BOARD_MAX_PENDING = 50
+
+
+def drain_agent_board_inbox(sess: WebChatSession) -> dict[str, Any]:
+    """Merge any pending agent-drawn cards into the board, clear the inbox, return the merged board.
+
+    Every entry is tagged ``kind: "drawing"`` regardless of what the line claims - the inbox file's
+    identity is the trust boundary, exactly like the canvas agent-ops inbox (NOTE-0028 §13). A
+    malformed line is dropped, not fatal to the rest. Best-effort: a failure here still returns the
+    board as it was on disk (never blocks a board read over a drawing the agent half-wrote).
+    """
+    inbox_path = sess.workdir / AGENT_BOARD_INBOX_FILE
+    try:
+        if not inbox_path.exists():
+            return read_board(sess)
+        raw = inbox_path.read_text(encoding="utf-8", errors="replace")
+        # Consume-then-clear: a line appended by the tool AFTER this read is simply picked up on the
+        # next board fetch, not lost - the tool only ever appends, never truncates this file itself.
+        inbox_path.write_text("", encoding="utf-8")
+    except OSError:
+        return read_board(sess)
+
+    board = read_board(sess)
+    cards = list(board.get("cards", []))
+    next_order = (max((c.get("order", 0) for c in cards), default=-1)) + 1
+    added = 0
+    for line in raw.splitlines():
+        line = line.strip()
+        if not line or added >= _AGENT_BOARD_MAX_PENDING:
+            continue
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            continue
+        png_ref = entry.get("png") if isinstance(entry, dict) else None
+        if not isinstance(png_ref, str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", png_ref):
+            continue
+        text = entry.get("text") if isinstance(entry, dict) else None
+        card: dict[str, Any] = {
+            "id": f"a{secrets.token_hex(6)}", "kind": "drawing",
+            "ref": f"attachments/{png_ref}", "order": next_order,
+        }
+        if isinstance(text, str) and text:
+            card["text"] = text[:2000]
+        cards.append(card)
+        next_order += 1
+        added += 1
+    if not added:
+        return board
+    merged = {"version": 1, "cards": cards}
+    try:
+        write_board(sess, merged)
+    except ValueError:
+        return board
+    return merged
+
+
 def _new_session(tenant_id: str, title: str, *, kind: str = "main", parent_sid: str | None = None) -> WebChatSession:
     sid = secrets.token_urlsafe(_SID_BYTES)
     now = time.time()

@@ -18,6 +18,11 @@ import {
   Globe2,
   Hammer,
   Headphones,
+  // Aliased: the bare name `History` resolves to the DOM lib's ambient
+  // `declare var History: { new(): History }` global, not an unbound name —
+  // a shorthand `{ History }` elsewhere in this file silently picked up
+  // THAT value and failed type-checking with no "cannot find name" to flag it.
+  History as HistoryIcon,
   KeyRound,
   LayoutDashboard,
   ListChecks,
@@ -279,6 +284,7 @@ export const NAV_GROUPS: NavGroup[] = [
     defaultOpen: false,
     items: [
       { to: "/app/api-keys",       label: "API Keys",           icon: KeyRound, sensitive: true },
+      { to: "/app/tenant-backup",  label: "Backup & Restore",   icon: HistoryIcon, sensitive: true },
       // Licensing Audit was folded into the Audit & Compliance panel as its
       // "Learning events" section (2026-09-20). It read the same
       // /v1/console/v1/licensing/audit-events store the Learnings panel's

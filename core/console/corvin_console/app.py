@@ -213,6 +213,8 @@ from .routes import (
     panels as panels_route,
     # ADR-0275/0277 — Multi-Instance Cross-Device Learning
     multi_instance as multi_instance_route,
+    # ADR-0001 (local KB) — tenant backup & restore control
+    tenant_backup as tenant_backup_route,
     # ADR-0400 — Task Graph Visualization (Phase 1-2)
     task_graph_api as task_graph_api_route,
     # ADR-0641/0642 — Engine Configuration Console + Model Selector Skill
@@ -224,6 +226,12 @@ from .routes import (
     # ADR-0695 — Video Producer Skill 2.0 (Phase 4b console UI)
     video_producer_api as video_producer_route,
     daily_start_api as daily_start_route,
+    # Private plugin plugin:contributor-orchestration-daddy_ready — console_panel runs
+    # `python -m daddy_ready api ...` as a subprocess (see routes/daddy_ready_api.py)
+    daddy_ready_api as daddy_ready_route,
+    # Private plugin plugin:contributor-data_processing-trading_agent — the one console
+    # route it needs: hand the sandboxed iframe its panel token (see routes/trading_agent_panel_token.py)
+    trading_agent_panel_token as trading_agent_token_route,
     # ADR-0695 Phase 2 — Video Quality Metrics Dashboard & Learning Integration
     video_learning_api as video_learning_api_route,
     # ADR-0677 — Skill Forge v2.0 Phase 3: ZIP Packaging & Distribution
@@ -382,6 +390,8 @@ router.include_router(features_route.router, tags=["console-settings"])
 router.include_router(feature_status_endpoints.router, tags=["console-settings"])
 router.include_router(multi_instance_sync.router, tags=["console-settings"])
 router.include_router(settings_route.router, tags=["console-settings"])
+# ADR-0001 (local KB) — tenant backup & restore control
+router.include_router(tenant_backup_route.router, tags=["console-settings"])
 # Phase G — user-profile + chat-settings tab
 router.include_router(profile_route.router,      tags=["console-profile"])
 router.include_router(chat_settings_route.router, tags=["console-chat-settings"])
@@ -416,6 +426,8 @@ router.include_router(forge_intake_route.router, tags=["console-forge-intake"])
 router.include_router(video_producer_route.router, tags=["console-video-producer"])
 # Daily Start (marketplace plugin plugin:buildin-knowledge_management-daily_start) - 404 unless enabled for the tenant.
 router.include_router(daily_start_route.router, tags=["console-daily-start"])
+router.include_router(daddy_ready_route.router, tags=["console-daddy-ready"])
+router.include_router(trading_agent_token_route.router, tags=["console-trading-agent"])
 # ADR-0695 Phase 2 — Video Quality Metrics Dashboard & Learning Integration
 router.include_router(video_learning_api_route.router, tags=["console-video-learning"])
 # ADR-0037 (web-next) — web-bridge chat + voice (Iter 3a/b).
