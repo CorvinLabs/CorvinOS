@@ -49,19 +49,15 @@
 
 ---
 
-## 🎥 Video — The amplifier for Claude Code
+## 🖼️ Tour — the CorvinOS VS Code plugin
 
 Claude Code is a fixed model. CorvinOS makes it better every day by building the environment around it: it remembers, takes a second look before anything changes, keeps what a check finds, picks the right model per turn and prepares the context before each turn. Claude Code brings the intelligence. CorvinOS brings the judgement.
 
-This three-minute tour walks you down [corvin-labs.com](https://corvin-labs.com) and shows that idea step by step. The preview plays right here on GitHub; click it to watch the video on YouTube.
+A quick tour through the [VS Code plugin](https://marketplace.visualstudio.com/items?itemName=corvinos.corvinos-chat)'s panels — all live data from a real install: the operator dashboard, the Tasks board and its dependency graph, the Knowledge Graph, Learnings, Audit & Compliance and the Marketplace.
 
 <p align="center">
-  <a href="https://www.youtube.com/watch?v=w4MSd5NYR2o" target="_blank" rel="noopener">
-    <img src="docs/media/corvintv-amplifier-preview.en.gif" alt="Preview: The amplifier for Claude Code: the opening question, the amplifier message, the feedback loop, growing knowledge, model routing, prepared context and the end card (click to watch on YouTube)" width="720"/>
-  </a><br/>
+  <img src="docs/media/corvinos-vscode-plugin-tour.en.gif" alt="Tour of the CorvinOS VS Code plugin: Dashboard, Tasks board, Tasks dependency graph, Knowledge Graph, Learnings, Audit & Compliance and the Marketplace" width="720"/>
 </p>
-
-Watch on YouTube: <a href="https://www.youtube.com/watch?v=w4MSd5NYR2o" target="_blank" rel="noopener">CorvinOS: The amplifier for Claude Code</a> &middot; The story behind it: <a href="https://www.youtube.com/watch?v=G193FVnvTUw&amp;t=268s" target="_blank" rel="noopener">S1E9 The Amplifier in the Fog</a> &middot; All episodes: <a href="https://www.youtube.com/watch?v=yQKzlhtRmbs&amp;list=PLYmWZTfJDs5M" target="_blank" rel="noopener">watch the series</a>
 
 ## 🔊 Same signal, more judgement
 
