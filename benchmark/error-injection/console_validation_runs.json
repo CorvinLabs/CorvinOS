@@ -1,0 +1,8 @@
+{
+  "note": "n=1 per scenario, NOT the planned n=10 matrix -- see README.md for why (live audit-chain contamination discovered mid-run; execution stopped as a safety precaution, not a time/cost limit).",
+  "measured_2026-12-24": [
+    {"scenario": "restart_no_effect", "recovered": true, "outcome": "recovered", "duration_s": 6.85, "error": null},
+    {"scenario": "restart_with_effect", "attempt": 1, "note": "harness timing bug: killed at 1.5s, before the fixture's SendMessage event at _t=32.0 (8s real time at 4x speedup) ever replayed", "recovered": false, "outcome": "recovered", "duration_s": 21.84, "error": null},
+    {"scenario": "restart_with_effect", "attempt": 2, "note": "harness fixed: waited past 32.0/4.0+2.0s before killing", "recovered": true, "outcome": "needs_user", "duration_s": 13.50, "error": null}
+  ]
+}
