@@ -1,0 +1,14 @@
+# claims.md — evidence for corvin-labs.com subpages (bestandsaufnahme track)
+
+| Aussage | Datei:Zeile oder Messdatei | geprüft am |
+|---|---|---|
+| A2A instance-to-instance task delivery (RemoteTrigger) is a real CorvinOS feature: signed TaskEnvelopes validated by `RemoteTriggerReceiver`, served at `POST /v1/a2a/receive`. | `corvin_operator/bridges/shared/remote_trigger_receiver.py:888` (class def); `corvin_operator/bridges/shared/a2a_http_server.py:13` (route) | 2026-12-24 |
+| Running a worker on behalf of a remote A2A peer is opt-in per origin (`spawn_worker: true` in that origin's config); default is validation+audit only, no worker spawn. | `corvin_operator/bridges/shared/remote_trigger_receiver.py:900-905` (class docstring, M1/M2) | 2026-12-24 |
+| "RemoteTrigger" and "CronCreate" are also Claude Code CLI tool names, distinct from the CorvinOS A2A feature above, and CorvinOS's own A2A worker-delegation path explicitly DENIES these (and `Monitor`, `PowerShell`, `Workflow`, `TaskStop`/`KillShell`/`KillBash`, `Agent`) to a worker spawned for a remote peer. | `docs/claude-ref/layer-38-a2a-network.md:1634` | 2026-12-24 |
+| CorvinOS has no general-purpose, operator-facing "schedule a workflow/task periodically" product feature. The only Cron code in the repo (`CronService`/`CronTriggerPoller`) is internal SkillForge infrastructure: hourly polling of a loss-trigger detector for the autonomous forge loop (ADR-0613), started at boot, not something an operator can point at an arbitrary task. | `corvin_operator/skill-forge/automation/cron_service.py:1-14` | 2026-12-24 |
+| Workflow node type `ask_human` pauses a running AWP workflow and waits for a human reply, resumed via checkpoint. Only active if a workflow's author includes this node — not a global default behavior. | `core/workflows/corvin_workflows/node_types.py:20` (doc comment), `:610` (`_validate_ask_human`), `:592` (first-pass "no reply yet" exception) | 2026-12-24 |
+| CorvinOS supports exactly 4 coding engines: Claude Code, Codex CLI, OpenCode, Copilot. | `corvin_operator/bridges/shared/engine_registry.py:134-140` (`_ENGINE_BUILDERS`), confirmed via `scripts/count_integrations.py` | 2026-12-24 |
+| CorvinOS supports exactly 7 model providers: Anthropic, OpenAI, Ollama Cloud, OpenRouter, Bedrock, Vertex, Foundry. | `corvin_operator/bundle/config-templates/engine_model_registry.yaml` `providers:` block, confirmed via `scripts/count_integrations.py` | 2026-12-24 |
+| CorvinOS bridges exactly 7 chat apps: Discord, Telegram, WhatsApp, Slack, Email, Signal, Teams. | `corvin_operator/bridges/bridge_manager.py:70` (`_CHANNELS`), confirmed via `scripts/count_integrations.py` | 2026-12-24 |
+
+See `gaps.md` in this same directory for what could NOT be verified in this pass (data sources count, MCP servers count, the "Corvin Batch" MCP server name).
