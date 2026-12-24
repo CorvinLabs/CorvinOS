@@ -33,6 +33,7 @@
 </p>
 
 <p align="center">
+  <a href="#-quick-start">Quick Start</a> &middot;
   <a href="docs/overview/token-savings.md"><strong>Token savings</strong></a> &middot;
   <a href="docs/overview/self-learning.md">Self-learning</a> &middot;
   <a href="docs/overview/skills-acp.md">Skills 2.0 &amp; ACP</a> &middot;

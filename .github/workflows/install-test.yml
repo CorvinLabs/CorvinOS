@@ -115,12 +115,54 @@ jobs:
           echo '✓ Claude Code integration present'
 
   # ─────────────────────────────────────────────────────────────────────────────
+  # Tier 3-4: Real Windows install. The job above only parses/greps install.ps1
+  # on a Linux runner with PowerShell installed -- it never actually executes
+  # the installer, so it cannot catch a runtime failure (a cmdlet that behaves
+  # differently on real Windows, a path that only exists there, uv/node
+  # bootstrap issues, etc). This job runs the real installer, end to end, on
+  # windows-latest, then checks that the uv.lock pin (ADR: install.ps1/
+  # update.ps1 take their Python package versions from uv.lock, same as
+  # install.sh/update.sh's _uv_lock_constraints) actually held for every
+  # package that got installed, then runs the update path too.
+  # ─────────────────────────────────────────────────────────────────────────────
+  tier-3-4-windows-real-install:
+    name: Tier-3/4 Real Windows Install (windows-latest)
+    runs-on: windows-latest
+    needs: tier-1-2
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run install.ps1 for real
+        shell: pwsh
+        run: ./install.ps1 -NoStart
+      - name: Verify installed package versions match uv.lock
+        shell: pwsh
+        run: ./tests/e2e/verify_windows_uv_lock.ps1
+      - name: Run update.ps1 -RebuildOnly
+        shell: pwsh
+        run: ./update.ps1 -RebuildOnly
+      # install.ps1/update.ps1 log to $env:TEMP (the OS temp dir), which is
+      # NOT the same path as ${{ runner.temp }} -- resolve the real one so the
+      # artifact step below can find it.
+      - name: Resolve Windows TEMP for log upload
+        if: always()
+        shell: pwsh
+        run: "'WINDOWS_TEMP={0}' -f $env:TEMP | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8"
+      - name: Upload install/update logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-install-logs
+          path: ${{ env.WINDOWS_TEMP }}\corvinos-install-*\*
+          if-no-files-found: ignore
+
+  # ─────────────────────────────────────────────────────────────────────────────
   # Final gate: All tests pass before merge
   # ─────────────────────────────────────────────────────────────────────────────
   final-gate:
     name: Final Gate (All Tests Pass)
     runs-on: ubuntu-latest
-    needs: [tier-1-2, tier-3-4-linux, tier-3-4-windows]
+    needs: [tier-1-2, tier-3-4-linux, tier-3-4-windows, tier-3-4-windows-real-install]
     steps:
       - uses: actions/checkout@v4
       - name: All gates passed ✓
