@@ -53,10 +53,10 @@
 
 Claude Code is a fixed model. CorvinOS makes it better every day by building the environment around it: it remembers, takes a second look before anything changes, keeps what a check finds, picks the right model per turn and prepares the context before each turn. Claude Code brings the intelligence. CorvinOS brings the judgement.
 
-A quick tour through the [VS Code plugin](https://marketplace.visualstudio.com/items?itemName=corvinos.corvinos-chat)'s panels — all live data from a real install: the operator dashboard, the Tasks board and its dependency graph, the Knowledge Graph, Learnings, Audit & Compliance and the Marketplace.
+A quick tour through the [VS Code plugin](https://marketplace.visualstudio.com/items?itemName=corvinos.corvinos-chat)'s panels, recorded from a real, normally installed VS Code window: the chat answering a real question, the Tasks board (List, Board, Graph, Table), the Knowledge Graph (mini, full screen, 3D), CorvinTV generating a real narrated video, and the console's Agentic Compute, Forge, Marketplace and Settings pages. Shown with synthetic demo data ("Aurora Analytics"), not a real tenant's data.
 
 <p align="center">
-  <img src="docs/media/corvinos-vscode-plugin-tour.en.gif" alt="Tour of the CorvinOS VS Code plugin: Dashboard, Tasks board, Tasks dependency graph, Knowledge Graph, Learnings, Audit & Compliance and the Marketplace" width="720"/>
+  <img src="docs/media/corvinos-vscode-plugin-tour.en.gif" alt="Tour of the CorvinOS VS Code plugin: chat, Tasks board (List, Board, Graph, Table), Knowledge Graph (mini, full screen, 3D), CorvinTV, Agentic Compute, Forge, Marketplace and Settings" width="720"/>
 </p>
 
 ## 🔊 Same signal, more judgement
