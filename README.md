@@ -397,6 +397,7 @@ What runs today and what is still on the way — the overview pages give the det
 | [CorvinOS as an OS](docs/overview/operating-system.md) | The system layer, mapped to real code |
 | [Organizations](docs/overview/organizations.md) · [A2A](docs/overview/a2a.md) · [Video](docs/overview/video.md) | Teams, instance-to-instance agents, video |
 | [Marketplace & plugins](docs/overview/marketplace.md) · [Extensibility](docs/overview/extensibility.md) | Installing and building extensions |
+| [Coding agent guide](docs/coding-agent/coding-agent.md) · [Permissions](docs/coding-agent/permissions-and-safety.md) · [Reliability](docs/coding-agent/reliability.md) · [Integrations](docs/coding-agent/integrations.md) | Coding in VS Code, what the agent may do, error handling, reproducible builds |
 | [Install guide](docs/setup/INSTALLATION.md) · [Upgrade guide](docs/setup/UPGRADE_GUIDE.md) · [Windows](docs/windows-installation-guide.md) | Getting it running |
 
 ---
