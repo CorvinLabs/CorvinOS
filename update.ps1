@@ -927,8 +927,47 @@ Write-Step "[4/6] Python package"
 # fail with "Access is denied" -- the console must be down from here on.
 Stop-Console
 
+# Versions come from uv.lock, so the same commit installs the same dependencies.
+# If the lock cannot be exported, the caller installs without it and says so.
+# Mirrors _uv_lock_constraints in install.sh/update.sh.
+# KEEP THIS FUNCTION BYTE-IDENTICAL in install.ps1 and update.ps1.
+function Get-UvLockConstraints {
+    param(
+        [Parameter(Mandatory = $true)][string]$UvCommand,
+        [Parameter(Mandatory = $true)][string]$RepoDir,
+        [Parameter(Mandatory = $true)][string]$OutFile
+    )
+    $out = $null
+    $ok = $false
+    Push-Location -LiteralPath $RepoDir
+    try {
+        $out = & $UvCommand @("export", "--quiet", "--frozen", "--no-hashes", "--no-emit-project", "--all-extras", "--format", "requirements-txt") 2>$null
+        $ok = ($LASTEXITCODE -eq 0)
+    } catch {
+        $ok = $false
+    } finally {
+        Pop-Location
+    }
+    if (-not $ok -or -not $out) { return $false }
+    # ASCII: requirements-txt lines are pinned package==version specs (always
+    # ASCII), and this avoids Set-Content's BOM on PS 5.1's default/utf8 encoding,
+    # which uv's constraints parser does not expect.
+    Set-Content -LiteralPath $OutFile -Value $out -Encoding ascii -ErrorAction SilentlyContinue
+    return ((Test-Path -LiteralPath $OutFile) -and ((Get-Item -LiteralPath $OutFile).Length -gt 0))
+}
+
 function Install-Package {
-    return ((Invoke-Native -Exe $UvExe -Arguments @("tool", "install", "--force", "--python", ">=3.11,<3.15", "--editable", "$Src[browser]")) -eq 0)
+    $constraintsFile = Join-Path $env:TEMP ("corvin-constraints-" + [guid]::NewGuid().ToString("N") + ".txt")
+    $uvArgs = @("tool", "install", "--force", "--python", ">=3.11,<3.15")
+    if (Get-UvLockConstraints -UvCommand $UvExe -RepoDir $Src -OutFile $constraintsFile) {
+        $uvArgs += @("--constraints", $constraintsFile)
+    } else {
+        Write-Warn "uv.lock could not be read - installing the newest matching versions instead"
+    }
+    $uvArgs += @("--editable", "$Src[browser]")
+    $rc = ((Invoke-Native -Exe $UvExe -Arguments $uvArgs) -eq 0)
+    Remove-Item -LiteralPath $constraintsFile -Force -ErrorAction SilentlyContinue
+    return $rc
 }
 function Install-PackageHealing {
     if (Install-Package) { return $true }
