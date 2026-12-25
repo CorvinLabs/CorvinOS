@@ -195,10 +195,18 @@ def main() -> int:
                 print(f"[{n_done}] {task_id} run {run_idx}: ok_turn={r.get('ok_turn')} "
                       f"passed={r.get('passed')} model={r.get('model')} cost=${r.get('cost_usd')}"
                       f" exc={r.get('exception')}", flush=True)
-                err_text = json.dumps(r).lower()
-                if any(s in err_text for s in ("usage limit", "rate_limit", "rate limit", "429",
-                                                 "quota", "overloaded")):
-                    stop_reason = f"usage/rate-limit signal in run {n_done} ({task_id}/{run_idx})"
+                # Only inspect actual error-text fields -- never the whole dumped
+                # result (duration_ms/wall_s/usage counts are plain numbers that can
+                # contain "429" etc. as a substring with no relation to a real signal).
+                signal_text = " ".join(
+                    str(r.get(k) or "") for k in ("turn_error", "exception")
+                ).lower()
+                if any(s in signal_text for s in (
+                    "usage limit", "usage_limit", "rate_limit", "rate limit",
+                    "429 too many requests", "too many requests",
+                    "quota exceeded", "overloaded_error",
+                )):
+                    stop_reason = f"usage/rate-limit signal in run {n_done} ({task_id}/{run_idx}): {signal_text[:200]!r}"
                     break
     print(f"DONE n_done={n_done} stop_reason={stop_reason} elapsed_s={round(time.time()-t_start,1)} out={out_path}")
     return 0
