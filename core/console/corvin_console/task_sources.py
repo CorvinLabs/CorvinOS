@@ -648,8 +648,10 @@ def _chat_tasks(home: Path, now: float) -> Iterator[dict]:
                         seen.append(t.stat().st_mtime)
                     except OSError:
                         pass
-                if max(seen):
-                    rec["active_at"] = _iso(max(seen))
+                # A record with no sign of life at all counts as quiet since it began.
+                sign = max(seen) or _ts(d.get("created_at"))
+                if sign:
+                    rec["active_at"] = _iso(sign)
                 head_dir = rel[0] if rel else ""
                 if sub == "web" and head_dir[:4] in ("web:", "web_"):
                     rec["chat_sid"] = head_dir[4:]
