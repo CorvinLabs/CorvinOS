@@ -56,38 +56,66 @@ def _strip_secrets_from_text(text: str) -> str:
     Fail-closed: if a secret pattern is detected, replace with [REDACTED].
     This runs BEFORE semantic analysis so secrets never enter the LLM context.
     """
-    # Common secret patterns (non-exhaustive, but covers high-risk cases)
-    patterns = {
-        r'(?i)aws_[a-z_]*key["\']?\s*[:=]\s*["\']?[A-Z0-9]{20,}["\']?': '[REDACTED-AWS]',
-        r'(?i)openai_?api_?key["\']?\s*[:=]\s*["\']?sk-[A-Za-z0-9]{20,}["\']?': '[REDACTED-OPENAI]',
-        r'(?i)gcp_?key["\']?\s*[:=]\s*["\']?[a-z0-9]{32,}["\']?': '[REDACTED-GCP]',
-        r'(?i)password["\']?\s*[:=]\s*["\']?[^\s"\']{8,}["\']?': '[REDACTED-PASSWORD]',
-        r'(?i)auth[_-]?token["\']?\s*[:=]\s*["\']?[A-Za-z0-9\-_.]{20,}["\']?': '[REDACTED-TOKEN]',
-    }
+    # Common secret patterns (non-exhaustive, but covers high-risk cases).
+    # Label-based: a "key/token/password =/: value" shape — unchanged except
+    # the AWS one, which required "key" immediately before the separator and
+    # so missed the standard env-var form AWS_ACCESS_KEY_ID=... (the "_ID"
+    # suffix sat between "key" and "="). A list (not a dict) because several
+    # entries below intentionally target the same replacement label.
+    patterns: list[tuple[str, str]] = [
+        (r'(?i)aws_[a-z_]*key(?:_id)?["\']?\s*[:=]\s*["\']?[A-Z0-9]{16,}["\']?', '[REDACTED-AWS]'),
+        (r'(?i)openai_?api_?key["\']?\s*[:=]\s*["\']?sk-[A-Za-z0-9]{20,}["\']?', '[REDACTED-OPENAI]'),
+        (r'(?i)gcp_?key["\']?\s*[:=]\s*["\']?[a-z0-9]{32,}["\']?', '[REDACTED-GCP]'),
+        (r'(?i)password["\']?\s*[:=]\s*["\']?[^\s"\']{8,}["\']?', '[REDACTED-PASSWORD]'),
+        (r'(?i)auth[_-]?token["\']?\s*[:=]\s*["\']?[A-Za-z0-9\-_.]{20,}["\']?', '[REDACTED-TOKEN]'),
+        # Value-shaped, no label required: a credential stated in prose ("it is
+        # sk-ant-api03-...") has no "key:"/"key=" to anchor on, so the patterns
+        # above never fire on it. These match the key's own distinctive shape —
+        # all narrow enough that a false hit on ordinary prose is not realistic.
+        (r'(?<![A-Za-z0-9])sk-(?:ant-api\d{2}-|proj-)?[A-Za-z0-9_-]{20,}', '[REDACTED-APIKEY]'),  # OpenAI/Anthropic
+        (r'AKIA[0-9A-Z]{16}', '[REDACTED-AWS]'),                                  # AWS access key id
+        (r'gh[pousr]_[A-Za-z0-9]{36,}', '[REDACTED-GITHUB]'),                     # GitHub token
+        (r'xox[baprs]-[A-Za-z0-9-]{10,}', '[REDACTED-SLACK]'),                    # Slack token
+    ]
 
     cleaned = text
-    for pattern, replacement in patterns.items():
+    for pattern, replacement in patterns:
         cleaned = re.sub(pattern, replacement, cleaned)
 
     return cleaned
 
 
-#: Markers that make a sentence non-droppable.
+#: Markers that make a sentence non-droppable, grouped by severity tier (0 =
+#: most severe). A sentence's tier is the most severe tier of any marker it
+#: contains; the cap below keeps the most severe sentences, never whichever
+#: happen to come first in the text — a later "CRITICAL: ..." must not lose
+#: its slot to three earlier "Caution:"/"Attention:" sentences.
 #:
-#: Deliberately narrow. A broad list ("note", "remember", "please") would pull
-#: half of a normal response into the must-say block and the warning would drown
-#: in it — a summary where everything is critical says nothing is.
-_CRITICAL_MARKERS = (
-    "warning", "danger", "critical", "caution", "attention",
-    "achtung", "warnung", "wichtig",
-    "breaking change", "do not", "don't ", "never ",
+#: Deliberately narrow overall. A broad list ("note", "remember", "please")
+#: would pull half of a normal response into the must-say block and the
+#: warning would drown in it — a summary where everything is critical says
+#: nothing is.
+_CRITICAL_MARKER_TIERS: tuple[tuple[int, tuple[str, ...]], ...] = (
+    (0, ("critical", "danger", "breaking change", "do not", "don't ", "never ")),
+    (1, ("warning", "warnung")),
+    (2, ("caution", "attention", "achtung", "wichtig")),
 )
+_CRITICAL_MARKERS = tuple(m for _tier, markers in _CRITICAL_MARKER_TIERS for m in markers)
 
 #: How many warning sentences reach the listener, and how long each may be.
 #: A summary is spoken, so an unbounded must-say block is its own failure mode:
 #: 30 seconds of warnings is not more safety, it is a skipped message.
 MAX_CRITICAL_WARNINGS = 3
 MAX_CRITICAL_WARNING_CHARS = 220
+
+
+def _marker_tier(low: str) -> "int | None":
+    """The most severe tier *low* (already lower-cased) matches, or None."""
+    best: "int | None" = None
+    for tier, markers in _CRITICAL_MARKER_TIERS:
+        if (best is None or tier < best) and any(m in low for m in markers):
+            best = tier
+    return best
 
 
 def _earliest_category(
@@ -139,23 +167,36 @@ def _extract_critical_warnings(sentences: list[str]) -> list[str]:
 
     Takes the sentence list the caller already split (post secret-stripping), so
     a redacted credential can never re-enter through this path.
+
+    The cap (MAX_CRITICAL_WARNINGS) keeps the most SEVERE sentences, not
+    simply the first ones encountered: a plain "stop at N" used to let three
+    low-priority "Caution:"/"Attention:" sentences fill the cap before a
+    genuinely critical one later in the text ever got a chance.
     """
-    out: list[str] = []
-    for raw in sentences:
+    candidates: list[tuple[int, int, str]] = []  # (severity tier, index, text)
+    for i, raw in enumerate(sentences):
         s = raw.strip()
         if not s:
             continue
-        low = s.lower()
-        if not any(m in low for m in _CRITICAL_MARKERS):
+        tier = _marker_tier(s.lower())
+        if tier is None:
             continue
         if len(s) > MAX_CRITICAL_WARNING_CHARS:
             s = s[:MAX_CRITICAL_WARNING_CHARS].rstrip() + "…"
         else:
             s = _as_sentence(s)
+        candidates.append((tier, i, s))
+
+    # Most severe first (ties by original order) to pick survivors, then back
+    # to document order for the spoken result — severity decides WHO survives
+    # the cap, not the order they are narrated in.
+    kept = sorted(candidates, key=lambda c: (c[0], c[1]))[:MAX_CRITICAL_WARNINGS]
+    kept.sort(key=lambda c: c[1])
+
+    out: list[str] = []
+    for _tier, _i, s in kept:
         if s not in out:
             out.append(s)
-        if len(out) >= MAX_CRITICAL_WARNINGS:
-            break
     return out
 
 
@@ -565,10 +606,19 @@ def polish_for_audio(text: str, max_length: int = 300, lang: str = "en") -> str:
     for acronym, expanded in acronyms.items():
         text = re.sub(rf"\b{acronym}\b", expanded, text, flags=re.IGNORECASE)
 
-    # Truncate if too long (>80 seconds @ 150 wpm ≈ 200 words)
-    words = text.split()
-    if len(words) > 200:
-        text = " ".join(words[:200]) + " [full details available in the chat]"
+    # Truncate if too long. Budget is in CHARACTERS — summarize_smart.py (the
+    # one production caller) passes its own `--max-chars` straight through as
+    # `max_length` and calls it "Target character limit" — but this used to
+    # hardcode a 200-WORD cap (~80s @ 150wpm) and ignore `max_length` entirely,
+    # so a caller asking for e.g. 100 chars could get back 5-10x more text than
+    # requested. Cut at the last word boundary within budget, never mid-word.
+    suffix = " [full details available in the chat]"
+    if len(text) > max_length:
+        budget = max(0, max_length - len(suffix))
+        head = text[:budget]
+        if " " in head:
+            head = head.rsplit(" ", 1)[0]
+        text = head.rstrip() + suffix
 
     return text
 

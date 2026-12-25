@@ -175,7 +175,12 @@ def _user_texts(tenant_id: str, sid: str, answer_text: str) -> tuple[str, list[s
         before = [u for u in users if u[0] < anchor]
         if before:
             first = before[-1]
-            rest = [t for i, t in reversed(users) if i != first[0]]
+            # BEFORE, not the whole turn list: a user turn that happened AFTER
+            # the matched answer (the chat moved on before an owed/delayed
+            # summary was actually generated) is not "earlier user turns" and
+            # must not be offered to the language-resolution chain as if it
+            # were — it previously leaked in here via reversed(users).
+            rest = [t for i, t in reversed(before) if i != first[0]]
             return first[1], rest[:RECENT_USER_TURNS]
     newest = users[-1]
     return newest[1], [t for _i, t in reversed(users[:-1])][:RECENT_USER_TURNS]

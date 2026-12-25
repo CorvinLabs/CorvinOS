@@ -409,6 +409,7 @@ def get_chat_turns(
     engine_id: str | None = Query(default=None),
     delegation_mode: str | None = Query(default=None),
     model_name: str | None = Query(default=None),
+    voice_recaps: bool = Query(default=False),
 ) -> dict[str, Any]:
     """Return the persisted message history for a chat session.
 
@@ -454,6 +455,8 @@ def get_chat_turns(
     - `engine_id` (str, optional): Filter by engine (claude_code, acs, tde)
     - `delegation_mode` (str, optional): Filter by delegation (native, acs, tde, fallback)
     - `model_name` (str, optional): Filter by model name (exact match)
+    - `voice_recaps` (bool, default false): an answer without its own recording carries its
+      task's voice summary as a "voice" artifact part (IDE plugins)
 
     Example: `GET /chat/sessions/{sid}/turns?engine_id=acs&delegation_mode=acs`
     returns only assistant turns that were delegated to ACS.
@@ -471,6 +474,8 @@ def get_chat_turns(
     # the rehydrated bubble re-renders its <audio> player. Resolved at read time —
     # the audio is written after the turn is persisted, by design.
     turns = chat_runtime.attach_voice_artifacts(rec.tenant_id, sid, turns)
+    if voice_recaps:
+        turns = chat_runtime.attach_task_recaps(rec.tenant_id, sid, turns)
 
     # Phase 2c: Filter by execution_context if query parameters provided.
     # Only applies to turns with execution_context (assistant/delegated turns).
@@ -1320,6 +1325,12 @@ async def chat_stream(
         return
     finally:
         ide_bridge.unregister(rec.tenant_id, sid, websocket)      # whatever ended this socket (an error, too)
+        # Belt-and-suspenders: both normal-exit paths above already call this,
+        # but any OTHER exception escaping the loop (only WebSocketDisconnect is
+        # caught above) must not skip it — else _voice_forward_task/_hub_forward_task
+        # and the sid's _voice_live_subs entry leak forever. Idempotent (cancelling
+        # an already-cancelled task and unsubscribing twice are both no-ops).
+        await _cleanup_voice_forward()
 
 # ── Task API (ADR-0080 M1) ──────────────────────────────────────────────
 

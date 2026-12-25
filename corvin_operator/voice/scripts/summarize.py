@@ -2206,6 +2206,13 @@ def generate_session_recap(transcript: str, lang: str = "de", max_chars: int = 7
     spoken in — without it, a zh-Hans/fr/ja session recap silently came back
     in German (the templates' own hardcoded language) instead of the
     caller's requested locale.
+
+    The CLI output passes through ``_sanitize_spoken`` before being returned —
+    every other LLM-output return path in this module does (``summarize()``'s
+    CLI backend, the dialectic judge's corrected text), but this one did not,
+    so a transcript that nudged the model into echoing its system prompt (the
+    exact failure voice_output_guard exists to catch — see the fence comment
+    above) would have been spoken verbatim instead of degrading to "".
     """
     transcript = (transcript or "").strip()
     if not transcript:
@@ -2216,7 +2223,9 @@ def generate_session_recap(transcript: str, lang: str = "de", max_chars: int = 7
     if not _summary_cloud_permitted():
         return ""  # local-only tenant: the CLI backend would leave the host
     raw = _session_recap_via_cli(transcript, lang, model, angle, max_chars, output_language)
-    return (raw or "").strip()
+    if not raw:
+        return ""
+    return _sanitize_spoken(raw.strip(), output_language or lang)
 
 
 _SESSION_TITLE_SYSTEM = (

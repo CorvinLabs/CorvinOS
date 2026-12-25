@@ -619,6 +619,17 @@ def _try_edge(out_path: Path, text: str, lang: str,
         # CONTENT-FREE: type name only — the websocket error can quote the
         # SSML request, which carries the spoken text (2026-07-17).
         sys.stderr.write(f"say.py: edge-tts failed: {type(e).__name__}\n")
+        # Communicate.save() streams the MP3 incrementally, so a failure after
+        # the stream started (a dropped connection, the per-call timeout) can
+        # leave a non-empty but truncated file at out_path — same class of bug
+        # the Piper tier above already guards against ("Drop the stray partial
+        # WAV and fall through"). Without this, a caller that checks only
+        # out_path's existence/size (not say.py's documented stdout contract)
+        # could archive and serve the truncated clip as a successful synthesis.
+        try:
+            out_path.unlink(missing_ok=True)
+        except OSError:
+            pass
         return False
 
 

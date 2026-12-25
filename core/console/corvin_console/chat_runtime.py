@@ -1221,7 +1221,8 @@ def subscribe_voice_live(sid: str) -> tuple[asyncio.Queue, Callable[[], None]]:
     return q, _unsubscribe
 
 
-def publish_voice_event(sid: str, path: Path, label: str, *, msg_id: str | None = None) -> None:
+def publish_voice_event(sid: str, path: Path, label: str, *, msg_id: str | None = None,
+                        turn_id: str | None = None) -> None:
     """Push a live 'voice' stream event for *path* to every open subscriber of
     *sid*. Best-effort: no subscriber (no open tab, or the WS hasn't
     (re)connected yet) is the common case and must stay silent — the reload
@@ -1246,6 +1247,32 @@ def publish_voice_event(sid: str, path: Path, label: str, *, msg_id: str | None 
         # The message the caller synthesised this for (per-message "Voice summary"):
         # the client attaches the player there instead of to the newest turn.
         event["msg_id"] = msg_id
+    if turn_id:
+        event["turn_id"] = turn_id  # the turn it was made for (`result.turn_id`)
+    _push_voice_live(subs, event)
+
+
+def _publish_task_recap(tenant_id: str, sid: str, task_id: str) -> None:
+    """Announce a finished task voice summary to the chat's open sockets (event loop only).
+
+    Its own event type: the SPA polls task summaries and ignores it, the IDE plugins show
+    it under an answer that has no player of its own."""
+    subs = _voice_live_subs.get(sid)
+    folder = session_summary_dir(tenant_id, sid) / "tasks"
+    meta = _read_meta(folder / f"{task_id}.json") if subs else None
+    if not isinstance(meta, dict) or not meta.get("audio_file"):
+        return
+    name = Path(str(meta["audio_file"])).name
+    part = _voice_artifact_part(folder / name, "voice")
+    if part:
+        _push_voice_live(subs, {
+            "type": "voice_recap", "name": name, "path": f"{_VOICE_SUMMARY_SUBDIR}/tasks/{name}",
+            "mime": part["mime"], "size": part["size"], "label": part["label"],
+            "completed_at": meta.get("completed_at") or meta.get("created_at"),
+        })
+
+
+def _push_voice_live(subs: list[asyncio.Queue], event: dict[str, Any]) -> None:
     for q in list(subs):
         try:
             q.put_nowait(event)
@@ -1731,6 +1758,43 @@ def attach_voice_artifacts(tenant_id: str, sid: str,
                     parts.append(art)
         except Exception:  # noqa: BLE001 — a broken archive must not break history
             continue
+    return turns
+
+
+#: Clock difference tolerated between a turn's time and its task's end (as in the SPA's task-recaps.ts).
+_RECAP_SLACK_S = 5.0
+
+
+def attach_task_recaps(tenant_id: str, sid: str,
+                       turns: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Give an assistant turn without a recording of its own the audio of its task's
+    voice summary, as the same kind of "voice" part ``attach_voice_artifacts`` adds.
+
+    For clients that render one player per answer (the IDE plugins; ``voice_recaps`` on
+    GET .../turns). The SPA shows task summaries itself, with their text, and must not get
+    them here. A summary belongs to the last answer written before its task ended. Never raises.
+    """
+    folder = session_summary_dir(tenant_id, sid) / "tasks"
+    recaps: list[tuple[float, str]] = []
+    try:
+        for p in folder.glob("*.json"):
+            meta = _read_meta(p)
+            if isinstance(meta, dict) and meta.get("audio_file"):
+                with contextlib.suppress(TypeError, ValueError):
+                    recaps.append((float(meta.get("completed_at") or meta.get("created_at") or 0),
+                                   Path(str(meta["audio_file"])).name))
+    except OSError:
+        return turns
+    answers = [t for t in turns if t.get("role") == "assistant" and isinstance(t.get("parts"), list)]
+    for done, name in sorted(recaps, reverse=True):
+        with contextlib.suppress(OSError, TypeError, ValueError):
+            turn = next((t for t in reversed(answers) if float(t.get("ts") or 0) <= done + _RECAP_SLACK_S), None)
+            if turn is None or any(str(p.get("label") or "").startswith("voice")
+                                   for p in turn["parts"] if isinstance(p, dict)):
+                continue
+            art = _voice_artifact_part(folder / name, "voice")
+            if art:
+                turn["parts"].append({**art, "path": f"{_VOICE_SUMMARY_SUBDIR}/tasks/{name}"})
     return turns
 
 
@@ -5964,6 +6028,9 @@ async def _run_owed_task_summary(tenant_id: str, sid: str, task_id: str) -> None
         async with _TASK_SUMMARY_SLOTS:
             outcome = await asyncio.to_thread(
                 _voice.run_owed_task_summary, tenant_id, sid, task_id)
+        if outcome == "done":
+            with contextlib.suppress(Exception):
+                _publish_task_recap(tenant_id, sid, task_id)
         if outcome != "retry":
             return
         await asyncio.sleep(_TASK_SUMMARY_RETRY_DELAY_S * attempt)
