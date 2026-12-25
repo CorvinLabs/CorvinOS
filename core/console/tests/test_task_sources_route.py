@@ -21,6 +21,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -226,6 +227,34 @@ class TaskSourcesRouteTest(unittest.TestCase):
             task_sources._AGG_CACHE.clear()
             run = {x["id"]: x for x in client.get(URL).json()["active"]}
             self.assertEqual(run["chat:w1"]["files"]["items"][0], {"path": "/w/new.py", "action": "written"})
+
+    def test_live_own_turn_names_the_kb_tasks_it_works_on(self):
+        now = time.time()
+        repo = self._tmp / "kbrepo"
+        for ref, title in (("T-0001", "Named"), ("T-0002", "Moved"), ("T-0003", "Looked at"), ("T-0004", "Unrelated")):
+            _w(repo / "kb/tasks" / f"{ref}-x.md", f"---\nid: {ref}\ntitle: {title}\nstatus: open\nepic: E-001\n---\nbody\n")
+        _w(repo / "kb/epics/E-001-y.md", "---\nid: E-001\ntitle: The epic\n---\n")
+
+        def bash(command):
+            return json.dumps({"type": "assistant", "timestamp": _iso(now - 1), "message": {"content": [
+                {"type": "tool_use", "name": "Bash", "input": {"command": command}}]}}) + "\n"
+
+        with _claude_home(self._tmp), _sandbox(self._tmp) as (client, _csrf, home, _), \
+                mock.patch("corvin_console.kb_projection.kb_repo", lambda _t=None: repo):
+            _seed(home, now)
+            web = home / "tenants" / "_default" / "sessions" / ("web_abc" if os.name == "nt" else "web:abc")
+            _w(web / "tasks/k1.json", {"task_id": "k1", "status": "running", "created_at": now - 5,
+                                       "input": {"instruction": f"do T-0001 {SECRET}"}})
+            proj = self._tmp / "claude" / "projects" / re.sub(r"[^A-Za-z0-9]", "-", str(web))
+            _w(proj / "s1.jsonl", bash(f"python3 /r/scripts/kb.py task T-0002 in_progress --reason {SECRET}")
+               + bash("python3 /r/scripts/kb.py --repo /r show T-0003"))
+            run = {x["id"]: x for x in client.get(URL).json()["active"]}["chat:k1"]
+            self.assertEqual([(k["id"], k["title"], k["via"]) for k in run["kb"]], [
+                ("T-0001", "Named", "named in the request"), ("T-0002", "Moved", "status set by this run"),
+                ("T-0003", "Looked at", "read by this run")])
+            self.assertEqual(run["kb"][0]["epic_title"], "The epic")
+            self.assertNotIn("files", run)
+            self.assertTrue(run["active_at"])
 
     def test_bridge_message_text_never_exposed(self):
         with _sandbox(self._tmp) as (client, _csrf, home, _):

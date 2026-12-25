@@ -362,6 +362,10 @@ _FILE_TOOLS = {"Read": "read", "Edit": "edited", "MultiEdit": "edited",
 _TOUCH_CACHE: dict[str, tuple[int, list[tuple[float, str, str]]]] = {}
 _TOUCH_TAIL = 4 * 1024 * 1024
 FILES_MAX = 30
+_KB_CMD = re.compile(r"kb\.py\b[^;&|\n]*?\s(task|show)\s+(T-\d{3,})\b")
+_KB_FILE = re.compile(r"/kb/tasks/(T-\d{3,})[^/]*\.md$")
+_KB_VIA = {"named": "named in the request", "status": "status set by this run", "read": "read by this run"}
+KB_MAX = 10
 
 
 def _touch_events(path: Path) -> list[tuple[float, str, str]]:
@@ -398,6 +402,13 @@ def _touch_events(path: Path) -> list[tuple[float, str, str]]:
                 file = inp.get("file_path") or inp.get("notebook_path")
                 if ts is not None and action and isinstance(file, str) and os.path.isabs(file):
                     events.append((ts, action, file))
+                    task = _KB_FILE.search(file.replace("\\", "/"))
+                    if task:
+                        events.append((ts, "kb:read", task.group(1)))
+                elif ts is not None and block.get("name") == "Bash":
+                    # only the task id is kept, never the command
+                    for verb, ref in _KB_CMD.findall(str(inp.get("command") or "")):
+                        events.append((ts, "kb:status" if verb == "task" else "kb:read", ref))
         except (ValueError, KeyError, TypeError, AttributeError):
             continue
     events = events[-500:]
@@ -428,7 +439,7 @@ def _workdir_transcripts(workdir: Path, since: float) -> list[Path]:
 def _files(transcripts: list[Path], since: float) -> dict | None:
     """What these transcripts touched since *since*: changed files first, newest
     first, and the latest file action."""
-    events = sorted(e for t in transcripts for e in _touch_events(t) if e[0] >= since)
+    events = sorted(e for t in transcripts for e in _touch_events(t) if e[0] >= since and not e[1].startswith("kb:"))
     if not events:
         return None
     seen: dict[str, tuple[str, float]] = {}
@@ -440,6 +451,50 @@ def _files(transcripts: list[Path], since: float) -> dict | None:
     return {"total": len(ordered),
             "items": [{"path": f, "action": a} for f, (a, _) in ordered[:FILES_MAX]],
             "last": {"path": events[-1][2], "action": events[-1][1]}}
+
+
+def _kb_entry(repo: Path, kind: str, ref: str) -> tuple[Path, dict] | None:
+    """The file and the plain ``key: value`` frontmatter of one KB work item."""
+    for path in sorted((repo / "kb" / kind).glob(f"{ref}-*.md")):
+        try:
+            text = path.read_text(encoding="utf-8")[:4000]
+        except OSError:
+            return None
+        head = text.split("\n---", 1)[0]
+        return path, {k: v.strip().strip("'\"") for k, v in re.findall(r"^(\w+):[ \t]*(.+)$", head, re.M)}
+    return None
+
+
+def _kb_tasks(tenant_id: str, transcripts: list[Path], since: float, instruction: str) -> list[dict]:
+    """The KB tasks a run declares: named in its request, or touched through
+    ``kb.py`` or the task's file. Nothing is guessed from the changed files."""
+    refs = {ref: "named" for ref in re.findall(r"\bT-\d{3,}\b", instruction)}
+    for _, action, ref in sorted((e for t in transcripts for e in _touch_events(t) if e[0] >= since), key=lambda e: e[0]):
+        if action == "kb:status" or (action == "kb:read" and ref not in refs):
+            refs[ref] = action[3:]
+    if not refs:
+        return []
+    try:
+        from .kb_projection import kb_repo  # noqa: PLC0415
+
+        repo = kb_repo(tenant_id)
+    except Exception:  # noqa: BLE001 — no knowledge base is not an error here
+        return []
+    out: list[dict] = []
+    for ref, via in refs.items():
+        hit = repo and _kb_entry(Path(repo), "tasks", ref)
+        if not hit:
+            continue
+        path, meta = hit
+        epic = meta.get("epic") or ""
+        parent = _kb_entry(Path(repo), "epics", epic) if re.fullmatch(r"E-\d+", epic) else None
+        out.append({"id": ref, "title": meta.get("title") or ref, "status": meta.get("status"),
+                    "epic": epic or None, "epic_title": parent[1].get("title") if parent else None,
+                    "epic_path": str(parent[0]) if parent else None,
+                    "path": str(path), "via": _KB_VIA[via]})
+        if len(out) >= KB_MAX:
+            break
+    return out
 
 
 def _join(*parts: str | None) -> str | None:
@@ -579,9 +634,22 @@ def _chat_tasks(home: Path, now: float) -> Iterator[dict]:
             # Paths and the chat to watch: the operator's own live turns only.
             if owned and rec["status"] in ("running", "queued"):
                 since = (_ts(d.get("created_at")) or now) - 5
-                files = _files(_workdir_transcripts(workdir, since), since)
+                transcripts = _workdir_transcripts(workdir, since)
+                files = _files(transcripts, since)
                 if files:
                     rec["files"] = files
+                kb = _kb_tasks(home.name, transcripts, since, str(inp.get("instruction") or ""))
+                if kb:
+                    rec["kb"] = kb
+                # The last sign of life: the engine's transcript moves more often than the task's event log.
+                seen = [last_alive or 0.0]
+                for t in transcripts:
+                    try:
+                        seen.append(t.stat().st_mtime)
+                    except OSError:
+                        pass
+                if max(seen):
+                    rec["active_at"] = _iso(max(seen))
                 head_dir = rel[0] if rel else ""
                 if sub == "web" and head_dir[:4] in ("web:", "web_"):
                     rec["chat_sid"] = head_dir[4:]
@@ -847,9 +915,15 @@ def _agent_sessions(home: Path, now: float) -> Iterator[dict]:
             rec["status"], rec["stale_reason"] = status, None
         if s["live"] and s.get("transcript"):
             since = s.get("started") or 0.0
-            files = _files(_with_subagents(Path(s["transcript"])), since)
+            transcripts = _with_subagents(Path(s["transcript"]))
+            files = _files(transcripts, since)
             if files:
                 rec["files"] = files
+            kb = _kb_tasks(home.name, transcripts, since, "")
+            if kb:
+                rec["kb"] = kb
+        if s["live"] and s.get("last_active"):
+            rec["active_at"] = _iso(s["last_active"])
         yield rec
 
 
