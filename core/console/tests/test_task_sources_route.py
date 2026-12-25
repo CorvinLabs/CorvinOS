@@ -191,6 +191,42 @@ class TaskSourcesRouteTest(unittest.TestCase):
             self.assertEqual(types["forge"]["stale"], 1)
             self.assertEqual(types["chat"]["active"], 1)
 
+    def test_live_own_turn_lists_the_files_it_touches_and_nothing_else(self):
+        now = time.time()
+
+        def call(ts, name, path):
+            return json.dumps({"type": "assistant", "timestamp": _iso(ts), "message": {"content": [
+                {"type": "text", "text": SECRET},
+                {"type": "tool_use", "name": name, "input": {"file_path": path, "new_string": SECRET}}]}}) + "\n"
+
+        with _claude_home(self._tmp), _sandbox(self._tmp) as (client, _csrf, home, _):
+            _seed(home, now)
+            t = home / "tenants" / "_default" / "sessions"
+            _w(t / "voice/discord/123/tasks/d9.json", {"task_id": "d9", "chat_key": "123", "status": "running",
+               "created_at": now - 5, "input": {"instruction": SECRET}})
+            web = t / ("web_abc" if os.name == "nt" else "web:abc")
+            for workdir in (web, t / "voice/discord/123"):
+                proj = self._tmp / "claude" / "projects" / re.sub(r"[^A-Za-z0-9]", "-", str(workdir))
+                log = _w(proj / "s1.jsonl", call(now - 900, "Edit", "/w/before_this_turn.py")
+                         + call(now - 4, "Edit", "/w/a.py") + call(now - 3, "Read", "/w/b.py")
+                         + call(now - 2, "Read", "/w/a.py") + call(now - 1, "Bash", "/w/ignored"))
+            body = client.get(URL)
+            run = {x["id"]: x for x in body.json()["active"]}
+            self.assertEqual(run["chat:w1"]["files"]["items"],
+                             [{"path": "/w/a.py", "action": "edited"}, {"path": "/w/b.py", "action": "read"}])
+            self.assertEqual(run["chat:w1"]["files"]["last"], {"path": "/w/a.py", "action": "read"})
+            self.assertEqual(run["chat:w1"]["chat_sid"], "abc")
+            self.assertNotIn("files", run["chat:d9"])          # another person's turn
+            self.assertNotIn(SECRET, body.text)
+            # what is appended later is picked up
+            web_log = self._tmp / "claude" / "projects" / re.sub(r"[^A-Za-z0-9]", "-", str(web)) / "s1.jsonl"
+            with web_log.open("a", encoding="utf-8") as fh:
+                fh.write(call(time.time(), "Write", "/w/new.py"))
+            from corvin_console import task_sources
+            task_sources._AGG_CACHE.clear()
+            run = {x["id"]: x for x in client.get(URL).json()["active"]}
+            self.assertEqual(run["chat:w1"]["files"]["items"][0], {"path": "/w/new.py", "action": "written"})
+
     def test_bridge_message_text_never_exposed(self):
         with _sandbox(self._tmp) as (client, _csrf, home, _):
             _seed(home, time.time())
