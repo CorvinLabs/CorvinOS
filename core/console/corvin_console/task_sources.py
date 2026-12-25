@@ -352,6 +352,96 @@ def _steps_text(steps: dict | None) -> str | None:
     return txt + (f" ({steps['running']} running)" if steps["running"] else "")
 
 
+# ── files a live run touches (Claude Code transcripts) ──────────────────────
+# Only the tool name, its file path and the line's timestamp are kept — never
+# the prompt, the file content or the output. A transcript is read once from
+# its last 4 MiB, afterwards only what was appended.
+
+_FILE_TOOLS = {"Read": "read", "Edit": "edited", "MultiEdit": "edited",
+               "NotebookEdit": "edited", "Write": "written"}
+_TOUCH_CACHE: dict[str, tuple[int, list[tuple[float, str, str]]]] = {}
+_TOUCH_TAIL = 4 * 1024 * 1024
+FILES_MAX = 30
+
+
+def _touch_events(path: Path) -> list[tuple[float, str, str]]:
+    key = str(path)
+    try:
+        size = path.stat().st_size
+    except OSError:
+        return []
+    with _FILE_CACHE_LOCK:
+        offset, events = _TOUCH_CACHE.get(key, (-1, []))
+    if size == offset:
+        return events
+    if offset < 0 or size < offset:
+        offset, events = max(0, size - _TOUCH_TAIL), []
+    try:
+        with path.open("rb") as fh:
+            fh.seek(offset)
+            chunk = fh.read(size - offset)
+    except OSError:
+        return events
+    end = chunk.rfind(b"\n") + 1           # a half-written last line waits
+    events = list(events)
+    for line in chunk[:end].splitlines():
+        if b'"tool_use"' not in line:
+            continue
+        try:
+            row = json.loads(line)
+            ts = _ts(row.get("timestamp"))
+            for block in row["message"]["content"]:
+                if not isinstance(block, dict) or block.get("type") != "tool_use":
+                    continue
+                action = _FILE_TOOLS.get(block.get("name"))
+                inp = block.get("input") or {}
+                file = inp.get("file_path") or inp.get("notebook_path")
+                if ts is not None and action and isinstance(file, str) and os.path.isabs(file):
+                    events.append((ts, action, file))
+        except (ValueError, KeyError, TypeError, AttributeError):
+            continue
+    events = events[-500:]
+    with _FILE_CACHE_LOCK:
+        _TOUCH_CACHE[key] = (offset + end, events)
+    return events
+
+
+def _with_subagents(transcript: Path) -> list[Path]:
+    return [transcript, *sorted((transcript.parent / transcript.stem / "subagents").glob("agent-*.jsonl"))]
+
+
+def _workdir_transcripts(workdir: Path, since: float) -> list[Path]:
+    from . import host_activity as ha  # noqa: PLC0415
+
+    proj = ha.claude_home() / "projects" / ha._encode_cwd(str(workdir))
+    out: list[Path] = []
+    for t in proj.glob("*.jsonl"):
+        for f in _with_subagents(t):
+            try:
+                if f.stat().st_mtime >= since:
+                    out.append(f)
+            except OSError:
+                continue
+    return out
+
+
+def _files(transcripts: list[Path], since: float) -> dict | None:
+    """What these transcripts touched since *since*: changed files first, newest
+    first, and the latest file action."""
+    events = sorted(e for t in transcripts for e in _touch_events(t) if e[0] >= since)
+    if not events:
+        return None
+    seen: dict[str, tuple[str, float]] = {}
+    for ts, action, file in events:
+        before = seen.get(file)
+        # once changed, a later read does not turn it back into "read"
+        seen[file] = (before[0] if before and action == "read" else action, ts)
+    ordered = sorted(seen.items(), key=lambda kv: (kv[1][0] == "read", -kv[1][1]))
+    return {"total": len(ordered),
+            "items": [{"path": f, "action": a} for f, (a, _) in ordered[:FILES_MAX]],
+            "last": {"path": events[-1][2], "action": events[-1][1]}}
+
+
 def _join(*parts: str | None) -> str | None:
     s = " · ".join(p for p in parts if p)
     return s or None
@@ -486,6 +576,15 @@ def _chat_tasks(home: Path, now: float) -> Iterator[dict]:
             )
             if steps:
                 rec["steps"] = steps
+            # Paths and the chat to watch: the operator's own live turns only.
+            if owned and rec["status"] in ("running", "queued"):
+                since = (_ts(d.get("created_at")) or now) - 5
+                files = _files(_workdir_transcripts(workdir, since), since)
+                if files:
+                    rec["files"] = files
+                head_dir = rel[0] if rel else ""
+                if sub == "web" and head_dir[:4] in ("web:", "web_"):
+                    rec["chat_sid"] = head_dir[4:]
             if bg_ref:
                 rec["_bg_ref"] = bg_ref
             yield rec
@@ -746,6 +845,11 @@ def _agent_sessions(home: Path, now: float) -> Iterator[dict]:
             # The process is verifiably alive (pid + start time): a long think
             # without a transcript write is not a dead session.
             rec["status"], rec["stale_reason"] = status, None
+        if s["live"] and s.get("transcript"):
+            since = s.get("started") or 0.0
+            files = _files(_with_subagents(Path(s["transcript"])), since)
+            if files:
+                rec["files"] = files
         yield rec
 
 

@@ -15,6 +15,7 @@ import fcntl
 import json
 import time
 import uuid
+from dataclasses import replace
 from pathlib import Path
 
 from core.canvas import audit
@@ -25,6 +26,49 @@ SCENE_FILE = "scene.json"
 OPS_LOG_FILE = "ops.log.jsonl"
 LOCK_FILE = ".lock"
 ASSETS_DIR = "assets"
+
+# Mirrors the webview's fixed virtual document size (shared/webview/canvas-panel.js: CW/CH) - the
+# backend has no other notion of "how big is the canvas", so an image placed at its own real size
+# is measured against the SAME numbers the page scales its stage to fit.
+CANVAS_WIDTH = 960
+CANVAS_HEIGHT = 600
+_IMAGE_FIT_RATIO = 0.9  # a visible margin, never flush against the document edge
+
+
+def _asset_real_size(canvas_dir: Path, asset_ref: str) -> tuple[int, int] | None:
+    """The real pixel size of an already-saved asset, or ``None`` if it cannot be read (missing
+    file, corrupt image, Pillow unavailable). A sizing nicety must never fail the whole op -
+    every caller falls back to whatever w/h it already had."""
+    if not asset_ref or not asset_ref.isalnum():
+        return None
+    assets_dir = canvas_dir / ASSETS_DIR
+    matches = sorted(assets_dir.glob(f"{asset_ref}.*")) if assets_dir.exists() else []
+    if not matches:
+        return None
+    try:
+        from PIL import Image  # noqa: PLC0415 - optional at import time, required only here
+        with Image.open(matches[0]) as im:
+            return im.size
+    except Exception:
+        return None
+
+
+def _fit_image_layer(layer: Layer, canvas_dir: Path) -> Layer:
+    """Always the asset's OWN size (operator 2026-12-24: "es soll immer die Groesse des Bildes
+    verwendet werden" - a cat image came out smaller than its reference because the submitted
+    w/h was a guess, the webview's old fixed 240x180 default for a human upload, or whatever an
+    agent happened to pick for its own import) - scaled down, aspect ratio kept, only when the
+    real image would not otherwise fit the canvas document at all. Runs inside :func:`append_op`,
+    the one function BOTH the REST route and the agent-ops-inbox drain call, so neither write
+    path can drift from the other again."""
+    if layer.type != "image" or not layer.asset_ref:
+        return layer
+    size = _asset_real_size(canvas_dir, layer.asset_ref)
+    if not size or not size[0] or not size[1]:
+        return layer
+    natural_w, natural_h = size
+    scale = min(1.0, (CANVAS_WIDTH * _IMAGE_FIT_RATIO) / natural_w, (CANVAS_HEIGHT * _IMAGE_FIT_RATIO) / natural_h)
+    return replace(layer, w=round(natural_w * scale), h=round(natural_h * scale))
 
 
 class CanvasNotFound(LookupError):
@@ -168,6 +212,7 @@ def append_op(
     reload and resubmit, never silently overwrite (NOTE-0028 §6).
     """
     canvas_dir = tenant_canvas_dir(tenant_id, owner_scope, owner_ref, canvas_id)
+    layer = _fit_image_layer(layer, canvas_dir)
     fh = _locked(canvas_dir)
     try:
         canvas = load_canvas(tenant_id, owner_scope, owner_ref, canvas_id)
