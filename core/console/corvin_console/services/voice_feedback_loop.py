@@ -125,11 +125,27 @@ class TaskCollisionDetector:
         self._user_tasks: Dict[str, set] = {}  # session_id → {task_ids}
         self._agent_tasks: Dict[str, set] = {}  # session_id → {task_ids}
 
-    def register_user_task(self, session_id: str, task_id: str):
-        """Register a task initiated by user"""
+    def register_user_task(self, session_id: str, task_id: str) -> bool:
+        """
+        Register a task initiated by user.
+        Returns False if collision detected (an agent is already on it).
+
+        This used to register unconditionally with no collision check at all,
+        so a collision was only ever caught when the AGENT registered second —
+        exactly the "both user and agent working on same task" scenario this
+        class exists to prevent went undetected whenever the user's
+        registration happened to land second.
+        """
         if session_id not in self._user_tasks:
             self._user_tasks[session_id] = set()
+
+        # Check for collision
+        agent_tasks = self._agent_tasks.get(session_id, set())
+        if task_id in agent_tasks:
+            return False  # Collision!
+
         self._user_tasks[session_id].add(task_id)
+        return True
 
     def register_agent_task(self, session_id: str, task_id: str) -> bool:
         """

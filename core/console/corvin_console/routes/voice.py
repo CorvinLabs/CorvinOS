@@ -228,7 +228,7 @@ async def _run_with_tts_slot(
 
 
 def _publish_voice_live_event(tenant_id: str, sid: str | None, resp: Response, *, label: str,
-                              msg_id: str | None = None) -> None:
+                              msg_id: str | None = None, turn_id: str | None = None) -> None:
     """Push the just-archived voice file onto the session's live WS stream.
 
     Best-effort / must never raise: TTS itself already succeeded (or degraded
@@ -245,7 +245,8 @@ def _publish_voice_live_event(tenant_id: str, sid: str | None, resp: Response, *
         return
     try:
         from .. import chat_runtime as _cr  # noqa: PLC0415 — avoid import cycle at module load
-        _cr.publish_voice_event(sid, _cr.voice_dir(tenant_id, sid) / name, label, msg_id=msg_id)
+        _cr.publish_voice_event(sid, _cr.voice_dir(tenant_id, sid) / name, label,
+                                msg_id=msg_id, turn_id=turn_id)
     except Exception:  # noqa: BLE001
         pass
 
@@ -708,7 +709,8 @@ def _openai_status_apply_verdict(tts: dict[str, ProviderStatus]) -> None:
 @router.post("/voice/transcribe")
 async def voice_transcribe(
     audio: Annotated[UploadFile, File(description="Recorded audio blob")],
-    lang: Annotated[str | None, Form(min_length=2, max_length=8)] = None,
+    lang: Annotated[str | None, Form(min_length=2, max_length=8,
+                                     pattern=r"^[a-zA-Z]{2,8}(-[a-zA-Z0-9]{1,8})*$")] = None,
     rec: Annotated[session_auth.SessionRecord, Depends(require_csrf)] = ...,
 ) -> dict[str, Any]:
     if not _STT_OK:
@@ -1459,12 +1461,20 @@ def _openai_tts_base_url_rejected(base_url: str, tenant_id: str) -> "str | None"
         gate = load_egress_gate_for_tenant(tenant_id or "_default")
         if gate is None:
             return None
-        gate.validate_or_raise(host, engine_id="voice_tts_openai")
-    except ImportError:
-        return None  # gate unavailable — don't break a working install
-    except Exception as e:  # noqa: BLE001 — explicit denial
-        return f"L35 egress policy blocks '{host}' ({str(e)[:120]})"
-    return None
+        try:
+            gate.validate_or_raise(host, engine_id="voice_tts_openai")
+        except Exception as e:  # noqa: BLE001 — explicit denial
+            return f"L35 egress policy blocks '{host}' ({str(e)[:120]})"
+        return None
+    except Exception:  # noqa: BLE001 — gate absent/broken: fail OPEN, matching
+        # the twin routes/models.py::_egress_denied. A SINGLE try around both
+        # the gate LOAD and the validate() call used to treat any gate-loading
+        # error (not just ImportError) as an explicit denial — the opposite of
+        # this function's own docstring ("fail-OPEN when the gate is absent or
+        # errors"), permanently disabling the OpenAI TTS tier for an
+        # operator-approved endpoint on a load error that has nothing to do
+        # with policy.
+        return None
 
 
 def _say_model_denied_recently(model: str) -> bool:
@@ -1960,7 +1970,8 @@ async def voice_tts(
     # live-replay) — additive to, and independent of, the ephemeral playTts()
     # auto-speak-once path above; runs back on the event loop (not the sync
     # threadpool worker), so it's safe to touch the asyncio-based pub/sub here.
-    _publish_voice_live_event(rec.tenant_id, body.sid, resp, label="voice", msg_id=body.msg_id)
+    _publish_voice_live_event(rec.tenant_id, body.sid, resp, label="voice", msg_id=body.msg_id,
+                              turn_id=body.turn_id)
     return resp
 
 
@@ -2224,6 +2235,19 @@ def _voice_tts_language(body: TtsRequest, rec: session_auth.SessionRecord):
     """The voice_language decision for one /voice/tts request."""
     from .. import voice_language as _vl  # noqa: PLC0415
     profile = _profile_module if _PROFILE_OK else None
+    hint = body.lang if "lang" in body.model_fields_set else ""
+    if body.system_generated:
+        # Pre-localised system text is spoken as written: its own language
+        # first, never re-decided by a pin or the chat's turns. Checked BEFORE
+        # lang=="auto" below — this flag must win even when a caller also sends
+        # lang="auto", or a short pre-localised greeting whose own language is
+        # undecidable would fall through to the auto branch's resolve_for_chat,
+        # which IS swayable by the chat's pin/history (the exact thing this
+        # branch exists to prevent). normalise() already turns a "auto"
+        # caller_hint into a no-op, same as any other non-BCP-47 string.
+        pin_default = _vl._profile_languages(profile)
+        return _vl.resolve(answer_text=body.text, caller_hint=hint,
+                           configured_default=pin_default[1] or pin_default[0])
     if body.lang.lower() == _AUTO_LANG:
         # lang="auto" (IDE plugins): the voice speaks the language of the ANSWER. Not the
         # operator's pin, not the user's own words, not the IDE's UI language (that is only
@@ -2239,13 +2263,6 @@ def _voice_tts_language(body: TtsRequest, rec: session_auth.SessionRecord):
         if decision.source == "last_resort" and _vl.normalise(body.lang_hint or ""):
             return _vl.VoiceLanguageDecision(_vl.normalise(body.lang_hint), "caller_hint", "")
         return decision
-    hint = body.lang if "lang" in body.model_fields_set else ""
-    if body.system_generated:
-        # Pre-localised system text is spoken as written: its own language
-        # first, never re-decided by a pin or the chat's turns.
-        pin_default = _vl._profile_languages(profile)
-        return _vl.resolve(answer_text=body.text, caller_hint=hint,
-                           configured_default=pin_default[1] or pin_default[0])
     return _vl.resolve_for_chat(tenant_id=rec.tenant_id, sid=body.sid, answer_text=body.text,
                                 caller_hint=hint, profile_module=profile)
 
@@ -2937,8 +2954,22 @@ _MARKER_ANSWER_CLIP = 15_000
 
 
 def _write_json_atomic(path: Path, data: dict[str, Any]) -> None:
+    """Atomic tmp+rename write, world/group-unreadable from creation.
+
+    Every caller writes a ``.pending`` marker or a task/session summary meta
+    file carrying up to ``_MARKER_ANSWER_CLIP`` chars of the user's own chat
+    text — the same class of content chat_runtime._write_meta explicitly opens
+    at 0o600 for. ``Path.write_text`` instead left the tmp (and therefore,
+    after the rename, the final) file at the process umask's default mode —
+    world-readable (0o644) under the common 0o022 umask.
+    """
     tmp = path.with_name(f"{path.name}.{uuid.uuid4().hex}.tmp")
-    tmp.write_text(json.dumps(data, sort_keys=True), encoding="utf-8")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        os.write(fd, json.dumps(data, sort_keys=True).encode("utf-8"))
+        os.fsync(fd)
+    finally:
+        os.close(fd)
     tmp.replace(path)
 
 
@@ -2972,6 +3003,9 @@ def owe_task_summary(tenant_id: str, sid: str, task_id: str, *,
     except OSError:
         _log.warning("task summary marker failed for %s:%s/%s", tenant_id, sid, task_id,
                      exc_info=True)
+        console_audit.action_failed(
+            tenant_id=tenant_id, sid_fingerprint="system", action="voice.task_summary",
+            target_kind="voice", target_id=task_id, reason="marker-write-failed")
         return False
     return True
 
@@ -2991,6 +3025,14 @@ def pending_task_summaries(tenant_id: str) -> list[tuple[str, str]]:
 def run_owed_task_summary(tenant_id: str, sid: str, task_id: str) -> str:
     """One attempt at an owed summary: ``done`` | ``retry`` | ``gave_up`` | ``none``
     (no marker). Blocking — callers run it in a worker thread."""
+    # Defense in depth, same as owe_task_summary and generate_and_persist_task_summary
+    # (both validate task_id before touching the filesystem) — this entry point is
+    # module-level and did not, so a future caller passing an unsanitised task_id
+    # (today's only callers pass ids already validated when the marker was created,
+    # or filenames from pending_task_summaries' own glob) would resolve `marker`
+    # outside _task_summary_dir.
+    if not _TASK_ID_RE.fullmatch(task_id):
+        return "none"
     marker = _task_summary_dir(tenant_id, sid) / f"{task_id}{_PENDING_SUFFIX}"
     try:
         data = json.loads(marker.read_text(encoding="utf-8"))
@@ -3128,7 +3170,14 @@ def generate_and_persist_task_summary(
                                capture_output=True, text=True,
                                encoding="utf-8", errors="replace", env=_say_env(),
                                timeout=_tts_timeout_for(recap_text))
-        if proc2.returncode != 0 or not out_path.exists() or out_path.stat().st_size == 0:
+        # `not proc2.stdout.strip()` is say.py's documented failure signal (0 +
+        # empty stdout = all providers failed) and every sibling TTS call site in
+        # this file checks it — this one didn't, so a provider that wrote a
+        # partial/corrupt file before failing (e.g. _try_edge's exception path,
+        # which does not unlink its output on failure) was archived and served
+        # as if it were a successful synthesis.
+        if (proc2.returncode != 0 or not proc2.stdout.strip()
+                or not out_path.exists() or out_path.stat().st_size == 0):
             return _fail("tts-failed")
         data = out_path.read_bytes()
     except subprocess.TimeoutExpired:
@@ -3169,7 +3218,7 @@ def generate_and_persist_task_summary(
     except OSError:
         _log.warning("task summary persist failed for %s:%s/%s", tenant_id, sid, task_id,
                      exc_info=True)
-        return False
+        return _fail("persist-failed")
 
     console_audit.action_performed(
         tenant_id=tenant_id, sid_fingerprint="system",

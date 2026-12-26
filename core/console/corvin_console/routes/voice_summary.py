@@ -397,7 +397,12 @@ async def register_task(sid: str, req: TaskRegistrationRequest, rec: Session):
     collision_detector = get_collision_detector()
 
     if req.initiated_by == "user":
-        collision_detector.register_user_task(_scoped(rec, sid), req.task_id)
+        success = collision_detector.register_user_task(_scoped(rec, sid), req.task_id)
+        if not success:
+            raise HTTPException(
+                status_code=409,
+                detail=f"Task collision detected: agent already working on {req.task_id}",
+            )
         return {
             "status": "task_registered",
             "session_id": sid,

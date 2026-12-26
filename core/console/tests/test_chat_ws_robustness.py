@@ -50,6 +50,8 @@ class _SessStub:
     sid = "s1"
     chat_key = "web:s1"
     title = "Test"
+    kind = "main"
+    parent_sid = None
     created_at = 0.0
     last_active_at = 0.0
     turn_count = 0
