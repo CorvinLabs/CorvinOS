@@ -192,6 +192,23 @@ class TaskSourcesRouteTest(unittest.TestCase):
             self.assertEqual(types["forge"]["stale"], 1)
             self.assertEqual(types["chat"]["active"], 1)
 
+    def test_finished_work_is_never_reported_as_running(self):
+        now = time.time()
+        with _sandbox(self._tmp) as (client, _csrf, home, _):
+            _seed(home, now)
+            t = home / "tenants" / "_default"
+            web = t / "sessions" / ("web_abc" if os.name == "nt" else "web:abc")
+            # the spoken recap of a turn: same task_id, no status
+            _w(web / "voice-summary/tasks/w9.json", {"task_id": "w9", "sid": "abc", "created_at": now - 5, "text": "recap"})
+            for name, state in (("r_done", "complete"), ("r_old", "running")):
+                p = _w(t / "compute/runs" / name / "summary.json", {"state": state})
+                os.utime(p, (now - 10 * 3600, now - 10 * 3600))
+            b = client.get(URL).json()
+            by_id = {x["id"]: x for x in b["active"] + b["finished"]}
+            self.assertNotIn("chat:w9", by_id)
+            self.assertEqual(by_id["compute:r_done"]["status"], "done")
+            self.assertEqual(by_id["compute:r_old"]["status"], "stale")
+
     def test_live_own_turn_lists_the_files_it_touches_and_nothing_else(self):
         now = time.time()
 

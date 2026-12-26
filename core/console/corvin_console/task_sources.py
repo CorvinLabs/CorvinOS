@@ -561,7 +561,8 @@ def _chat_tasks(home: Path, now: float) -> Iterator[dict]:
         return
     for dirpath, dirnames, filenames in os.walk(root):
         # Skip heavy subtrees that never contain task records.
-        dirnames[:] = [d for d in dirnames if d not in ("acs", "outputs", "uploads", "artifacts", "media")]
+        # voice-summary/tasks holds the spoken recap of a turn under that turn's own task_id, not a run.
+        dirnames[:] = [d for d in dirnames if d not in ("acs", "outputs", "uploads", "artifacts", "media", "voice-summary")]
         if os.path.basename(dirpath) != "tasks":
             continue
         rel = Path(dirpath).relative_to(root).parts[:-1]
@@ -577,7 +578,8 @@ def _chat_tasks(home: Path, now: float) -> Iterator[dict]:
                 continue
             path = Path(dirpath) / fn
             d = _read_json(path)
-            if not isinstance(d, dict) or "task_id" not in d:
+            # A turn always carries a status; a file without one is something else, never a "running" turn.
+            if not isinstance(d, dict) or "task_id" not in d or "status" not in d:
                 continue
             turns.append((path, d))
         if not turns:
@@ -652,9 +654,10 @@ def _chat_tasks(home: Path, now: float) -> Iterator[dict]:
                 sign = max(seen) or _ts(d.get("created_at"))
                 if sign:
                     rec["active_at"] = _iso(sign)
-                head_dir = rel[0] if rel else ""
-                if sub == "web" and head_dir[:4] in ("web:", "web_"):
-                    rec["chat_sid"] = head_dir[4:]
+            # The operator's own web chat, live or finished: the viewer can open it.
+            head_dir = rel[0] if rel else ""
+            if owned and sub == "web" and head_dir[:4] in ("web:", "web_"):
+                rec["chat_sid"] = head_dir[4:]
             if bg_ref:
                 rec["_bg_ref"] = bg_ref
             yield rec
@@ -749,8 +752,16 @@ def _forge_runs(home: Path, now: float) -> Iterator[dict]:
 
 def _compute(home: Path, now: float) -> Iterator[dict]:
     status_map = {"queued": "queued", "running": "running", "converged": "done",
+                  "complete": "done", "completed": "done",
                   "stalled": "failed", "budget_exhausted": "done", "failed": "failed",
                   "aborted": "cancelled"}
+
+    def mtime(p: Path) -> float | None:   # a run without any timestamp must still age into "stale"
+        try:
+            return p.stat().st_mtime
+        except OSError:
+            return None
+
     for sp in (home / "compute" / "runs").glob("*/summary.json"):
         s = _read_json(sp) or {}
         m = _read_json(sp.parent / "manifest.json") or {}
@@ -760,7 +771,7 @@ def _compute(home: Path, now: float) -> Iterator[dict]:
                       status=status_map.get(raw, "running"), raw_status=raw,
                       created=_ts(m.get("accepted_at")), started=_ts(s.get("started_at")),
                       ended=_ts(s.get("last_iteration_at")) if raw not in ("queued", "running") else None,
-                      last_alive=_ts(s.get("last_iteration_at")), now=now,
+                      last_alive=_ts(s.get("last_iteration_at")) or mtime(sp), now=now,
                       detail=s.get("convergence_reason"))
     for kind, fname in (("pipelines", "pipeline_summary.json"), ("hac", "hac_summary.json")):
         for sp in (home / "compute" / kind).glob(f"*/{fname}"):
@@ -771,7 +782,7 @@ def _compute(home: Path, now: float) -> Iterator[dict]:
                           status=status_map.get(raw, "running"), raw_status=raw,
                           started=_ts(s.get("started_at")),
                           ended=_ts(s.get("completed_at") or s.get("last_iteration_at")) if raw not in ("queued", "running") else None,
-                          now=now)
+                          last_alive=_ts(s.get("last_iteration_at")) or mtime(sp), now=now)
     for jf in (home / "global" / "compute" / "jobs").glob("*.json"):
         j = _read_json(jf) or {}
         raw = j.get("status")
