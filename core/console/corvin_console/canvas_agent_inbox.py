@@ -26,9 +26,9 @@ forever.
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import json
 import logging
+import time
 
 from core.canvas import storage
 from core.canvas.models import Layer
@@ -74,7 +74,10 @@ def _read_new_lines(path: str, key: str) -> list[dict]:
     with open(path, "rb") as f:
         f.seek(offset)
         chunk = f.read()
-        _offsets[key] = offset + len(chunk)
+    # Consume complete lines only: a line still being appended stays for the next round
+    # instead of being read torn and lost.
+    chunk = chunk[: chunk.rfind(b"\n") + 1]
+    _offsets[key] = offset + len(chunk)
     lines = []
     for raw in chunk.decode("utf-8", errors="replace").splitlines():
         raw = raw.strip()
@@ -91,12 +94,20 @@ def _drain_one(ref: canvas_live.CanvasRef) -> None:
     key = canvas_live._key(ref.tenant_id, ref.canvas_id)  # noqa: SLF001 - same-package helper
     path = inbox_path_for(ref)
     for entry in _read_new_lines(path, key):
+        if entry.get("op") in storage.MUTATION_OPS:
+            _drain_mutation(ref, entry)
+            continue
         try:
-            layer = Layer.from_dict({**entry["layer"], "added_by": "agent"})
+            raw = dict(entry["layer"])
+            raw.setdefault("created_at", time.time())
+            layer = Layer.from_dict({**raw, "added_by": "agent"})
             canvas = storage.append_op(
                 ref.tenant_id, ref.owner_scope, ref.owner_ref, ref.canvas_id,
                 op=entry["op"], layer=layer, added_by="agent", base_version=entry["base_version"],
+                rebase=entry.get("rebase") is True,
             )
+        except storage.DuplicateLayer:
+            continue
         except storage.StaleVersion:
             logger.info("canvas agent inbox: dropped stale op for canvas %s", ref.canvas_id)
             continue
@@ -109,12 +120,37 @@ def _drain_one(ref: canvas_live.CanvasRef) -> None:
         })
 
 
+def _drain_mutation(ref: canvas_live.CanvasRef, entry: dict) -> None:
+    """Remove / merge / update ops from the agent. Same single writer (``apply_mutation``,
+    which holds the canvas flock and checks ``base_version``), tagged ``agent`` regardless of
+    what the line claims. Broadcast as a ``reload`` so every viewer re-reads the document."""
+    try:
+        canvas = storage.apply_mutation(
+            ref.tenant_id, ref.owner_scope, ref.owner_ref, ref.canvas_id,
+            op=entry["op"], payload=entry.get("layer") or {}, added_by="agent",
+            base_version=entry["base_version"], rebase=entry.get("rebase") is True,
+        )
+    except storage.DuplicateLayer:
+        return
+    except storage.StaleVersion:
+        logger.info("canvas agent inbox: dropped stale mutation for canvas %s", ref.canvas_id)
+        return
+    except (KeyError, TypeError, ValueError):
+        logger.warning("canvas agent inbox: dropped malformed mutation for canvas %s", ref.canvas_id)
+        return
+    canvas_live.publish_canvas_op(ref.tenant_id, ref.canvas_id, {
+        "type": "reload", "op": entry["op"], "added_by": "agent", "version": canvas.version,
+    })
+
+
 async def _drain_loop() -> None:
     while True:
         refs = canvas_live.active_canvas_refs()
         if not refs:
             return  # self-terminate; ensure_drain_running() restarts it on next viewer
         for ref in refs:
-            with contextlib.suppress(Exception):
+            try:
                 await asyncio.to_thread(_drain_one, ref)
+            except Exception:  # noqa: BLE001 - one broken canvas must not stop the others, but never silently
+                logger.exception("canvas agent inbox: drain failed for canvas %s", ref.canvas_id)
         await asyncio.sleep(_POLL_INTERVAL_S)

@@ -1,0 +1,1112 @@
+// The canvas panel (ADR-2371 / CONCEPT-0154 backend; CONCEPT-0171 side-chat wiring; 2026-12-26 full paint program): a persistent,
+// multi-canvas drawing surface shared between the person and the agent. A canvas is a server-side, versioned document of typed
+// layers (stroke_group/image/text), each tagged `added_by: "user"|"agent"`, and lives across sessions.
+//
+// This module is the ONE paint program. It is mounted by the VS Code side chat (ide_chat) AND by the web console's main chat
+// (core/console/.../chat/CanvasPane.tsx, which carries a vendored copy of this file). It never talks to the network: everything
+// goes through the host's postMessage relay. The host answers with canvasList / canvasState / canvasStreamEvent /
+// canvasAssetFetched / canvasAssetResult / canvasError; a `canvasRefresh` request asks it to re-read the open canvas.
+//
+//   const p = CorvinCanvasPanel.mount(container, { post(msg), onMaximizeChange(bool) -> (optional) });
+//   p.handle(message)   // feed every message the host posts
+//   p.destroy()
+//
+// Mutations the host forwards as `canvasOp` (op, layer, baseVersion):
+//   add_stroke_layer | add_text_layer | add_image_layer  - append a layer
+//   remove_layers    layer = { source_ids: [...] }
+//   merge_layers     layer = { layer_id, source_ids: [...], group? }   (stroke layers only; one layer comes out)
+//   update_layer     layer = { layer_id, <any of group, opacity, shadow, style, text, font, x, y, w, h> }
+// The panel sends ONE op at a time and waits for the host's canvasState before the next (each op needs the version the
+// previous one produced), so a multi-layer change can never race itself into a stale-version refusal.
+(function (root) {
+  "use strict";
+
+  const CW = 960, CH = 600, BG = "#ffffff", MAX_ZOOM = 3, ROUND_RADIUS = 10, GRID = 40;
+  const SHAPES = ["rect", "round-rect", "diamond", "ellipse", "triangle", "star", "hexagon", "line", "arrow"];
+  const TOOLS = ["select", "pen", "eraser", ...SHAPES, "text"];
+  const LABEL = {
+    select: "Select", pen: "Pen", eraser: "Eraser", rect: "Rectangle", "round-rect": "Process box", diamond: "Decision",
+    ellipse: "Ellipse", triangle: "Triangle", star: "Star", hexagon: "Hexagon", line: "Line", arrow: "Arrow", text: "Text",
+  };
+  const WIDTHS = [1, 2, 4, 8, 16, 24];
+  const PALETTE = ["#24292f", "#ffffff", "#e5484d", "#f76808", "#f5a524", "#ffe066", "#30a46c", "#0091ff", "#8e4ec6", "#ec4899", "#6b7280", "#7c2d12"];
+  const FAMILIES = ["sans-serif", "serif", "monospace", "Georgia", "Arial", "Courier New", "Impact", "Comic Sans MS"];
+  const SIZES = [12, 16, 20, 24, 32, 48, 64, 96];
+  const DASHES = ["solid", "dashed", "dotted"];
+  const ALIGNS = ["left", "center", "right"];
+  const SHADOW_DEFAULT = { color: "rgba(0,0,0,0.35)", blur: 8, dx: 4, dy: 4 };
+
+  const ICONS = {
+    maximize: '<path d="M4 9V4h5"/><path d="M15 4h5v5"/><path d="M20 15v5h-5"/><path d="M9 20H4v-5"/>',
+    minimize: '<path d="M9 4v5H4"/><path d="M15 4v5h5"/><path d="M20 15h-5v5"/><path d="M4 15h5v5"/>',
+  };
+  function iconSvg(name) {
+    return `<svg class="svg" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${ICONS[name] || ""}</svg>`;
+  }
+
+  // Self-contained styles: both hosts get the identical look without depending on each host's stylesheet.
+  const STYLE_ID = "corvin-canvas-panel-style";
+  const STYLE = `
+.canvas-panel{position:relative;font-size:12px;color:var(--cp-fg,#24292f)}
+.canvas-panel button,.canvas-panel select,.canvas-panel input{font:inherit;color:inherit}
+.canvas-panel select{background:var(--cp-surface,#fff);color:var(--cp-fg,#24292f);border:1px solid var(--cp-border,#d0d7de);border-radius:4px;font-size:11px;padding:1px 3px}
+.canvas-panel option{background:var(--cp-surface,#fff);color:var(--cp-fg,#24292f)}
+.canvas-panel .canvas-fill-label{font-size:11px;display:flex;align-items:center;gap:3px}
+.canvas-menubar{display:flex;gap:2px;padding:2px 4px;border-bottom:1px solid var(--cp-border,#d0d7de);align-items:center;flex-wrap:wrap}
+.canvas-menu-btn{background:none;border:0;padding:3px 8px;border-radius:4px;cursor:pointer}
+.canvas-menu-btn[aria-expanded="true"]{background:var(--cp-accent,#f5a524);color:#1f2328}
+.canvas-dropdown{position:absolute;z-index:50;min-width:200px;background:var(--cp-surface,#fff);border:1px solid var(--cp-border,#d0d7de);border-radius:6px;box-shadow:0 8px 24px rgba(0,0,0,.25);padding:4px 0}
+.canvas-dropdown button{display:flex;width:100%;justify-content:space-between;gap:16px;background:none;border:0;padding:4px 12px;text-align:left;cursor:pointer}
+.canvas-dropdown button:hover:not([disabled]){background:var(--cp-accent,#f5a524);color:#1f2328}
+.canvas-dropdown button[disabled]{opacity:.45;cursor:default}
+.canvas-dropdown .sep{height:1px;margin:4px 0;background:var(--cp-border,#d0d7de)}
+.canvas-dropdown .kbd{opacity:.6;font-size:10px}
+.canvas-bar{display:flex;flex-wrap:wrap;gap:4px;padding:4px;align-items:center}
+.canvas-tool,.canvas-new,.canvas-refresh,.canvas-image,.canvas-save,.canvas-close,.canvas-layer-btn{font-size:11px;padding:2px 7px;border:1px solid var(--cp-border,#d0d7de);border-radius:4px;background:var(--cp-surface,#fff);cursor:pointer}
+.canvas-tool[aria-pressed="true"]{background:var(--cp-accent,#f5a524);color:#1f2328;border-color:var(--cp-accent,#f5a524)}
+.canvas-swatch{width:16px;height:16px;border-radius:3px;border:1px solid var(--cp-border,#d0d7de);padding:0;cursor:pointer}
+.canvas-swatch[aria-pressed="true"]{outline:2px solid var(--cp-accent,#f5a524);outline-offset:1px}
+.canvas-color{width:24px;height:22px;padding:0;border:1px solid var(--cp-border,#d0d7de)}
+.canvas-body{display:flex;flex:1 1 auto;min-height:0;gap:6px}
+.canvas-stage{position:relative;flex:1 1 auto;min-height:0;min-width:0;overflow:hidden;display:flex;align-items:center;justify-content:center;background:var(--cp-bg,#f6f8fa)}
+.canvas-stage-canvas{display:block;touch-action:none;background:#fff;box-shadow:0 1px 4px rgba(0,0,0,.15)}
+.canvas-maximize{position:absolute;top:6px;right:6px;z-index:5;background:var(--cp-surface,#fff);border:1px solid var(--cp-border,#d0d7de);border-radius:6px;padding:4px;cursor:pointer;color:inherit}
+.canvas-maximize[aria-pressed="true"]{background:var(--cp-accent,#f5a524);color:#1f2328}
+.canvas-maximize svg{width:18px;height:18px}
+.canvas-text-editor{position:absolute;z-index:6;border:1px dashed var(--cp-accent,#f5a524);background:transparent;outline:none;resize:none;overflow:hidden;white-space:pre;padding:0;margin:0;min-width:40px;min-height:1em}
+.canvas-status{font-size:11px;padding:2px 6px;min-height:16px;opacity:.85}
+.canvas-status.error{color:#cf222e}
+.canvas-layers{width:200px;flex:0 0 auto;overflow-y:auto;border-left:1px solid var(--cp-border,#d0d7de);font-size:11px;padding:4px}
+.canvas-group{border-bottom:1px solid var(--cp-border,#d0d7de);padding:2px 0 4px}
+.canvas-group-head{display:flex;align-items:center;gap:4px;font-weight:600;padding:2px 0}
+.canvas-group-head .canvas-group-toggle{background:none;border:0;cursor:pointer;padding:0 2px}
+.canvas-group-head .canvas-layer-kind{text-transform:none}
+.canvas-layer-row{display:flex;align-items:center;gap:4px;padding:2px 2px 2px 14px;border-radius:4px;cursor:pointer}
+.canvas-layer-row.selected{background:color-mix(in srgb,var(--cp-accent,#f5a524) 28%,transparent)}
+.canvas-layer-kind{flex:1;text-transform:capitalize;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.canvas-layer-who{border-radius:6px;padding:0 4px;font-size:9px;border:1px solid var(--cp-border,#d0d7de)}
+.who-agent{background:color-mix(in srgb,var(--cp-accent,#f5a524) 30%,transparent)}
+.canvas-layer-del{background:none;border:0;cursor:pointer;opacity:.6;padding:0 2px}
+.canvas-picker-bar{display:flex;flex-wrap:wrap;gap:4px;padding:4px 8px;align-items:center}
+.canvas-picker-list{padding:0 8px 8px;overflow-y:auto}
+.canvas-picker-row{display:flex;align-items:center;gap:8px;padding:3px 0;border-bottom:1px solid var(--cp-border,#d0d7de)}
+.canvas-picker-open{background:none;border:0;color:inherit;text-decoration:underline;cursor:pointer;flex:1;text-align:left}
+.canvas-empty{font-size:11px;padding:6px 0;opacity:.7}
+.muted{opacity:.7}
+`;
+  function ensureStyles(doc) {
+    if (!doc || doc.getElementById(STYLE_ID)) return;
+    const s = doc.createElement("style");
+    s.id = STYLE_ID;
+    s.textContent = STYLE;
+    doc.head.append(s);
+  }
+
+  function el(tag, cls, text) {
+    const e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text != null) e.textContent = text;
+    return e;
+  }
+  const css = (n, p) => { Object.assign(n.style, p); return n; };
+  const clamp01 = (v) => Math.max(0, Math.min(1, Number(v) || 0));
+  const fontString = (st, family) => `${st.italic ? "italic " : ""}${st.bold ? "bold " : ""}${st.size || 24}px ${family || "sans-serif"}`;
+
+  /** Splits text into lines; an empty string is one empty line so a caret/box still has a height. */
+  function wrapLines(text) { return String(text == null ? "" : text).split("\n"); }
+
+  /** Traces the outline of a closed shape between the two diagonal corners `p` bounds. Returns false for open shapes
+   * (line/arrow) that the caller strokes itself. Shared by stroke and fill so they can never disagree. */
+  function tracePath(ctx, shape, p) {
+    const x = Math.min(p[0][0], p[1][0]), y = Math.min(p[0][1], p[1][1]);
+    const w = Math.abs(p[1][0] - p[0][0]), h = Math.abs(p[1][1] - p[0][1]);
+    const cx = x + w / 2, cy = y + h / 2;
+    ctx.beginPath();
+    if (shape === "rect") { ctx.rect(x, y, w, h); return true; }
+    if (shape === "round-rect") {
+      const r = Math.min(ROUND_RADIUS, w / 2, h / 2);
+      if (typeof ctx.roundRect === "function") ctx.roundRect(x, y, w, h, r); else ctx.rect(x, y, w, h);
+      return true;
+    }
+    if (shape === "diamond") { ctx.moveTo(cx, y); ctx.lineTo(x + w, cy); ctx.lineTo(cx, y + h); ctx.lineTo(x, cy); ctx.closePath(); return true; }
+    if (shape === "ellipse") { ctx.ellipse(cx, cy, w / 2, h / 2, 0, 0, Math.PI * 2); return true; }
+    if (shape === "triangle") { ctx.moveTo(cx, y); ctx.lineTo(x + w, y + h); ctx.lineTo(x, y + h); ctx.closePath(); return true; }
+    if (shape === "hexagon") {
+      ctx.moveTo(x + w / 4, y); ctx.lineTo(x + (3 * w) / 4, y); ctx.lineTo(x + w, cy); ctx.lineTo(x + (3 * w) / 4, y + h);
+      ctx.lineTo(x + w / 4, y + h); ctx.lineTo(x, cy); ctx.closePath(); return true;
+    }
+    if (shape === "star") {
+      const R = Math.min(w, h) / 2, r = R * 0.45;
+      for (let i = 0; i < 10; i++) {
+        const a = -Math.PI / 2 + (i * Math.PI) / 5, rad = i % 2 === 0 ? R : r;
+        const px = cx + rad * Math.cos(a), py = cy + rad * Math.sin(a);
+        if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+      }
+      ctx.closePath();
+      return true;
+    }
+    return false;
+  }
+
+  function applyDash(ctx, dash, width) {
+    if (dash === "dashed") ctx.setLineDash([width * 3, width * 2]);
+    else if (dash === "dotted") { ctx.lineCap = "round"; ctx.setLineDash([0.1, width * 2]); }
+    else ctx.setLineDash([]);
+  }
+
+  function applyShadow(ctx, sh) {
+    if (!sh) { ctx.shadowColor = "transparent"; ctx.shadowBlur = 0; ctx.shadowOffsetX = 0; ctx.shadowOffsetY = 0; return; }
+    ctx.shadowColor = sh.color || SHADOW_DEFAULT.color;
+    ctx.shadowBlur = sh.blur != null ? sh.blur : SHADOW_DEFAULT.blur;
+    ctx.shadowOffsetX = sh.dx != null ? sh.dx : SHADOW_DEFAULT.dx;
+    ctx.shadowOffsetY = sh.dy != null ? sh.dy : SHADOW_DEFAULT.dy;
+  }
+
+  function drawStroke(ctx, s) {
+    const p = s.points;
+    if (!p || !p.length) return;
+    ctx.strokeStyle = s.color;
+    ctx.fillStyle = s.color;
+    ctx.lineWidth = s.width;
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+    applyDash(ctx, s.dash || "solid", s.width);
+    if (s.fill && s.shape && tracePath(ctx, s.shape, p)) {
+      ctx.save();
+      ctx.fillStyle = s.fill_color || s.fillColor || s.color;
+      ctx.fill();
+      ctx.restore();
+    }
+    if (s.shape === "line" || s.shape === "arrow") {
+      ctx.beginPath();
+      ctx.moveTo(p[0][0], p[0][1]);
+      ctx.lineTo(p[p.length - 1][0], p[p.length - 1][1]);
+      ctx.stroke();
+      if (s.shape === "arrow") {
+        const end = p[p.length - 1], a = Math.atan2(end[1] - p[0][1], end[0] - p[0][0]);
+        const len = 10 + s.width * 2;
+        ctx.beginPath();
+        ctx.moveTo(end[0], end[1]);
+        ctx.lineTo(end[0] - len * Math.cos(a - Math.PI / 7), end[1] - len * Math.sin(a - Math.PI / 7));
+        ctx.lineTo(end[0] - len * Math.cos(a + Math.PI / 7), end[1] - len * Math.sin(a + Math.PI / 7));
+        ctx.closePath();
+        ctx.fillStyle = s.color;
+        ctx.fill();
+      }
+    } else if (s.shape && tracePath(ctx, s.shape, p)) {
+      ctx.stroke();
+    } else {
+      // pen (freehand) or eraser: a plain polyline. An eraser stroke carries the background colour, so it reads as removal.
+      ctx.beginPath();
+      ctx.moveTo(p[0][0], p[0][1]);
+      if (p.length === 1) ctx.lineTo(p[0][0] + 0.01, p[0][1]);
+      for (let i = 1; i < p.length; i++) ctx.lineTo(p[i][0], p[i][1]);
+      ctx.stroke();
+    }
+  }
+
+  /** Lays out and draws a (possibly multi-line) text block with its top-left at (x, y). Returns its size in document units. */
+  function drawTextBlock(ctx, layer) {
+    const st = layer.style || {};
+    const family = layer.font || "sans-serif";
+    const size = Math.max(6, Number(st.size) || 24);
+    const lineH = size * 1.2;
+    const lines = wrapLines(layer.text);
+    ctx.font = fontString(st, family);
+    ctx.textBaseline = "top";
+    ctx.fillStyle = st.color || "#24292f";
+    const widths = lines.map((l) => ctx.measureText(l).width);
+    const blockW = Math.max(0, ...widths);
+    lines.forEach((line, i) => {
+      const lw = widths[i];
+      let dx = 0;
+      if (st.align === "center") dx = (blockW - lw) / 2;
+      else if (st.align === "right") dx = blockW - lw;
+      ctx.fillText(line, layer.x + dx, layer.y + i * lineH);
+    });
+    return { w: blockW, h: lines.length * lineH };
+  }
+
+  function drawLayer(ctx, layer, assets) {
+    if (layer.hiddenLocal) return;
+    ctx.save();
+    ctx.globalAlpha = clamp01(layer.opacity == null ? 1 : layer.opacity);
+    applyShadow(ctx, layer.shadow);
+    if (layer.type === "stroke_group") {
+      for (const s of layer.strokes || []) {
+        ctx.save();
+        ctx.globalAlpha *= clamp01(s.opacity == null ? 1 : s.opacity);
+        applyShadow(ctx, s.shadow);
+        drawStroke(ctx, s);
+        ctx.restore();
+      }
+    } else if (layer.type === "text") {
+      drawTextBlock(ctx, layer);
+    } else if (layer.type === "image") {
+      const img = assets.get(layer.asset_ref);
+      if (img && img.complete) ctx.drawImage(img, layer.x, layer.y, layer.w || img.width, layer.h || img.height);
+    }
+    ctx.restore();
+  }
+
+  /** Bounding box of a layer in document units, for hit-testing and selection outlines. `measure` is a 2D context (or null:
+   * then text is estimated from its size, which is good enough for hit-testing in tests). */
+  function layerBBox(layer, measure) {
+    if (layer.type === "image") return { x: layer.x, y: layer.y, w: layer.w, h: layer.h };
+    if (layer.type === "text") {
+      const st = layer.style || {}, size = Math.max(6, Number(st.size) || 24);
+      const lines = wrapLines(layer.text);
+      let w = 0;
+      for (const l of lines) {
+        const lw = measure ? (measure.font = fontString(st, layer.font), measure.measureText(l).width) : l.length * size * 0.6;
+        if (lw > w) w = lw;
+      }
+      return { x: layer.x, y: layer.y, w, h: lines.length * size * 1.2 };
+    }
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (const s of layer.strokes || []) {
+      const pad = (s.width || 1) / 2;
+      for (const p of s.points || []) {
+        x0 = Math.min(x0, p[0] - pad); y0 = Math.min(y0, p[1] - pad);
+        x1 = Math.max(x1, p[0] + pad); y1 = Math.max(y1, p[1] + pad);
+      }
+    }
+    if (!isFinite(x0)) return { x: 0, y: 0, w: 0, h: 0 };
+    return { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
+  }
+
+  function hitLayer(layers, p, measure) {
+    for (let i = layers.length - 1; i >= 0; i--) {
+      const l = layers[i];
+      if (l.hiddenLocal) continue;
+      const b = layerBBox(l, measure);
+      const pad = l.type === "stroke_group" ? 4 : 0;
+      if (p[0] >= b.x - pad && p[0] <= b.x + b.w + pad && p[1] >= b.y - pad && p[1] <= b.y + b.h + pad) return l;
+    }
+    return null;
+  }
+
+  function shiftLayerStrokes(strokes, dx, dy) {
+    return (strokes || []).map((s) => ({ ...s, points: (s.points || []).map((p) => [p[0] + dx, p[1] + dy]) }));
+  }
+
+  function mount(container, opts = {}) {
+    const post = opts.post || (() => {});
+    ensureStyles(container.ownerDocument || document);
+
+    let list = [];
+    let canvas = null;
+    let tool = "pen";
+    const style = {
+      color: "#24292f", width: 4, fillOn: false, fillColor: "#fde68a", dash: "solid", opacity: 1,
+      shadowOn: false, shadowColor: SHADOW_DEFAULT.color, shadowBlur: 8,
+      font: "sans-serif", size: 24, bold: false, italic: false, align: "left",
+    };
+    let draft = null;
+    let scale = 1;
+    let textEdit = null;        // { layerId|null, x, y, text, layer props } while a text block is being typed
+    let drag = null;            // { id, start:[x,y], orig:{x,y}, dx, dy } while moving a text/image layer
+    let selected = new Set();   // selected layer ids
+    let activeId = null;        // the layer the style controls read from / the text editor reopens
+    let showGrid = false;
+    let maximized = false;
+    let menuOpen = null;
+    const collapsed = new Set();
+    const undoStack = [];       // layer ids this viewer added, newest last
+    const assets = new Map();
+    const pendingAssetFetch = new Set();
+    const layerVis = new Map(); // layer_id -> false when hidden in this view only (the backend has no such field)
+    let assetReqSeq = 0;
+    const assetReqs = new Map();
+    let pendingImageImport = null;
+    let opQueue = [];
+    let inFlight = false;
+    let seenVersion = 0;        // newest version the live stream reported while an op was in flight
+    let layerSeq = 0;
+
+    const wrap = css(el("div", "canvas-panel"), { display: "flex", flexDirection: "column", gap: "6px", width: "100%", height: "100%", minHeight: "0", minWidth: "0", boxSizing: "border-box" });
+    const status = el("div", "canvas-status muted");
+    function showStatus(text, isError) {
+      status.textContent = text || "";
+      status.classList.toggle("error", !!isError);
+    }
+
+    // ---- picker: saved canvases ----------------------------------------------------------------------------------------------
+    const picker = el("div", "canvas-picker");
+    const pickerList = el("div", "canvas-picker-list");
+    const newBtn = el("button", "canvas-new", "New canvas");
+    newBtn.type = "button";
+    newBtn.addEventListener("click", () => post({ type: "canvasOpen" }));
+    const refreshBtn = el("button", "canvas-refresh", "Refresh");
+    refreshBtn.type = "button";
+    refreshBtn.addEventListener("click", () => post({ type: "canvasList" }));
+    const pickerBar = el("div", "canvas-picker-bar");
+    pickerBar.append(newBtn, refreshBtn);
+    picker.append(pickerBar, pickerList);
+
+    function renderPicker() {
+      pickerList.textContent = "";
+      if (!list.length) { pickerList.append(el("div", "muted canvas-empty", "No canvases yet - start a new one.")); return; }
+      for (const c of list.slice().sort((a, b) => b.updated_at - a.updated_at)) {
+        const row = el("div", "canvas-picker-row");
+        const title = el("button", "canvas-picker-open", c.title || "Untitled");
+        title.type = "button";
+        title.addEventListener("click", () => post({ type: "canvasOpen", canvasId: c.canvas_id }));
+        const meta = el("span", "muted", `${(c.layers || []).length} layer${(c.layers || []).length === 1 ? "" : "s"}`);
+        row.append(title, meta);
+        pickerList.append(row);
+      }
+    }
+
+    // ---- editor -------------------------------------------------------------------------------------------------------------
+    const editor = css(el("div", "canvas-editor"), { display: "none", flexDirection: "column", gap: "4px", flex: "1 1 auto", minHeight: "0" });
+
+    const menubar = el("div", "canvas-menubar");
+    menubar.setAttribute("role", "menubar");
+    const dropdown = el("div", "canvas-dropdown");
+    dropdown.hidden = true;
+    dropdown.setAttribute("role", "menu");
+    wrap.style.position = "relative";
+    wrap.append(dropdown);
+
+    const MENUS = [
+      { label: "File", items: () => [
+        { label: "New canvas", run: () => post({ type: "canvasOpen" }) },
+        { label: "Insert image...", run: () => fileInput.click() },
+        { label: "Save as PNG...", run: saveAsPng, disabled: !canvas },
+        { sep: true },
+        { label: "Back to list", run: () => post({ type: "canvasClose" }) },
+      ] },
+      { label: "Edit", items: () => [
+        { label: "Undo (last layer you added)", kbd: "Ctrl+Z", run: undoLast, disabled: !undoStack.length },
+        { label: "Select all", kbd: "Ctrl+A", run: () => { selected = new Set((layersOrEmpty()).map((l) => l.layer_id)); renderLayers(); paint(); } },
+        { label: "Clear selection", run: () => { selected = new Set(); renderLayers(); paint(); } },
+        { label: "Delete selected", kbd: "Del", run: deleteSelected, disabled: !selected.size },
+        { label: "Duplicate selected", kbd: "Ctrl+D", run: duplicateSelected, disabled: !selected.size },
+      ] },
+      { label: "View", items: () => [
+        { label: maximized ? "Restore panel" : "Maximize panel", run: () => setMaximized(!maximized) },
+        { label: showGrid ? "Hide grid" : "Show grid", run: () => { showGrid = !showGrid; paint(); } },
+      ] },
+      { label: "Layer", items: () => [
+        { label: "Merge selected strokes", kbd: "Ctrl+M", run: mergeSelected, disabled: selectedStrokeIds().length < 2 },
+        { label: "Group selected (new turn-like group)", kbd: "Ctrl+G", run: () => groupSelected(true), disabled: !selected.size },
+        { label: "Ungroup selected", run: () => groupSelected(false), disabled: !selected.size },
+        { sep: true },
+        { label: "Hide/show selected (this view)", run: toggleSelectedVisibility, disabled: !selected.size },
+        { label: "Opacity 100% (selected)", run: () => setSelectedOpacity(1), disabled: !selected.size },
+        { label: "Opacity 50% (selected)", run: () => setSelectedOpacity(0.5), disabled: !selected.size },
+      ] },
+      { label: "Shape", items: () => SHAPES.map((s) => ({ label: LABEL[s], run: () => setTool(s) })).concat([
+        { sep: true }, { label: "Freehand pen", run: () => setTool("pen") }, { label: "Eraser", run: () => setTool("eraser") },
+      ]) },
+      { label: "Text", items: () => [
+        { label: "New text", run: () => setTool("text") },
+        { label: "Edit selected text", kbd: "Dbl-click", run: () => { const t = selectedTextLayer(); if (t) openTextEditor(t); }, disabled: !selectedTextLayer() },
+        { sep: true },
+        { label: "Bold (selected text)", run: () => setSelectedTextStyle({ bold: !(selectedTextLayer() || {}).style?.bold }), disabled: !selectedTextLayer() },
+        { label: "Italic (selected text)", run: () => setSelectedTextStyle({ italic: !(selectedTextLayer() || {}).style?.italic }), disabled: !selectedTextLayer() },
+        { label: "Align left", run: () => setSelectedTextStyle({ align: "left" }), disabled: !selectedTextLayer() },
+        { label: "Align center", run: () => setSelectedTextStyle({ align: "center" }), disabled: !selectedTextLayer() },
+        { label: "Align right", run: () => setSelectedTextStyle({ align: "right" }), disabled: !selectedTextLayer() },
+      ] },
+      { label: "Effect", items: () => [
+        { label: style.shadowOn ? "Shadow: on" : "Shadow: off", run: () => { style.shadowOn = !style.shadowOn; renderToolbarState(); } },
+        { label: "Shadow on selected", run: () => setSelectedShadow(true), disabled: !selected.size },
+        { label: "Shadow off on selected", run: () => setSelectedShadow(false), disabled: !selected.size },
+        { sep: true },
+        { label: style.fillOn ? "Fill: on" : "Fill: off", run: () => { style.fillOn = !style.fillOn; renderToolbarState(); } },
+        { label: "Dashed line", run: () => { style.dash = "dashed"; renderToolbarState(); } },
+        { label: "Solid line", run: () => { style.dash = "solid"; renderToolbarState(); } },
+      ] },
+    ];
+
+    function closeMenu() { menuOpen = null; dropdown.hidden = true; for (const b of menubar.querySelectorAll(".canvas-menu-btn")) b.setAttribute("aria-expanded", "false"); }
+    function openMenu(idx, btn) {
+      if (menuOpen === idx) { closeMenu(); return; }
+      menuOpen = idx;
+      dropdown.textContent = "";
+      for (const item of MENUS[idx].items()) {
+        if (item.sep) { dropdown.append(el("div", "sep")); continue; }
+        const b = el("button", null);
+        b.type = "button";
+        b.setAttribute("role", "menuitem");
+        b.disabled = !!item.disabled;
+        b.append(document.createTextNode(item.label));
+        if (item.kbd) b.append(el("span", "kbd", item.kbd));
+        b.addEventListener("click", () => { closeMenu(); item.run(); });
+        dropdown.append(b);
+      }
+      const r = btn.getBoundingClientRect(), wr = wrap.getBoundingClientRect();
+      css(dropdown, { left: `${r.left - wr.left}px`, top: `${r.bottom - wr.top + 2}px` });
+      dropdown.hidden = false;
+      for (const b of menubar.querySelectorAll(".canvas-menu-btn")) b.setAttribute("aria-expanded", String(b === btn));
+    }
+    MENUS.forEach((m, idx) => {
+      const b = el("button", "canvas-menu-btn", m.label);
+      b.type = "button";
+      b.setAttribute("aria-haspopup", "menu");
+      b.setAttribute("aria-expanded", "false");
+      b.addEventListener("click", () => openMenu(idx, b));
+      menubar.append(b);
+    });
+
+    const toolbar = el("div", "canvas-bar");
+    toolbar.setAttribute("role", "toolbar");
+    toolbar.setAttribute("aria-label", "Canvas tools");
+    const toolBtns = {};
+    for (const t of TOOLS) {
+      const b = el("button", "canvas-tool", LABEL[t]);
+      b.type = "button";
+      b.dataset.tool = t;
+      b.addEventListener("click", () => setTool(t));
+      toolBtns[t] = b;
+      toolbar.append(b);
+    }
+    const swatches = el("span", "canvas-swatches");
+    const swatchBtns = [];
+    for (const c of PALETTE) {
+      const b = el("button", "canvas-swatch");
+      b.type = "button";
+      b.title = c;
+      b.style.background = c;
+      b.addEventListener("click", () => setColor(c));
+      swatchBtns.push([c, b]);
+      swatches.append(b);
+    }
+    const colorInput = el("input", "canvas-color");
+    colorInput.type = "color";
+    colorInput.value = style.color;
+    colorInput.setAttribute("aria-label", "Colour");
+    colorInput.addEventListener("input", () => setColor(colorInput.value));
+    const fillCheck = el("input");
+    fillCheck.type = "checkbox";
+    fillCheck.addEventListener("change", () => { style.fillOn = fillCheck.checked; });
+    const fillLabel = el("label", "canvas-fill-label", " Fill");
+    fillLabel.prepend(fillCheck);
+    const widthSel = el("select", "canvas-width");
+    widthSel.setAttribute("aria-label", "Stroke width");
+    for (const w of WIDTHS) { const o = el("option", null, `${w} px`); o.value = String(w); widthSel.append(o); }
+    widthSel.addEventListener("change", () => { style.width = Number(widthSel.value) || 4; });
+    const dashSel = el("select", "canvas-dash");
+    dashSel.setAttribute("aria-label", "Line style");
+    for (const d of DASHES) { const o = el("option", null, d); o.value = d; dashSel.append(o); }
+    dashSel.addEventListener("change", () => { style.dash = dashSel.value; });
+    const opacitySel = el("select", "canvas-opacity");
+    opacitySel.setAttribute("aria-label", "Opacity");
+    for (const v of [1, 0.75, 0.5, 0.25]) { const o = el("option", null, `${Math.round(v * 100)}%`); o.value = String(v); opacitySel.append(o); }
+    opacitySel.addEventListener("change", () => { style.opacity = Number(opacitySel.value) || 1; });
+    const shadowCheck = el("input");
+    shadowCheck.type = "checkbox";
+    shadowCheck.addEventListener("change", () => { style.shadowOn = shadowCheck.checked; });
+    const shadowLabel = el("label", "canvas-fill-label", " Shadow");
+    shadowLabel.prepend(shadowCheck);
+    const fontSel = el("select", "canvas-font");
+    fontSel.setAttribute("aria-label", "Font");
+    for (const f of FAMILIES) { const o = el("option", null, f); o.value = f; o.style.fontFamily = f; fontSel.append(o); }
+    fontSel.addEventListener("change", () => { style.font = fontSel.value; applyTextStyleFromControls(); });
+    const sizeSel = el("select", "canvas-size");
+    sizeSel.setAttribute("aria-label", "Text size");
+    for (const s of SIZES) { const o = el("option", null, `${s} px`); o.value = String(s); sizeSel.append(o); }
+    sizeSel.addEventListener("change", () => { style.size = Number(sizeSel.value) || 24; applyTextStyleFromControls(); });
+    const boldBtn = el("button", "canvas-tool", "B");
+    boldBtn.type = "button";
+    boldBtn.style.fontWeight = "700";
+    boldBtn.addEventListener("click", () => { style.bold = !style.bold; applyTextStyleFromControls(); renderToolbarState(); });
+    const italicBtn = el("button", "canvas-tool", "I");
+    italicBtn.type = "button";
+    italicBtn.style.fontStyle = "italic";
+    italicBtn.addEventListener("click", () => { style.italic = !style.italic; applyTextStyleFromControls(); renderToolbarState(); });
+    const alignSel = el("select", "canvas-align");
+    alignSel.setAttribute("aria-label", "Text alignment");
+    for (const a of ALIGNS) { const o = el("option", null, a); o.value = a; alignSel.append(o); }
+    alignSel.addEventListener("change", () => { style.align = alignSel.value; applyTextStyleFromControls(); });
+    const imageBtn = el("button", "canvas-image", "Insert image...");
+    imageBtn.type = "button";
+    const fileInput = el("input", "canvas-file-input");
+    fileInput.type = "file";
+    fileInput.accept = "image/png,image/jpeg,image/webp";
+    fileInput.hidden = true;
+    imageBtn.addEventListener("click", () => fileInput.click());
+    const saveBtn = el("button", "canvas-save", "Save as image...");
+    saveBtn.type = "button";
+    saveBtn.addEventListener("click", saveAsPng);
+    const closeBtn = el("button", "canvas-close", "Back to list");
+    closeBtn.type = "button";
+    closeBtn.addEventListener("click", () => post({ type: "canvasClose" }));
+    toolbar.append(swatches, colorInput, fillLabel, widthSel, dashSel, opacitySel, shadowLabel, fontSel, sizeSel, boldBtn, italicBtn, alignSel, imageBtn, fileInput, saveBtn, closeBtn);
+
+    const body = css(el("div", "canvas-body"), { display: "flex", flex: "1 1 auto", minHeight: "0", gap: "6px" });
+    const stage = css(el("div", "canvas-stage"), { position: "relative", flex: "1 1 auto", minHeight: "0", minWidth: "0", overflow: "hidden", display: "flex", alignItems: "center", justifyContent: "center" });
+    const stageCanvas = css(el("canvas", "canvas-stage-canvas"), { display: "block", touchAction: "none" });
+    stageCanvas.tabIndex = 0;
+    stage.append(stageCanvas);
+    const textArea = el("textarea", "canvas-text-editor");
+    textArea.spellcheck = false;
+    textArea.hidden = true;
+    stage.append(textArea);
+    const maximizeBtn = el("button", "canvas-maximize");
+    maximizeBtn.type = "button";
+    maximizeBtn.style.position = "absolute";
+    function renderMaximizeBtn() {
+      maximizeBtn.innerHTML = iconSvg(maximized ? "minimize" : "maximize");
+      maximizeBtn.title = maximized ? "Restore" : "Maximize";
+      maximizeBtn.setAttribute("aria-label", maximizeBtn.title);
+      maximizeBtn.setAttribute("aria-pressed", String(maximized));
+    }
+    function setMaximized(on) {
+      maximized = on;
+      renderMaximizeBtn();
+      opts.onMaximizeChange?.(maximized);
+      fit();
+    }
+    renderMaximizeBtn();
+    maximizeBtn.addEventListener("click", () => setMaximized(!maximized));
+    wrap.addEventListener("keydown", (e) => { if (e.key === "Escape" && maximized && !textEdit) { e.preventDefault(); setMaximized(false); } }, true);
+    stage.append(maximizeBtn);
+
+    const layersPanel = css(el("div", "canvas-layers"), { width: "200px", flex: "0 0 auto", overflowY: "auto" });
+    body.append(stage, layersPanel);
+    editor.append(menubar, toolbar, body, status);
+    wrap.append(picker, editor);
+    container.append(wrap);
+    const ctx = stageCanvas.getContext("2d");
+    const measureCtx = (container.ownerDocument || document).createElement("canvas").getContext("2d");
+
+    function layersOrEmpty() { return (canvas && Array.isArray(canvas.layers)) ? canvas.layers : []; }
+    function selectedStrokeIds() {
+      return layersOrEmpty().filter((l) => selected.has(l.layer_id) && l.type === "stroke_group").map((l) => l.layer_id);
+    }
+    function selectedTextLayer() {
+      const t = layersOrEmpty().filter((l) => selected.has(l.layer_id) && l.type === "text");
+      return t.length ? t[t.length - 1] : null;
+    }
+
+    function setTool(t) {
+      tool = t;
+      if (t !== "text") commitText();
+      for (const [k, b] of Object.entries(toolBtns)) b.setAttribute("aria-pressed", String(k === t));
+    }
+    function setColor(c) {
+      style.color = c;
+      colorInput.value = c;
+      // A colour pick while a text layer is selected recolours that text too (not while typing - the editor reads style.color).
+      if (!textEdit && selectedTextLayer()) applyTextStyleFromControls();
+      renderToolbarState();
+    }
+    function renderToolbarState() {
+      for (const [c, b] of swatchBtns) b.setAttribute("aria-pressed", String(c.toLowerCase() === style.color.toLowerCase()));
+      fillCheck.checked = style.fillOn;
+      shadowCheck.checked = style.shadowOn;
+      widthSel.value = String(style.width);
+      dashSel.value = style.dash;
+      opacitySel.value = String(style.opacity);
+      fontSel.value = style.font;
+      sizeSel.value = String(style.size);
+      alignSel.value = style.align;
+      boldBtn.setAttribute("aria-pressed", String(!!style.bold));
+      italicBtn.setAttribute("aria-pressed", String(!!style.italic));
+      colorInput.value = style.color;
+    }
+
+    function ensureAsset(ref) {
+      if (!ref || assets.has(ref) || pendingAssetFetch.has(ref)) return;
+      pendingAssetFetch.add(ref);
+      const id = `a${++assetReqSeq}`;
+      assetReqs.set(id, () => {});
+      post({ type: "canvasFetchAsset", id, assetId: ref });
+    }
+
+    function paint() {
+      const kx = stageCanvas.width / CW, ky = stageCanvas.height / CH;
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.clearRect(0, 0, stageCanvas.width, stageCanvas.height);
+      ctx.fillStyle = BG;
+      ctx.fillRect(0, 0, stageCanvas.width, stageCanvas.height);
+      ctx.setTransform(kx, 0, 0, ky, 0, 0);
+      if (showGrid) {
+        ctx.save();
+        ctx.strokeStyle = "rgba(0,0,0,0.07)";
+        ctx.lineWidth = 1;
+        for (let x = GRID; x < CW; x += GRID) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, CH); ctx.stroke(); }
+        for (let y = GRID; y < CH; y += GRID) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(CW, y); ctx.stroke(); }
+        ctx.restore();
+      }
+      for (const layer of layersOrEmpty()) {
+        if (layerVis.get(layer.layer_id) === false) continue;
+        if (textEdit && textEdit.layerId === layer.layer_id) continue; // the editor shows this one live instead
+        if (layer.type === "image") ensureAsset(layer.asset_ref);
+        const shown = drag && drag.id === layer.layer_id ? { ...layer, x: drag.orig.x + drag.dx, y: drag.orig.y + drag.dy } : layer;
+        drawLayer(ctx, shown, assets);
+      }
+      if (textEdit) drawLayer(ctx, textEditLayer(), assets);
+      if (draft) drawLayer(ctx, { type: "stroke_group", strokes: [draft] }, assets);
+      // Selection outlines (view only - never exported as PNG content of the document).
+      ctx.save();
+      ctx.setLineDash([6, 4]);
+      ctx.lineWidth = 1.5;
+      ctx.strokeStyle = "#f5a524";
+      for (const layer of layersOrEmpty()) {
+        if (!selected.has(layer.layer_id) || layerVis.get(layer.layer_id) === false) continue;
+        const b = layerBBox(layer, measureCtx);
+        ctx.strokeRect(b.x - 4, b.y - 4, b.w + 8, b.h + 8);
+      }
+      ctx.restore();
+      positionTextArea();
+    }
+
+    function fit() {
+      const rw = stage.clientWidth, rh = stage.clientHeight;
+      if (!rw || !rh) return;
+      scale = Math.max(0.05, Math.min(rw / CW, rh / CH, MAX_ZOOM));
+      const cw = Math.max(1, Math.floor(CW * scale)), ch = Math.max(1, Math.floor(CH * scale));
+      const dpr = Math.max(1, Math.min(3, root.devicePixelRatio || 1));
+      css(stageCanvas, { width: `${cw}px`, height: `${ch}px` });
+      const bw = Math.round(cw * dpr), bh = Math.round(ch * dpr);
+      if (stageCanvas.width !== bw || stageCanvas.height !== bh) { stageCanvas.width = bw; stageCanvas.height = bh; }
+      paint();
+    }
+    const ro = typeof ResizeObserver === "function" ? new ResizeObserver(() => fit()) : null;
+    if (ro) ro.observe(stage);
+
+    // ---- layer panel: layers folded by group (an agent turn, a task, or a merge group) -----------------------------------
+    function renderLayers() {
+      layersPanel.textContent = "";
+      const layers = layersOrEmpty();
+      if (!layers.length) { layersPanel.append(el("div", "muted canvas-layers-empty", "No layers yet.")); return; }
+      // Newest first, like a paint program's layer stack; consecutive layers sharing a group become one folded entry.
+      const rows = layers.slice().reverse();
+      const seen = new Set();
+      for (const layer of rows) {
+        if (seen.has(layer.layer_id)) continue;
+        if (layer.group) {
+          const members = rows.filter((l) => l.group === layer.group);
+          members.forEach((m) => seen.add(m.layer_id));
+          layersPanel.append(groupBlock(layer.group, members));
+        } else {
+          seen.add(layer.layer_id);
+          layersPanel.append(layerRow(layer));
+        }
+      }
+    }
+    function groupBlock(groupId, members) {
+      const box = el("div", "canvas-group");
+      const head = el("div", "canvas-group-head");
+      const isCollapsed = collapsed.has(groupId);
+      const toggle = el("button", "canvas-group-toggle", isCollapsed ? "+" : "-");
+      toggle.type = "button";
+      toggle.title = isCollapsed ? "Expand group" : "Collapse group";
+      toggle.addEventListener("click", () => { if (isCollapsed) collapsed.delete(groupId); else collapsed.add(groupId); renderLayers(); });
+      const who = members.some((m) => m.added_by === "agent") ? "Agent" : "You";
+      const label = el("span", "canvas-layer-kind", `${groupId.length > 14 ? groupId.slice(0, 14) + "..." : groupId} (${members.length})`);
+      const sel = el("input");
+      sel.type = "checkbox";
+      sel.title = "Select the whole group";
+      sel.checked = members.every((m) => selected.has(m.layer_id));
+      sel.addEventListener("change", () => { for (const m of members) { if (sel.checked) selected.add(m.layer_id); else selected.delete(m.layer_id); } renderLayers(); paint(); });
+      const whoEl = el("span", `canvas-layer-who who-${who === "Agent" ? "agent" : "user"}`, who);
+      head.append(toggle, sel, label, whoEl);
+      box.append(head);
+      if (!isCollapsed) for (const m of members) box.append(layerRow(m));
+      return box;
+    }
+    function layerRow(layer) {
+      const row = el("div", "canvas-layer-row" + (selected.has(layer.layer_id) ? " selected" : ""));
+      const sel = el("input");
+      sel.type = "checkbox";
+      sel.checked = selected.has(layer.layer_id);
+      sel.title = "Select";
+      sel.addEventListener("change", () => { if (sel.checked) selected.add(layer.layer_id); else selected.delete(layer.layer_id); activeId = layer.layer_id; renderLayers(); paint(); });
+      const vis = el("input");
+      vis.type = "checkbox";
+      vis.checked = layerVis.get(layer.layer_id) !== false;
+      vis.title = "Show/hide in this view only (not saved)";
+      vis.addEventListener("change", () => { layerVis.set(layer.layer_id, vis.checked); paint(); });
+      const label = layer.type === "text" ? `text: ${(layer.text || "").split("\n")[0].slice(0, 18)}` : layer.type.replace("_", " ");
+      const kind = el("span", "canvas-layer-kind", label);
+      const who = el("span", `canvas-layer-who who-${layer.added_by}`, layer.added_by === "agent" ? "Agent" : "You");
+      const del = el("button", "canvas-layer-del", "x");
+      del.type = "button";
+      del.title = "Delete this layer";
+      del.addEventListener("click", (e) => { e.stopPropagation(); submitOp("remove_layers", { source_ids: [layer.layer_id] }); });
+      row.addEventListener("click", (e) => {
+        if (e.target === sel || e.target === vis || e.target === del) return;
+        activeId = layer.layer_id;
+        if (e.shiftKey) { if (selected.has(layer.layer_id)) selected.delete(layer.layer_id); else selected.add(layer.layer_id); }
+        else { selected = new Set([layer.layer_id]); }
+        renderLayers(); paint();
+      });
+      row.append(sel, vis, kind, who, del);
+      return row;
+    }
+
+    // ---- hit-testing / pointer -----------------------------------------------------------------------------------------------
+    const at = (e) => {
+      const r = stageCanvas.getBoundingClientRect();
+      return [(e.clientX - r.left) * (CW / r.width), (e.clientY - r.top) * (CH / r.height)];
+    };
+
+    // ---- text editor: a real multi-line textarea over the stage, with a live preview on the canvas -------------------------
+    function textEditLayer() {
+      return {
+        type: "text", layer_id: textEdit.layerId || "__draft", x: textEdit.x, y: textEdit.y,
+        text: textEdit.text, font: textEdit.font, style: { ...textEdit.style }, shadow: textEdit.shadow, opacity: textEdit.opacity,
+        strokes: [], added_by: "user",
+      };
+    }
+    function positionTextArea() {
+      if (!textEdit) { textArea.hidden = true; return; }
+      const sx = stageCanvas.offsetLeft, sy = stageCanvas.offsetTop;
+      const size = Math.max(6, Number(textEdit.style.size) || 24) * scale;
+      css(textArea, {
+        left: `${sx + textEdit.x * scale}px`, top: `${sy + textEdit.y * scale}px`,
+        font: fontString({ ...textEdit.style, size: size }, textEdit.font),
+        color: textEdit.style.color, lineHeight: "1.2",
+        width: `${Math.max(40, (layerBBox(textEditLayer(), measureCtx).w + 16) * scale)}px`,
+        height: `${Math.max(size * 1.2, (wrapLines(textEdit.text).length * size * 1.2) + 4)}px`,
+        textAlign: textEdit.style.align,
+      });
+      textArea.hidden = false;
+    }
+    function openTextEditor(layer) {
+      selected = new Set([layer.layer_id]);
+      textEdit = { layerId: layer.layer_id, x: layer.x, y: layer.y, text: layer.text || "", font: layer.font || "sans-serif",
+        style: { ...(layer.style || {}) }, shadow: layer.shadow || null, opacity: layer.opacity == null ? 1 : layer.opacity };
+      loadEditorStyleFrom(textEdit.style, textEdit.font);
+      showTextEditor();
+    }
+    function openNewText(p) {
+      commitText();
+      textEdit = { layerId: null, x: Math.round(p[0]), y: Math.round(p[1]), text: "", font: style.font,
+        style: textStyleFromControls(), shadow: style.shadowOn ? { ...SHADOW_DEFAULT, color: style.shadowColor, blur: style.shadowBlur } : null, opacity: style.opacity };
+      showTextEditor();
+    }
+    function showTextEditor() {
+      textArea.value = textEdit.text;
+      positionTextArea();
+      textArea.focus();
+      renderToolbarState();
+      paint();
+    }
+    function textStyleFromControls() {
+      return { size: style.size, bold: style.bold, italic: style.italic, align: style.align, color: style.color };
+    }
+    function loadEditorStyleFrom(st, family) {
+      style.size = Number(st.size) || style.size;
+      style.bold = !!st.bold;
+      style.italic = !!st.italic;
+      style.align = st.align || "left";
+      style.color = st.color || style.color;
+      style.font = family || style.font;
+      renderToolbarState();
+    }
+    /** Style controls change the text being typed (live) or the selected committed text layer (as an update op). */
+    function applyTextStyleFromControls() {
+      if (textEdit) {
+        textEdit.font = style.font;
+        textEdit.style = textStyleFromControls();
+        paint();
+        return;
+      }
+      const t = selectedTextLayer();
+      if (t) submitOp("update_layer", { layer_id: t.layer_id, font: style.font, style: textStyleFromControls() });
+    }
+    function setSelectedTextStyle(partial) {
+      const t = selectedTextLayer();
+      if (!t) return;
+      const st = { ...(t.style || {}), ...partial };
+      if ("bold" in partial) style.bold = !!partial.bold;
+      if ("italic" in partial) style.italic = !!partial.italic;
+      if ("align" in partial) style.align = partial.align;
+      renderToolbarState();
+      submitOp("update_layer", { layer_id: t.layer_id, style: st });
+    }
+    /** Commits the text being typed: a new text layer, or an update of the edited one. Empty text on a new block commits
+     * nothing; empty text on an existing block deletes it (the usual "clear the box to remove it" expectation). */
+    function commitText() {
+      if (!textEdit) return;
+      const te = textEdit;
+      textEdit = null;
+      textArea.hidden = true;
+      const text = te.text;
+      if (te.layerId) {
+        if (!text.trim()) submitOp("remove_layers", { source_ids: [te.layerId] });
+        else submitOp("update_layer", { layer_id: te.layerId, text, x: te.x, y: te.y, style: te.style, font: te.font, shadow: te.shadow, opacity: te.opacity });
+      } else if (text.trim()) {
+        submitOp("add_text_layer", { layer_id: newLayerId(), type: "text", created_at: Date.now() / 1000, text, x: te.x, y: te.y,
+          font: te.font, style: te.style, shadow: te.shadow || undefined, opacity: te.opacity });
+      }
+      paint();
+    }
+    function cancelText() {
+      textEdit = null;
+      textArea.hidden = true;
+      paint();
+    }
+    textArea.addEventListener("input", () => { if (textEdit) { textEdit.text = textArea.value; positionTextArea(); paint(); } });
+    textArea.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); commitText(); }
+      else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); cancelText(); }
+    });
+
+    // ---- ops: one at a time, each against the version the previous one produced ----------------------------------------------
+    function newLayerId() { return `l${Date.now().toString(36)}${++layerSeq}`; }
+    function submitOp(op, layer) {
+      if (!canvas) return;
+      opQueue.push({ op, layer });
+      pumpOps();
+    }
+    function pumpOps() {
+      if (inFlight || !opQueue.length || !canvas) return;
+      const next = opQueue.shift();
+      inFlight = true;
+      post({ type: "canvasOp", op: next.op, layer: next.layer, baseVersion: canvas.version });
+      if (next.op === "add_stroke_layer" || next.op === "add_text_layer" || next.op === "add_image_layer") {
+        undoStack.push(next.layer.layer_id);
+      }
+    }
+    function undoLast() {
+      while (undoStack.length) {
+        const id = undoStack.pop();
+        if (layersOrEmpty().some((l) => l.layer_id === id)) { submitOp("remove_layers", { source_ids: [id] }); return; }
+      }
+      showStatus("Nothing to undo in this view.", false);
+    }
+    function deleteSelected() {
+      const ids = [...selected].filter((id) => layersOrEmpty().some((l) => l.layer_id === id));
+      if (!ids.length) return;
+      selected = new Set();
+      submitOp("remove_layers", { source_ids: ids });
+    }
+    function duplicateSelected() {
+      for (const layer of layersOrEmpty().filter((l) => selected.has(l.layer_id))) {
+        const id = newLayerId();
+        if (layer.type === "stroke_group") {
+          submitOp("add_stroke_layer", { layer_id: id, type: "stroke_group", created_at: Date.now() / 1000, strokes: shiftLayerStrokes(layer.strokes, 20, 20), opacity: layer.opacity, shadow: layer.shadow || undefined });
+        } else if (layer.type === "text") {
+          submitOp("add_text_layer", { layer_id: id, type: "text", created_at: Date.now() / 1000, text: layer.text, x: layer.x + 20, y: layer.y + 20, font: layer.font, style: layer.style, opacity: layer.opacity, shadow: layer.shadow || undefined });
+        } else if (layer.type === "image") {
+          submitOp("add_image_layer", { layer_id: id, type: "image", created_at: Date.now() / 1000, asset_ref: layer.asset_ref, x: layer.x + 20, y: layer.y + 20, w: layer.w, h: layer.h, opacity: layer.opacity });
+        }
+      }
+    }
+    function mergeSelected() {
+      const ids = selectedStrokeIds();
+      if (ids.length < 2) { showStatus("Select at least two stroke layers to merge.", true); return; }
+      const merged = newLayerId();
+      selected = new Set([merged]);
+      submitOp("merge_layers", { layer_id: merged, source_ids: ids });
+    }
+    function groupSelected(on) {
+      const ids = [...selected];
+      if (!ids.length) return;
+      const groupId = on ? `g${Date.now().toString(36)}` : null;
+      for (const id of ids) submitOp("update_layer", { layer_id: id, group: groupId });
+    }
+    function toggleSelectedVisibility() {
+      for (const id of selected) layerVis.set(id, layerVis.get(id) === false);
+      renderLayers();
+      paint();
+    }
+    function setSelectedOpacity(v) {
+      for (const id of selected) submitOp("update_layer", { layer_id: id, opacity: v });
+    }
+    function setSelectedShadow(on) {
+      const sh = on ? { color: style.shadowColor, blur: style.shadowBlur, dx: SHADOW_DEFAULT.dx, dy: SHADOW_DEFAULT.dy } : null;
+      for (const id of selected) submitOp("update_layer", { layer_id: id, shadow: sh });
+    }
+
+    // ---- draw / select on the stage ------------------------------------------------------------------------------------------
+    stageCanvas.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0 || !canvas) return;
+      closeMenu();
+      const p = at(e);
+      if (textEdit) { commitText(); }
+      if (tool === "text") { e.preventDefault(); openNewText(p); return; }
+      if (tool === "select") {
+        const hit = hitLayer(layersOrEmpty(), p, measureCtx);
+        if (hit) {
+          activeId = hit.layer_id;
+          if (e.shiftKey) { if (selected.has(hit.layer_id)) selected.delete(hit.layer_id); else selected.add(hit.layer_id); }
+          else if (!selected.has(hit.layer_id)) selected = new Set([hit.layer_id]);
+          if (hit.type !== "stroke_group" && selected.has(hit.layer_id)) {
+            stageCanvas.setPointerCapture?.(e.pointerId);
+            drag = { id: hit.layer_id, start: p, orig: { x: hit.x, y: hit.y }, dx: 0, dy: 0 };
+          }
+        } else {
+          selected = new Set();
+        }
+        renderLayers();
+        paint();
+        return;
+      }
+      stageCanvas.setPointerCapture?.(e.pointerId);
+      const shape = tool === "pen" || tool === "eraser" ? null : tool;
+      const strokeColor = tool === "eraser" ? BG : style.color;
+      const fillable = shape && shape !== "line" && shape !== "arrow";
+      draft = {
+        points: tool === "pen" || tool === "eraser" ? [p] : [p, p], color: strokeColor,
+        width: tool === "eraser" ? Math.max(style.width, 12) : style.width, shape, fill: style.fillOn && !!fillable,
+        fill_color: style.fillColor, dash: style.dash, opacity: style.opacity,
+        shadow: style.shadowOn ? { color: style.shadowColor, blur: style.shadowBlur, dx: SHADOW_DEFAULT.dx, dy: SHADOW_DEFAULT.dy } : null,
+      };
+      paint();
+    });
+    // A pointerdown carries no click count, so re-opening a text block needs the real double-click event.
+    stageCanvas.addEventListener("dblclick", (e) => {
+      if (!canvas || textEdit) return;
+      const hit = hitLayer(layersOrEmpty(), at(e), measureCtx);
+      if (hit && hit.type === "text") { drag = null; openTextEditor(hit); }
+    });
+    stageCanvas.addEventListener("pointermove", (e) => {
+      if (drag) {
+        const p = at(e);
+        drag.dx = p[0] - drag.start[0];
+        drag.dy = p[1] - drag.start[1];
+        paint();
+        return;
+      }
+      if (!draft) return;
+      const p = at(e);
+      if (draft.shape) draft.points[1] = p; else draft.points.push(p);
+      paint();
+    });
+    const finish = () => {
+      if (drag) {
+        const d = drag;
+        drag = null;
+        if (Math.abs(d.dx) + Math.abs(d.dy) > 0.5) submitOp("update_layer", { layer_id: d.id, x: Math.round(d.orig.x + d.dx), y: Math.round(d.orig.y + d.dy) });
+        paint();
+        return;
+      }
+      if (!draft || !canvas) { draft = null; return; }
+      const d = draft;
+      draft = null;
+      const tiny = d.shape && d.shape !== "pen" && Math.hypot(d.points[1][0] - d.points[0][0], d.points[1][1] - d.points[0][1]) < 3;
+      if (!tiny) {
+        const stroke = { points: d.points, color: d.color, width: d.width, dash: d.dash, opacity: d.opacity };
+        if (d.shape) stroke.shape = d.shape;
+        if (d.fill) { stroke.fill = true; stroke.fill_color = d.fill_color; }
+        if (d.shadow) stroke.shadow = d.shadow;
+        submitOp("add_stroke_layer", { layer_id: newLayerId(), type: "stroke_group", created_at: Date.now() / 1000, strokes: [stroke] });
+      }
+      paint();
+    };
+    stageCanvas.addEventListener("pointerup", finish);
+    stageCanvas.addEventListener("pointercancel", finish);
+
+    /** Uploads an already-base64 image as a new asset and places it as a new layer. Used by "Insert image..." AND by the
+     * lightbox's "Draw on this with the agent" button - same asset/layer path either way. */
+    function importImageB64(b64, name, mime) {
+      if (!canvas) { pendingImageImport = { b64, name, mime }; post({ type: "canvasOpen" }); return; }
+      const id = `u${++assetReqSeq}`;
+      assetReqs.set(id, (assetId) => {
+        if (!assetId) return;
+        submitOp("add_image_layer", { layer_id: newLayerId(), type: "image", created_at: Date.now() / 1000, asset_ref: assetId, x: 40, y: 40, w: 240, h: 180 });
+      });
+      post({ type: "canvasUploadAsset", id, dataB64: b64, name: String(name || "image.png").slice(0, 200), mime: mime || "image/png" });
+    }
+    fileInput.addEventListener("change", async () => {
+      const file = fileInput.files && fileInput.files[0];
+      fileInput.value = "";
+      if (!file) return;
+      const b64 = await new Promise((resolve) => {
+        const r = new FileReader();
+        r.onload = () => resolve(String(r.result).split(",")[1] || "");
+        r.readAsDataURL(file);
+      });
+      importImageB64(b64, file.name, file.type || "image/png");
+    });
+
+    function saveAsPng() {
+      if (!canvas) return;
+      const dataUrl = stageCanvas.toDataURL("image/png");
+      post({ type: "canvasExportPng", dataB64: dataUrl.split(",")[1] || "", suggestedName: `${canvas.title || "drawing"}.png` });
+    }
+
+    // Keyboard shortcuts on the panel itself (ignored while typing in the text editor, which handles its own keys).
+    wrap.addEventListener("keydown", (e) => {
+      if (textEdit && e.target === textArea) return;
+      const mod = e.ctrlKey || e.metaKey;
+      if (mod && e.key.toLowerCase() === "z") { e.preventDefault(); undoLast(); }
+      else if (mod && e.key.toLowerCase() === "a") { e.preventDefault(); selected = new Set(layersOrEmpty().map((l) => l.layer_id)); renderLayers(); paint(); }
+      else if (mod && e.key.toLowerCase() === "d") { e.preventDefault(); duplicateSelected(); }
+      else if (mod && e.key.toLowerCase() === "m") { e.preventDefault(); mergeSelected(); }
+      else if (mod && e.key.toLowerCase() === "g") { e.preventDefault(); groupSelected(true); }
+      else if (e.key === "Delete" || e.key === "Backspace") { if (selected.size && e.target === stageCanvas) { e.preventDefault(); deleteSelected(); } }
+      else if (e.key === "Escape") { if (menuOpen !== null) closeMenu(); else if (!textEdit) selected = new Set(); }
+    });
+    document.addEventListener?.("pointerdown", (e) => { if (menuOpen !== null && !menubar.contains(e.target) && !dropdown.contains(e.target)) closeMenu(); });
+
+    function showPicker() { editor.style.display = "none"; picker.style.display = ""; }
+    function showEditor() { picker.style.display = "none"; editor.style.display = "flex"; renderToolbarState(); fit(); }
+    showPicker();
+
+    function handle(m) {
+      if (!m || typeof m !== "object") return;
+      if (m.type === "canvasList") { list = Array.isArray(m.canvases) ? m.canvases : []; if (!canvas) renderPicker(); }
+      else if (m.type === "canvasState") {
+        const next = m.canvas || null;
+        // A late answer must never roll the document back to an older version of itself.
+        if (next && canvas && next.canvas_id === canvas.canvas_id && next.version < canvas.version) return;
+        if (!next || !canvas || next.canvas_id !== canvas.canvas_id) seenVersion = 0;
+        inFlight = false;
+        canvas = next;
+        if (canvas) {
+          showEditor(); renderLayers(); paint();
+          if (m.staleOp) showStatus("The canvas changed meanwhile - your last change was not applied. Reloaded.", true);
+          if (pendingImageImport) { const imp = pendingImageImport; pendingImageImport = null; importImageB64(imp.b64, imp.name, imp.mime); }
+          // Someone else committed while our op was in flight: re-read before the next op goes out.
+          if (seenVersion > canvas.version) { inFlight = true; seenVersion = 0; post({ type: "canvasRefresh" }); }
+          else pumpOps();
+        } else { showPicker(); renderPicker(); }
+      } else if (m.type === "canvasStreamEvent" && m.event && canvas) {
+        const ev = m.event;
+        // While our own op is in flight the stream also echoes it, often before the answer arrives. Acting on the echo
+        // would send the next op against a version that is already outdated, so only remember how far the server is.
+        if (inFlight) { seenVersion = Math.max(seenVersion, ev.version || 0); return; }
+        if (ev.type === "op" && ev.version > canvas.version && ev.layer) {
+          canvas = { ...canvas, version: ev.version, layers: [...canvas.layers, { ...ev.layer, added_by: ev.added_by }] };
+          renderLayers(); paint();
+        } else if (ev.type === "reload" && ev.version > canvas.version) {
+          // Another actor merged, removed or changed layers: re-read the whole document instead of guessing the result.
+          post({ type: "canvasRefresh" });
+        }
+      } else if (m.type === "canvasAssetFetched" && typeof m.assetId === "string") {
+        pendingAssetFetch.delete(m.assetId);
+        if (m.ok && typeof m.b64 === "string") {
+          const img = new Image();
+          img.onload = paint;
+          img.src = `data:${m.mime || "image/png"};base64,${m.b64}`;
+          assets.set(m.assetId, img);
+        }
+      } else if (m.type === "canvasAssetResult") {
+        const cb = assetReqs.get(m.id);
+        assetReqs.delete(m.id);
+        if (cb) cb(m.ok ? m.assetId : null);
+      } else if (m.type === "canvasError") {
+        inFlight = false;
+        opQueue = [];
+        showStatus(String(m.message || "Canvas error."), true);
+        if (!canvas) showPicker();
+        else { paint(); }
+      }
+    }
+
+    return {
+      element: wrap,
+      handle,
+      isOpen: () => !!canvas,
+      importImage: importImageB64,
+      isMaximized: () => maximized,
+      setMaximized,
+      destroy() { if (ro) ro.disconnect(); wrap.remove(); },
+    };
+  }
+
+  root.CorvinCanvasPanel = Object.freeze({
+    mount,
+    // Pure helpers, exported for the node tests (no DOM needed).
+    _internal: Object.freeze({ tracePath, wrapLines, layerBBox, hitLayer, fontString, SHAPES, PALETTE, FAMILIES, SIZES }),
+  });
+})(typeof window !== "undefined" ? window : globalThis);

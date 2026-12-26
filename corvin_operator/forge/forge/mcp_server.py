@@ -2697,6 +2697,14 @@ class MCPServer:
                 if broker_result.output is not None:
                     self._mirror_run_artifacts_to_outputs(
                         broker_result.output, registry_for_call)
+                try:
+                    self._apply_canvas_write_back(
+                        name, _run_tenant, args,
+                        broker_result.output.data if broker_result.output is not None else None,
+                    )
+                except Exception as _cw_exc:  # noqa: BLE001 - never a false success
+                    self._tool_error(msgid, f"tool error: canvas write-back failed: {_cw_exc}")
+                    return
                 self._tool_success(
                     msgid,
                     json.dumps(broker_result.output.data, indent=2)
@@ -2759,11 +2767,30 @@ class MCPServer:
                     details={"transition": transition},
                 )
         self._mirror_run_artifacts_to_outputs(result, registry_for_call)
+        try:
+            self._apply_canvas_write_back(name, _run_tenant, args, result.data)
+        except Exception as _cw_exc:  # noqa: BLE001 - never a false success
+            self._tool_error(msgid, f"tool error: canvas write-back failed: {_cw_exc}")
+            return
         self._tool_success(
             msgid,
             json.dumps(result.data, indent=2) if result.data is not None else "(no output)",
             structured=result.to_dict(),
         )
+
+    def _apply_canvas_write_back(
+        self, tool_name: str, tenant_id: str | None, args: dict, data: Any,
+    ) -> None:
+        """For exactly the three canvas/board-sketch tools (see ``canvas_write_back.py``):
+        perform the real file write here, from this trusted, UNSANDBOXED process, using the
+        tool's own already-validated output. A real canvas/session path is never under /tmp,
+        so ``runner.py``'s sandbox confinement can never bind-mount it — these three tools no
+        longer try. A no-op for every other tool name. Raises on a confinement refusal or a
+        write failure; the caller turns that into a tool-error response, never a false success.
+        """
+        from . import canvas_write_back  # noqa: PLC0415
+
+        canvas_write_back.apply_privileged_write(tool_name, tenant_id, args, data)
 
     def _mirror_run_artifacts_to_outputs(
         self, result: "RunResult", registry: "Registry"

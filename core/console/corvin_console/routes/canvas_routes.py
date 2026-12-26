@@ -182,9 +182,28 @@ def append_op(
     rec: Annotated[session_auth.SessionRecord, Depends(require_session)],
 ) -> dict[str, Any]:
     _check_scope(owner_scope)
+    if body.op in storage.MUTATION_OPS:
+        try:
+            canvas = storage.apply_mutation(
+                rec.tenant_id, owner_scope, owner_ref, canvas_id,
+                op=body.op, payload=body.layer, added_by="user", base_version=body.base_version,
+            )
+        except storage.CanvasNotFound:
+            raise HTTPException(404, "canvas not found") from None
+        except storage.StaleVersion as exc:
+            raise HTTPException(409, {
+                "reason": "stale_version", "base_version": exc.base_version, "current_version": exc.current_version,
+            }) from None
+        except ValueError as exc:
+            raise HTTPException(400, f"invalid {body.op}: {exc}") from None
+        canvas_live.publish_canvas_op(rec.tenant_id, canvas_id, {
+            "type": "reload", "op": body.op, "added_by": "user", "version": canvas.version,
+        })
+        return _project_canvas(canvas, rec.tenant_id)
+
     try:
         layer = Layer.from_dict({**body.layer, "added_by": "user"})
-    except (KeyError, TypeError) as exc:
+    except (KeyError, TypeError, ValueError) as exc:
         raise HTTPException(400, f"malformed layer: {exc}") from None
 
     try:

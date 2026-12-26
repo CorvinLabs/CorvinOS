@@ -7,6 +7,18 @@ import { api, BASE } from "./client";
 
 export type CanvasOwnerScope = "chat" | "project";
 
+export interface CanvasStroke {
+  points: [number, number][];
+  color: string;
+  width: number;
+  shape?: string | null;
+  fill?: boolean;
+  fill_color?: string | null;
+  dash?: string;
+  opacity?: number;
+  shadow?: { color: string; blur: number; dx: number; dy: number } | null;
+}
+
 export interface CanvasLayer {
   layer_id: string;
   type: "image" | "stroke_group" | "text";
@@ -17,9 +29,13 @@ export interface CanvasLayer {
   y: number;
   w: number;
   h: number;
-  strokes: { points: [number, number][]; color: string; width: number }[];
+  strokes: CanvasStroke[];
   text: string;
   font: string;
+  style?: Record<string, unknown>;
+  group?: string | null;
+  opacity?: number;
+  shadow?: { color: string; blur: number; dx: number; dy: number } | null;
 }
 
 export interface CanvasDoc {
@@ -33,6 +49,7 @@ export interface CanvasDoc {
   layers: CanvasLayer[];
   created_at: number;
   updated_at: number;
+  agent_inbox_path?: string;
 }
 
 export async function listCanvasSet(
@@ -63,12 +80,13 @@ export async function getCanvas(
   return api(`/canvas/${ownerScope}/${encodeURIComponent(ownerRef)}/${canvasId}`);
 }
 
+/** Every op - append (add_*) and the mutations (remove_layers, merge_layers, update_layer) - goes to the same endpoint. */
 export async function appendCanvasOp(
   ownerScope: CanvasOwnerScope,
   ownerRef: string,
   canvasId: string,
   op: string,
-  layer: Partial<CanvasLayer>,
+  layer: Record<string, unknown>,
   baseVersion: number,
   csrf: string,
 ): Promise<CanvasDoc> {
@@ -77,6 +95,27 @@ export async function appendCanvasOp(
     csrf,
     body: { op, layer, base_version: baseVersion },
   });
+}
+
+/** Uploads an image as a canvas asset (the route accepts PNG, JPEG and WebP up to 10 MiB). */
+export async function uploadCanvasAsset(
+  ownerScope: CanvasOwnerScope,
+  ownerRef: string,
+  canvasId: string,
+  file: Blob,
+  name: string,
+  csrf: string,
+): Promise<{ asset_id: string }> {
+  const form = new FormData();
+  form.append("file", file, name);
+  const res = await fetch(`${BASE}/canvas/${ownerScope}/${encodeURIComponent(ownerRef)}/${canvasId}/assets`, {
+    method: "POST",
+    credentials: "same-origin",
+    headers: { "X-CSRF-Token": csrf, Accept: "application/json" },
+    body: form,
+  });
+  if (!res.ok) throw new Error(`upload failed: HTTP ${res.status}`);
+  return res.json();
 }
 
 export function canvasAssetUrl(ownerScope: CanvasOwnerScope, ownerRef: string, canvasId: string, assetId: string): string {

@@ -1,15 +1,14 @@
 /**
- * CanvasPane — the collaborative persistent canvas, always docked large on
- * the right of the chat (ADR-2371 / CONCEPT-0154). User and agent draw on
- * the SAME document: every committed stroke/op is broadcast over the
- * canvas's own WS stream to every other open view, including this one when
- * the agent (or another tab) draws.
+ * CanvasPane — the main chat's collaborative canvas, docked on the right (ADR-2371 / CONCEPT-0154).
  *
- * Scope for this pass: ONE canvas per (ownerScope, ownerRef) — the first one
- * is auto-created on first open. The multi-canvas "slides" rail from an
- * earlier design pass (NOTE-0028 §7) is superseded by this always-visible
- * single-canvas layout per the operator's follow-up instruction (2026-12-22)
- * and is not built here.
+ * This is the SAME paint program as the VS Code side chat: the vanilla module `canvas-panel.js`
+ * (source of truth in Corvin-Marketplace, plugins/buildin/integration/ide_chat/shared/webview/;
+ * vendored into public/canvas-panel/ by scripts/sync-canvas-panel.sh, checked by a unit test).
+ * This component is only the HOST: it answers the panel's postMessage requests with the console's
+ * REST and WebSocket endpoints, the same role vscode/src/sideChat.js plays in the extension.
+ *
+ * User and agent draw on ONE document: every committed op is broadcast over the canvas's stream and
+ * arrives here as canvasStreamEvent, so the agent's strokes build up live in this pane too.
  */
 import * as React from "react";
 import { Loader2 } from "lucide-react";
@@ -20,15 +19,70 @@ import {
   createCanvas,
   getCanvas,
   listCanvasSet,
+  uploadCanvasAsset,
   type CanvasDoc,
-  type CanvasLayer,
   type CanvasOwnerScope,
 } from "@/lib/api/canvas";
+import { setOpenCanvasContext } from "@/lib/canvas-context";
 
-const STROKE_COLOR = "#f5a524"; // Corvin amber — matches the --viz-* brand token, never --accent for a data mark
-const STROKE_WIDTH = 3;
-const CANVAS_W = 1400;
-const CANVAS_H = 1000;
+interface PanelHandle {
+  handle(message: unknown): void;
+  destroy(): void;
+}
+interface CanvasPanelGlobal {
+  mount(
+    container: HTMLElement,
+    opts: { post: (message: PanelRequest) => void; onMaximizeChange?: (on: boolean) => void },
+  ): PanelHandle;
+}
+declare global {
+  interface Window {
+    CorvinCanvasPanel?: CanvasPanelGlobal;
+  }
+}
+/** Request shapes the panel posts (see the header of canvas-panel.js). */
+interface PanelRequest {
+  type: string;
+  canvasId?: string;
+  op?: string;
+  layer?: Record<string, unknown>;
+  baseVersion?: number;
+  id?: string;
+  assetId?: string;
+  dataB64?: string;
+  name?: string;
+  mime?: string;
+  suggestedName?: string;
+}
+
+const PANEL_SRC = `${import.meta.env.BASE_URL}canvas-panel/canvas-panel.js`;
+let panelLoad: Promise<void> | null = null;
+function loadPanelScript(): Promise<void> {
+  if (window.CorvinCanvasPanel) return Promise.resolve();
+  if (!panelLoad) {
+    panelLoad = new Promise<void>((resolve, reject) => {
+      const s = document.createElement("script");
+      s.src = PANEL_SRC;
+      s.async = true;
+      s.onload = () => resolve();
+      s.onerror = () => {
+        panelLoad = null;
+        reject(new Error("canvas panel script failed to load"));
+      };
+      document.head.append(s);
+    });
+  }
+  return panelLoad;
+}
+
+// The panel's own look is defined in canvas-panel.js; these are the console's dark tokens it reads.
+const PANEL_THEME = {
+  "--cp-bg": "#0f1217",
+  "--cp-surface": "#171c23",
+  "--cp-fg": "#e8e6e3",
+  "--cp-border": "#2a3038",
+  "--cp-accent": "#f5a524",
+} as React.CSSProperties;
 
 export function CanvasPane({
   ownerScope,
@@ -39,216 +93,182 @@ export function CanvasPane({
   ownerRef: string;
   csrf: string;
 }) {
-  const [doc, setDoc] = React.useState<CanvasDoc | null>(null);
-  const [loadError, setLoadError] = React.useState<string | null>(null);
-  const canvasElRef = React.useRef<HTMLCanvasElement | null>(null);
-  const drawingRef = React.useRef<{ points: [number, number][] } | null>(null);
-  const imageCacheRef = React.useRef<Map<string, HTMLImageElement>>(new Map());
-  const wsRef = React.useRef<WebSocket | null>(null);
+  const hostRef = React.useRef<HTMLDivElement | null>(null);
+  const [error, setError] = React.useState<string | null>(null);
+  const [ready, setReady] = React.useState(false);
 
-  // Load (or create) the one canvas for this chat.
   React.useEffect(() => {
     let cancelled = false;
-    setDoc(null);
-    setLoadError(null);
+    let panel: PanelHandle | null = null;
+    let doc: CanvasDoc | null = null;
+    let ws: WebSocket | null = null;
+
+    const deliver = (message: unknown) => {
+      if (!cancelled && panel) panel.handle(message);
+    };
+    const publish = (next: CanvasDoc | null) => {
+      doc = next;
+      setOpenCanvasContext(
+        next
+          ? { canvasId: next.canvas_id, ownerRef, version: next.version, agentInboxPath: next.agent_inbox_path ?? null }
+          : null,
+      );
+      deliver({ type: "canvasState", canvas: next });
+    };
+    const closeSocket = () => {
+      if (ws) ws.close();
+      ws = null;
+    };
+    const openSocket = (canvasId: string) => {
+      closeSocket();
+      const sock = new WebSocket(canvasStreamUrl(ownerScope, ownerRef, canvasId));
+      ws = sock;
+      sock.onmessage = (evt) => {
+        try {
+          const event = JSON.parse(evt.data as string);
+          if (event.type === "op" || event.type === "reload") deliver({ type: "canvasStreamEvent", event });
+        } catch {
+          /* a malformed frame is ignored, never allowed to break the pane */
+        }
+      };
+    };
+    const openCanvas = async (canvasId?: string) => {
+      const next = canvasId
+        ? await getCanvas(ownerScope, ownerRef, canvasId)
+        : await createCanvas(ownerScope, ownerRef, "Drawing", csrf);
+      publish(next);
+      openSocket(next.canvas_id);
+    };
+    const sendList = async () => {
+      const { canvases } = await listCanvasSet(ownerScope, ownerRef);
+      deliver({ type: "canvasList", canvases });
+    };
+
+    const onRequest = async (req: PanelRequest) => {
+      try {
+        switch (req.type) {
+          case "canvasList":
+            await sendList();
+            break;
+          case "canvasOpen":
+            await openCanvas(req.canvasId);
+            break;
+          case "canvasClose":
+            closeSocket();
+            publish(null);
+            await sendList();
+            break;
+          case "canvasRefresh":
+            if (doc) publish(await getCanvas(ownerScope, ownerRef, doc.canvas_id));
+            break;
+          case "canvasOp": {
+            if (!doc || typeof req.op !== "string" || !req.layer || typeof req.baseVersion !== "number") break;
+            try {
+              publish(await appendCanvasOp(ownerScope, ownerRef, doc.canvas_id, req.op, req.layer, req.baseVersion, csrf));
+            } catch (e) {
+              // 409 = the document moved on (the agent drew, or another tab). Re-read and say so, never a silent overwrite.
+              const status = (e as { status?: number }).status;
+              if (status === 409 && doc) {
+                publish(await getCanvas(ownerScope, ownerRef, doc.canvas_id));
+                deliver({ type: "canvasState", canvas: doc, staleOp: true });
+              } else {
+                deliver({ type: "canvasError", message: e instanceof Error ? e.message : String(e) });
+              }
+            }
+            break;
+          }
+          case "canvasUploadAsset": {
+            if (!doc || !req.id || !req.dataB64) {
+              deliver({ type: "canvasAssetResult", id: req.id, ok: false });
+              break;
+            }
+            const bytes = Uint8Array.from(atob(req.dataB64), (c) => c.charCodeAt(0));
+            const blob = new Blob([bytes], { type: req.mime || "image/png" });
+            const { asset_id } = await uploadCanvasAsset(ownerScope, ownerRef, doc.canvas_id, blob, req.name || "image.png", csrf);
+            deliver({ type: "canvasAssetResult", id: req.id, ok: true, assetId: asset_id });
+            break;
+          }
+          case "canvasFetchAsset": {
+            if (!doc || !req.assetId) break;
+            const res = await fetch(canvasAssetUrl(ownerScope, ownerRef, doc.canvas_id, req.assetId), { credentials: "same-origin" });
+            if (!res.ok) throw new Error(`asset fetch failed: HTTP ${res.status}`);
+            const buf = new Uint8Array(await res.arrayBuffer());
+            let binary = "";
+            for (let i = 0; i < buf.length; i += 0x8000) binary += String.fromCharCode(...buf.subarray(i, i + 0x8000));
+            deliver({
+              type: "canvasAssetFetched", assetId: req.assetId, ok: true,
+              mime: res.headers.get("content-type") || "image/png", b64: btoa(binary),
+            });
+            break;
+          }
+          case "canvasExportPng": {
+            if (!req.dataB64) break;
+            const a = document.createElement("a");
+            a.href = `data:image/png;base64,${req.dataB64}`;
+            a.download = req.suggestedName || "drawing.png";
+            document.body.append(a);
+            a.click();
+            a.remove();
+            break;
+          }
+          default:
+            break;
+        }
+      } catch (e) {
+        if (req.type === "canvasFetchAsset" && req.assetId) {
+          deliver({ type: "canvasAssetFetched", assetId: req.assetId, ok: false });
+        } else if (req.type === "canvasUploadAsset") {
+          deliver({ type: "canvasAssetResult", id: req.id, ok: false });
+        } else {
+          deliver({ type: "canvasError", message: e instanceof Error ? e.message : String(e) });
+        }
+      }
+    };
+
     (async () => {
       try {
+        await loadPanelScript();
+        if (cancelled || !hostRef.current || !window.CorvinCanvasPanel) return;
+        panel = window.CorvinCanvasPanel.mount(hostRef.current, {
+          post: (req) => {
+            void onRequest(req);
+          },
+        });
+        setReady(true);
+        // Open the chat's existing drawing, or start the first one - the same behaviour as before the panel was shared.
         const { canvases } = await listCanvasSet(ownerScope, ownerRef);
-        const existing = canvases[0];
-        const resolved = existing ?? (await createCanvas(ownerScope, ownerRef, "Drawing", csrf));
-        if (!cancelled) setDoc(resolved);
+        if (cancelled) return;
+        await openCanvas(canvases[0]?.canvas_id);
       } catch (e) {
-        if (!cancelled) setLoadError(e instanceof Error ? e.message : String(e));
+        if (!cancelled) setError(e instanceof Error ? e.message : String(e));
       }
     })();
+
     return () => {
       cancelled = true;
+      closeSocket();
+      setOpenCanvasContext(null);
+      if (panel) panel.destroy();
+      panel = null;
     };
   }, [ownerScope, ownerRef, csrf]);
 
-  // Live broadcast: another actor's (or this chat's agent's) committed op.
-  React.useEffect(() => {
-    if (!doc) return;
-    const ws = new WebSocket(canvasStreamUrl(ownerScope, ownerRef, doc.canvas_id));
-    wsRef.current = ws;
-    ws.onmessage = (evt) => {
-      try {
-        const msg = JSON.parse(evt.data as string);
-        if (msg.type !== "op") return;
-        setDoc((prev) => {
-          if (!prev || prev.canvas_id !== doc.canvas_id) return prev;
-          // Another view of THIS doc already applied its own submission via
-          // the REST response — a duplicate by layer_id is a no-op, not a
-          // double-draw.
-          if (prev.layers.some((l) => l.layer_id === msg.layer.layer_id)) return prev;
-          return { ...prev, version: msg.version, layers: [...prev.layers, msg.layer] };
-        });
-      } catch {
-        /* malformed/foreign message - ignore, never crash the pane over it */
-      }
-    };
-    return () => {
-      ws.close();
-      wsRef.current = null;
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- re-subscribe only when the canvas_id itself changes
-  }, [doc?.canvas_id, ownerScope, ownerRef]);
-
-  const redraw = React.useCallback(() => {
-    const el = canvasElRef.current;
-    if (!el || !doc) return;
-    const ctx = el.getContext("2d");
-    if (!ctx) return;
-    ctx.clearRect(0, 0, CANVAS_W, CANVAS_H);
-    ctx.fillStyle = "#15191f";
-    ctx.fillRect(0, 0, CANVAS_W, CANVAS_H);
-
-    for (const layer of doc.layers) {
-      drawLayer(ctx, layer, ownerScope, ownerRef, doc.canvas_id, imageCacheRef.current, redraw);
-    }
-    const live = drawingRef.current;
-    if (live && live.points.length > 1) {
-      strokePath(ctx, live.points, STROKE_COLOR, STROKE_WIDTH);
-    }
-  }, [doc, ownerScope, ownerRef]);
-
-  React.useEffect(() => {
-    redraw();
-  }, [redraw]);
-
-  const toCanvasPoint = (e: React.PointerEvent<HTMLCanvasElement>): [number, number] => {
-    const rect = e.currentTarget.getBoundingClientRect();
-    const x = ((e.clientX - rect.left) / rect.width) * CANVAS_W;
-    const y = ((e.clientY - rect.top) / rect.height) * CANVAS_H;
-    return [x, y];
-  };
-
-  const onPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    if (!doc) return;
-    e.currentTarget.setPointerCapture(e.pointerId);
-    drawingRef.current = { points: [toCanvasPoint(e)] };
-  };
-
-  const onPointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    if (!drawingRef.current) return;
-    drawingRef.current.points.push(toCanvasPoint(e));
-    redraw();
-  };
-
-  const onPointerUp = async () => {
-    const stroke = drawingRef.current;
-    drawingRef.current = null;
-    if (!doc || !stroke || stroke.points.length < 2) {
-      redraw();
-      return;
-    }
-    const layer: Partial<CanvasLayer> = {
-      layer_id: cryptoRandomId(),
-      type: "stroke_group",
-      created_at: Date.now() / 1000,
-      strokes: [{ points: stroke.points, color: STROKE_COLOR, width: STROKE_WIDTH }],
-    };
-    try {
-      const updated = await appendCanvasOp(
-        ownerScope, ownerRef, doc.canvas_id, "add_stroke_layer", layer, doc.version, csrf,
-      );
-      setDoc(updated);
-    } catch {
-      // Most likely a 409 (someone else committed first) — resync to the
-      // server's current state rather than silently losing the stroke.
-      try {
-        const fresh = await getCanvas(ownerScope, ownerRef, doc.canvas_id);
-        setDoc(fresh);
-      } catch {
-        /* transient network error - leave the pane as-is, next op will resync */
-      }
-    }
-  };
-
-  if (loadError) {
+  if (error) {
     return (
       <div className="flex h-full items-center justify-center p-6 text-sm text-destructive">
-        Canvas failed to load: {loadError}
-      </div>
-    );
-  }
-  if (!doc) {
-    return (
-      <div className="flex h-full items-center justify-center">
-        <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
+        Canvas failed to load: {error}
       </div>
     );
   }
 
   return (
-    <div className="flex h-full min-h-0 flex-col bg-card/40">
-      <div className="flex items-center justify-between border-b border-border px-3 py-2">
-        <span className="text-xs font-medium text-muted-foreground">{doc.title || "Drawing"}</span>
-        <span className="text-[10px] text-muted-foreground">v{doc.version}</span>
-      </div>
-      <div className="min-h-0 flex-1 p-2">
-        <canvas
-          ref={canvasElRef}
-          width={CANVAS_W}
-          height={CANVAS_H}
-          className="h-full w-full touch-none rounded-md border border-border"
-          onPointerDown={onPointerDown}
-          onPointerMove={onPointerMove}
-          onPointerUp={onPointerUp}
-          onPointerLeave={onPointerUp}
-        />
-      </div>
+    <div className="relative flex h-full min-h-0 flex-col bg-card/40" style={PANEL_THEME}>
+      {!ready && (
+        <div className="flex flex-1 items-center justify-center">
+          <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
+        </div>
+      )}
+      <div ref={hostRef} className="absolute inset-0 flex flex-col p-2" />
     </div>
   );
-}
-
-function cryptoRandomId(): string {
-  if (typeof crypto !== "undefined" && "randomUUID" in crypto) return crypto.randomUUID().replace(/-/g, "");
-  return Math.random().toString(16).slice(2) + Date.now().toString(16);
-}
-
-function strokePath(ctx: CanvasRenderingContext2D, points: [number, number][], color: string, width: number) {
-  ctx.strokeStyle = color;
-  ctx.lineWidth = width;
-  ctx.lineCap = "round";
-  ctx.lineJoin = "round";
-  ctx.beginPath();
-  ctx.moveTo(points[0][0], points[0][1]);
-  for (const [x, y] of points.slice(1)) ctx.lineTo(x, y);
-  ctx.stroke();
-}
-
-function drawLayer(
-  ctx: CanvasRenderingContext2D,
-  layer: CanvasLayer,
-  ownerScope: CanvasOwnerScope,
-  ownerRef: string,
-  canvasId: string,
-  imageCache: Map<string, HTMLImageElement>,
-  onLoaded: () => void,
-) {
-  if (layer.type === "stroke_group") {
-    for (const s of layer.strokes) {
-      if (s.points.length > 1) strokePath(ctx, s.points, s.color || STROKE_COLOR, s.width || STROKE_WIDTH);
-    }
-    return;
-  }
-  if (layer.type === "text") {
-    ctx.fillStyle = "#e8e6e3";
-    ctx.font = layer.font || "16px sans-serif";
-    ctx.fillText(layer.text, layer.x, layer.y);
-    return;
-  }
-  if (layer.type === "image" && layer.asset_ref) {
-    let img = imageCache.get(layer.asset_ref);
-    if (!img) {
-      img = new Image();
-      img.src = canvasAssetUrl(ownerScope, ownerRef, canvasId, layer.asset_ref);
-      img.onload = onLoaded;
-      imageCache.set(layer.asset_ref, img);
-    }
-    if (img.complete && img.naturalWidth > 0) {
-      ctx.drawImage(img, layer.x, layer.y, layer.w || img.naturalWidth, layer.h || img.naturalHeight);
-    }
-  }
 }

@@ -82,6 +82,40 @@ class StaleVersion(RuntimeError):
         super().__init__(f"stale version: submitted base={base_version}, current={current_version}")
 
 
+class DuplicateLayer(RuntimeError):
+    """A rebasing append named a layer id that was already applied once."""
+
+
+def _was_applied(canvas_dir: Path, layer_id: str) -> bool:
+    log = canvas_dir / OPS_LOG_FILE
+    if not log.exists():
+        return False
+    with open(log, encoding="utf-8") as f:
+        for line in f:
+            try:
+                if (json.loads(line).get("layer") or {}).get("layer_id") == layer_id:
+                    return True
+            except (json.JSONDecodeError, AttributeError):
+                continue
+    return False
+
+
+def _was_logged(canvas_dir: Path, op: str, payload: dict) -> bool:
+    log = canvas_dir / OPS_LOG_FILE
+    if not log.exists():
+        return False
+    wanted = json.loads(json.dumps({k: v for k, v in payload.items() if k != "strokes"}))
+    with open(log, encoding="utf-8") as f:
+        for line in f:
+            try:
+                record = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if record.get("op") == op and record.get("payload") == wanted:
+                return True
+    return False
+
+
 def _new_id() -> str:
     return uuid.uuid4().hex
 
@@ -203,7 +237,7 @@ def save_asset(
 
 def append_op(
     tenant_id: str, owner_scope: str, owner_ref: str, canvas_id: str, *,
-    op: str, layer: Layer, added_by: str, base_version: int,
+    op: str, layer: Layer, added_by: str, base_version: int, rebase: bool = False,
 ) -> Canvas:
     """Apply one layer-adding op if ``base_version`` matches the current version.
 
@@ -216,6 +250,15 @@ def append_op(
     fh = _locked(canvas_dir)
     try:
         canvas = load_canvas(tenant_id, owner_scope, owner_ref, canvas_id)
+        if rebase:
+            # An append cannot overwrite anything, so it goes on top of the current document.
+            # The ops log makes it replay-safe: a layer id that was ever applied (even if it
+            # was removed since) is not added again.
+            if _was_applied(canvas_dir, layer.layer_id) or any(
+                existing.layer_id == layer.layer_id for existing in canvas.layers
+            ):
+                raise DuplicateLayer(layer.layer_id)
+            base_version = canvas.version
         if canvas.version != base_version:
             audit.emit(
                 "canvas.op_rejected_stale_version", tenant_id=tenant_id, canvas_id=canvas_id,
@@ -246,4 +289,130 @@ def append_op(
     else:
         details["layer_type"] = layer.type
     audit.emit(event, **details)
+    return updated
+
+
+MUTATION_OPS = ("remove_layers", "merge_layers", "update_layer")
+#: Fields ``update_layer`` may change. Identity (layer_id, type, added_by, created_at, strokes)
+#: is never editable - a layer's content is only replaced by a merge, never edited in place.
+UPDATABLE_FIELDS = ("group", "opacity", "shadow", "style", "text", "font", "x", "y", "w", "h")
+
+
+def apply_mutation(
+    tenant_id: str, owner_scope: str, owner_ref: str, canvas_id: str, *,
+    op: str, payload: dict, added_by: str, base_version: int, rebase: bool = False,
+) -> Canvas:
+    """Apply a remove / merge / update op under the same version check and flock as
+    :func:`append_op`. ``payload`` is the raw op body (not a Layer): ``source_ids`` for
+    remove and merge, ``layer_id`` plus changed fields for update.
+
+    Raises :class:`StaleVersion`, :class:`CanvasNotFound`, or ``ValueError`` for an
+    unknown op, a missing id, or a merge over non-stroke layers. Nothing is written when
+    any of those is raised.
+    """
+    from dataclasses import replace
+
+    if op not in MUTATION_OPS:
+        raise ValueError(f"not a mutation op: {op!r}")
+    canvas_dir = tenant_canvas_dir(tenant_id, owner_scope, owner_ref, canvas_id)
+    fh = _locked(canvas_dir)
+    try:
+        canvas = load_canvas(tenant_id, owner_scope, owner_ref, canvas_id)
+        by_id = {layer.layer_id: layer for layer in canvas.layers}
+        source_ids = payload.get("source_ids") or []
+        if rebase:
+            # An agent cannot know the version after its own queued appends. When every layer the
+            # op touches is the agent's OWN, it cannot overwrite the person's work, so it applies
+            # to the current document; anything touching a user layer stays version-checked.
+            targets = [payload.get("layer_id")] if op == "update_layer" else source_ids
+            if all(t in by_id and by_id[t].added_by == "agent" for t in targets):
+                if _was_logged(canvas_dir, op, payload):
+                    raise DuplicateLayer(str(targets))
+                base_version = canvas.version
+        if canvas.version != base_version:
+            audit.emit(
+                "canvas.op_rejected_stale_version", tenant_id=tenant_id, canvas_id=canvas_id,
+                added_by=added_by, base_version=base_version, current_version=canvas.version,
+            )
+            raise StaleVersion(base_version, canvas.version)
+
+        if op in ("remove_layers", "merge_layers"):
+            if not isinstance(source_ids, list) or not source_ids:
+                raise ValueError("source_ids must be a non-empty list")
+            missing = [sid for sid in source_ids if sid not in by_id]
+            if missing:
+                raise ValueError(f"unknown layer ids: {missing[:5]}")
+
+        if op == "remove_layers":
+            drop = set(source_ids)
+            new_layers = tuple(layer for layer in canvas.layers if layer.layer_id not in drop)
+            details_event = "canvas.layers_removed"
+        elif op == "merge_layers":
+            if len(source_ids) < 2:
+                raise ValueError("merge needs at least two layers")
+            sources = [by_id[sid] for sid in source_ids]
+            if any(layer.type != "stroke_group" for layer in sources):
+                raise ValueError("only stroke layers can be merged")
+            merged = Layer(
+                layer_id=str(payload.get("layer_id") or _new_id()),
+                type="stroke_group",
+                added_by=added_by,  # type: ignore[arg-type]
+                created_at=time.time(),
+                # A layer's own opacity and shadow move onto its strokes, so the picture looks
+                # the same after the merge as before it.
+                strokes=tuple(
+                    replace(s, opacity=s.opacity * layer.opacity, shadow=s.shadow or layer.shadow)
+                    for layer in sources for s in layer.strokes
+                ),
+                group=(str(payload["group"])[:120] if payload.get("group") else sources[-1].group),
+            )
+            drop = set(source_ids)
+            # The merged layer takes the position of the topmost source, so z-order of the
+            # rest of the document stays unchanged.
+            top_index = max(i for i, layer in enumerate(canvas.layers) if layer.layer_id in drop)
+            new_layers = []
+            for i, layer in enumerate(canvas.layers):
+                if i == top_index:
+                    new_layers.append(merged)
+                if layer.layer_id not in drop:
+                    new_layers.append(layer)
+            new_layers = tuple(new_layers)
+            details_event = "canvas.layers_merged"
+        else:  # update_layer
+            target_id = payload.get("layer_id")
+            if target_id not in by_id:
+                raise ValueError(f"unknown layer id: {target_id!r}")
+            changes = {k: payload[k] for k in UPDATABLE_FIELDS if k in payload}
+            if not changes:
+                raise ValueError("update_layer changes no field")
+            current = by_id[target_id]
+            if "shadow" in changes:
+                from core.canvas.models import Shadow
+
+                changes["shadow"] = Shadow.from_dict(changes["shadow"]) if changes["shadow"] else None
+            if "opacity" in changes:
+                changes["opacity"] = max(0.0, min(1.0, float(changes["opacity"])))
+            if "group" in changes:
+                changes["group"] = str(changes["group"])[:120] if changes["group"] else None
+            updated_layer = replace(current, **changes)
+            new_layers = tuple(updated_layer if layer.layer_id == target_id else layer for layer in canvas.layers)
+            source_ids = [target_id]
+            details_event = "canvas.layer_updated"
+
+        updated = canvas.new_version(new_layers)
+        _write_scene_atomic(canvas_dir, updated)
+        record = {
+            "op": op, "payload": {k: v for k, v in payload.items() if k != "strokes"},
+            "added_by": added_by, "base_version": base_version,
+            "resulting_version": updated.version, "at": time.time(),
+        }
+        with open(canvas_dir / OPS_LOG_FILE, "a") as f:
+            f.write(json.dumps(record, ensure_ascii=False, default=str) + "\n")
+    finally:
+        _unlock(fh)
+
+    audit.emit(
+        details_event, tenant_id=tenant_id, canvas_id=canvas_id,
+        added_by=added_by, version=updated.version, layer_count=len(source_ids),
+    )
     return updated

@@ -69,6 +69,7 @@ import {
   type VoiceClaim,
 } from "@/lib/api";
 import { CanvasPane } from "@/components/chat/CanvasPane";
+import { canvasHintSuffix, stripCanvasHint } from "@/lib/canvas-context";
 import { useLocation, useNavigate, useParams } from "react-router-dom";
 import { useAuth } from "@/lib/auth";
 import { cn, formatDate } from "@/lib/utils";
@@ -1395,7 +1396,8 @@ function ChatPane({
       fullText = hasText ? `${header}\n\n${text}` : header;
     }
 
-    const result = registrySend(sid, fullText);
+    // With a canvas open the agent gets its identity (inbox path + version) so it can draw on it together with the person.
+    const result = registrySend(sid, fullText + canvasHintSuffix());
     if (!result) {
       // WS not open — trigger reconnect and reveal the calm notice so the user
       // knows to retry in a moment (no scary error wording).
@@ -2468,7 +2470,7 @@ const MessageBubble = React.memo(function MessageBubble({
           p.kind === "text" ? (
             <div key={i} className="break-words">
               {isUser ? (
-                <p className="whitespace-pre-wrap leading-relaxed">{p.text}</p>
+                <p className="whitespace-pre-wrap leading-relaxed">{stripCanvasHint(p.text)}</p>
               ) : (
                 <Markdown text={p.text} compact />
               )}

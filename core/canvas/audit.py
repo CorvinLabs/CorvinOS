@@ -40,6 +40,18 @@ ALLOWED_FIELDS: dict[str, frozenset[str]] = {
     }),
     "canvas.deleted": frozenset({"tenant_id", "canvas_id", "owner_scope", "owner_ref", "added_by"}),
     "canvas.exported": frozenset({"tenant_id", "canvas_id", "format", "added_by"}),
+    # 2026-12-26: remove / merge / update ops on the layer stack (metadata only: counts and the
+    # resulting version, never stroke coordinates, colours or text).
+    "canvas.layers_removed": frozenset({"tenant_id", "canvas_id", "added_by", "version", "layer_count"}),
+    "canvas.layers_merged": frozenset({"tenant_id", "canvas_id", "added_by", "version", "layer_count"}),
+    "canvas.layer_updated": frozenset({"tenant_id", "canvas_id", "added_by", "version", "layer_count"}),
+    # ADR pending (Corvin-Knowledge, 2026-12-25): privileged write-back for the sandboxed
+    # assistant.canvas_draw / assistant.canvas_import_image Forge tools, whose real target path
+    # is never under /tmp and so can never be bind-mounted into the sandbox (runner.py's
+    # _guard_bind_target). The trusted, unsandboxed MCP server performs the real write itself
+    # (corvin_operator/forge/forge/canvas_write_back.py) and audits it here, metadata only.
+    "canvas.agent_tool_write_applied": frozenset({"tenant_id", "tool", "path"}),
+    "canvas.agent_tool_write_denied": frozenset({"tenant_id", "tool", "error"}),
 }
 
 SEVERITY: dict[str, str] = {
@@ -49,6 +61,11 @@ SEVERITY: dict[str, str] = {
     "canvas.op_rejected_stale_version": "WARNING",
     "canvas.deleted": "INFO",
     "canvas.exported": "INFO",
+    "canvas.layers_removed": "INFO",
+    "canvas.layers_merged": "INFO",
+    "canvas.layer_updated": "INFO",
+    "canvas.agent_tool_write_applied": "INFO",
+    "canvas.agent_tool_write_denied": "WARNING",
 }
 
 

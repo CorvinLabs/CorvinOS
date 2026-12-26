@@ -150,7 +150,8 @@ if [ -z "$BUILT" ]; then
 fi
 
 if [ -n "$MARKER" ]; then
-  if ! grep -rq -- "$MARKER" dist/assets/; then
+  # dist/canvas-panel/ is a public/ asset loaded at runtime, not part of the hashed bundles.
+  if ! grep -rq -- "$MARKER" dist/assets/ $([ -d dist/canvas-panel ] && echo dist/canvas-panel/); then
     echo "marker not in bundle: $MARKER" >&2
     exit 2
   fi
