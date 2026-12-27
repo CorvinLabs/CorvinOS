@@ -342,6 +342,9 @@ export function ChatPage() {
   // The canvas is always a large pane docked to the right once opened
   // (operator instruction 2026-12-22) - not a separate panel route.
   const [showCanvas, setShowCanvas] = React.useState(false);
+  // Full screen: canvas and chat fill the window (the canvas panel's own maximise button). Layout classes only,
+  // so neither the chat nor the drawing is remounted.
+  const [canvasFull, setCanvasFull] = React.useState(false);
 
   // On narrow screens the sidebar is a drawer; picking a conversation closes
   // it — keyed on the navigation, so re-picking the open one closes it too.
@@ -453,11 +456,18 @@ export function ChatPage() {
 
   const plainChat = !groupId && !peerId && !!activeSid;
 
+  const fullScreen = canvasFull && showCanvas && plainChat;
+
   return (
     <div
       className={cn(
-        "-mx-6 -my-8 grid h-[calc(100vh-3.5rem)] grid-cols-1 overflow-hidden",
-        showCanvas && plainChat ? "md:grid-cols-[1fr_1.3fr_20rem]" : "md:grid-cols-[1fr_20rem]",
+        "grid grid-cols-1 overflow-hidden",
+        fullScreen
+          ? "fixed inset-0 z-50 h-screen bg-background md:grid-cols-[minmax(20rem,26rem)_1fr]"
+          : cn(
+              "-mx-6 -my-8 h-[calc(100vh-3.5rem)]",
+              showCanvas && plainChat ? "md:grid-cols-[1fr_1.3fr_20rem]" : "md:grid-cols-[1fr_20rem]",
+            ),
       )}
     >
       <h1 className="sr-only">Chat</h1>
@@ -538,7 +548,7 @@ export function ChatPage() {
 
       {showCanvas && plainChat && activeSid && (
         <section aria-label="Canvas" className="hidden min-h-0 flex-col overflow-hidden border-l border-border md:flex">
-          <CanvasPane ownerScope="chat" ownerRef={activeSid} csrf={csrf} />
+          <CanvasPane ownerScope="chat" ownerRef={activeSid} csrf={csrf} onMaximizeChange={setCanvasFull} />
         </section>
       )}
 
@@ -550,7 +560,8 @@ export function ChatPage() {
         aria-label="Conversations"
         className={cn(
           "min-h-0 flex-col border-l border-border bg-card",
-          "md:static md:flex md:bg-card/40",
+          "md:static md:bg-card/40",
+          fullScreen ? "md:hidden" : "md:flex",
           drawerOpen ? "fixed inset-y-0 right-0 z-40 flex w-80 max-w-[85vw] shadow-xl" : "hidden",
         )}
       >

@@ -88,14 +88,19 @@ export function CanvasPane({
   ownerScope,
   ownerRef,
   csrf,
+  onMaximizeChange,
 }: {
   ownerScope: CanvasOwnerScope;
   ownerRef: string;
   csrf: string;
+  /** The panel's maximise button: the page then gives the canvas and the chat the whole window. */
+  onMaximizeChange?: (on: boolean) => void;
 }) {
   const hostRef = React.useRef<HTMLDivElement | null>(null);
   const [error, setError] = React.useState<string | null>(null);
   const [ready, setReady] = React.useState(false);
+  const maximizeRef = React.useRef(onMaximizeChange);
+  maximizeRef.current = onMaximizeChange;
 
   React.useEffect(() => {
     let cancelled = false;
@@ -230,6 +235,7 @@ export function CanvasPane({
         await loadPanelScript();
         if (cancelled || !hostRef.current || !window.CorvinCanvasPanel) return;
         panel = window.CorvinCanvasPanel.mount(hostRef.current, {
+          onMaximizeChange: (on) => maximizeRef.current?.(on),
           post: (req) => {
             void onRequest(req);
           },
@@ -248,6 +254,7 @@ export function CanvasPane({
       cancelled = true;
       closeSocket();
       setOpenCanvasContext(null);
+      maximizeRef.current?.(false); // a remounted panel starts restored, so the page must too
       if (panel) panel.destroy();
       panel = null;
     };
