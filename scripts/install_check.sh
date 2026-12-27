@@ -237,6 +237,13 @@ ck_spa() {
             "./install.sh (rebuilds the console frontend, then restarts the console)"
         NEED_SPA=1; NEED_RESTART=1; return
     fi
+    # A build older than its sources (code updated, dist/ kept) lacks the new pages:
+    # a plugin is registered and its sidebar entry opens nothing.
+    if [ -n "$(cd "$CK_SPA" && find src public index.html package.json package-lock.json vite.config.ts -type f -newer dist/index.html 2>/dev/null | head -n 1)" ]; then
+        _ck FAIL spa.dist "the console frontend was built before the current sources - new pages are missing from it" \
+            "./install.sh (rebuilds the console frontend, then restarts the console)"
+        NEED_SPA=1; NEED_RESTART=1; return
+    fi
     _ck PASS spa.dist "dist/index.html + $_entry present"
 }
 

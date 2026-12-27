@@ -2123,6 +2123,19 @@ if ($componentScripts.Count -gt 0) {
 
 Write-Header "Phase 10b: Build the Console SPA"
 
+# A build older than its sources (code updated, dist\ kept) lacks the new pages:
+# a plugin is registered and its sidebar entry opens nothing.
+function Test-SpaStale {
+    param([string]$WebDir)
+    $index = Join-Path $WebDir "dist\index.html"
+    if (-not (Test-Path -LiteralPath $index)) { return $false }
+    $built = (Get-Item -LiteralPath $index).LastWriteTimeUtc
+    $sources = @("src", "public", "index.html", "package.json", "package-lock.json", "vite.config.ts") |
+        ForEach-Object { Join-Path $WebDir $_ } | Where-Object { Test-Path -LiteralPath $_ }
+    if (-not $sources) { return $false }
+    return [bool](Get-ChildItem -LiteralPath $sources -Recurse -File | Where-Object { $_.LastWriteTimeUtc -gt $built } | Select-Object -First 1)
+}
+
 Write-Step "Building the console frontend"
 
 # The directory the RUNNING console will serve from: the clone (editable install).
@@ -2133,7 +2146,7 @@ if ($DryRun) {
     Write-Log -Message "[DRY RUN] Would run npm install + npm run build in $WebNextDir" -Level "Info"
 } elseif (-not (Test-Path -LiteralPath (Join-Path $WebNextDir "package.json"))) {
     Write-Log -Message "No web-next/package.json under $RepoPath -- skipping the SPA build" -Level "Warn"
-} elseif ((Test-Path -LiteralPath $WebDistIndex) -and -not $RebuildWeb -and -not $script:RepairRebuildWeb) {
+} elseif ((Test-Path -LiteralPath $WebDistIndex) -and -not $RebuildWeb -and -not $script:RepairRebuildWeb -and -not (Test-SpaStale -WebDir $WebNextDir)) {
     Write-Log -Message "SPA already built ($WebDistIndex) -- re-run with -RebuildWeb to force" -Level "Success"
 } else {
     # npm.cmd sits at the ROOT of the Windows Node archive, next to node.exe.

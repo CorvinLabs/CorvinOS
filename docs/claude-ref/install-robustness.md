@@ -22,6 +22,7 @@ Exit codes of `--check`: `0` healthy (WARN allowed), `1` at least one FAIL, `2` 
 * Tool environment: moved aside (`corvinos.aside-*`), rebuilt in place, aside deleted only on success; failure (network, full disk, kill) restores it. Leftover asides are recovered by the next run.
 * Console frontend: built into `dist.next`, swapped in; a failed build keeps the old `dist/`.
 * Node.js: staged beside the final location, proven to run, then two renames.
+* Console frontend also rebuilt when its sources are newer than `dist/` (`ck_spa`, `install.ps1` `Test-SpaStale`): a kept older build lacks new pages, so a plugin is registered but its page opens nothing.
 * No network while something must be downloaded: refused up front, nothing changed.
 * Backups of unit files, `tenant.corvin.yaml`, `<CORVIN_HOME>/config`, `~/.config/corvin-voice/*.json|*.env` under `$XDG_STATE_HOME/corvinos/backups/<ts>-<pid>/` (mode 700, newest 5 kept) before `corvin-install` rewrites them.
 

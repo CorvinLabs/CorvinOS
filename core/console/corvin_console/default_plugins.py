@@ -30,10 +30,12 @@ Rules that make this safe to run on every boot:
 """
 from __future__ import annotations
 
+import importlib.util
 import json
 import logging
 import os
 import re
+import shutil
 import tempfile
 import threading
 from pathlib import Path
@@ -171,10 +173,12 @@ def _ensure_plugin_requirements(iid: str, plugin_dir: Path) -> None:
     import sys
 
     try:
-        proc = subprocess.run(
-            [sys.executable, "-m", "pip", "install", "-r", str(req)],
-            capture_output=True, text=True, timeout=_REQUIREMENTS_TIMEOUT_S, check=False,
-        )
+        cmd = [sys.executable, "-m", "pip", "install", "-r", str(req)]
+        # The installed tool environment (`uv tool install`) has no pip: uv installs into it instead.
+        uv = shutil.which("uv") or shutil.which("uv", path=str(Path.home() / ".local" / "bin"))
+        if importlib.util.find_spec("pip") is None and uv:
+            cmd = [uv, "pip", "install", "--python", sys.executable, "-r", str(req)]
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=_REQUIREMENTS_TIMEOUT_S, check=False)
         if proc.returncode != 0:
             log.warning("default plugin %s: pip install -r requirements.txt exited %s: %s", iid,
                         proc.returncode, (proc.stderr or proc.stdout or "").strip()[-500:])
