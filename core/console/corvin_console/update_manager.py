@@ -385,14 +385,29 @@ def _windows_updater_alive() -> bool:
         return False
 
 
+def _posix_updater_alive() -> bool:
+    """True while update.sh / install.sh holds ``<state>/corvinos/corvinos-setup.lock`` and its pid lives.
+
+    Without systemd (macOS) the updater restarts this console mid-run; the new process has no in-process lock and
+    reported the running update as failed."""
+    state = lock_state_home() or str(Path.home() / ".local" / "state")
+    try:
+        pid = int((Path(state) / "corvinos" / "corvinos-setup.lock" / "pid").read_text(encoding="utf-8").split()[0])
+        if pid <= 0:
+            return False
+        os.kill(pid, 0)
+    except (OSError, ValueError, IndexError):
+        return False
+    return True
+
+
 def _isolated_run_active() -> bool:
-    """True while a transient ``corvin-update-*`` systemd unit (the isolated updater) is active.
-    False where systemd-run is not used (no unit, or not a Linux systemd host): the in-process
-    lock is then the only truth, as before."""
+    """True while the updater runs outside this process: a transient ``corvin-update-*`` systemd unit, or (macOS,
+    Windows, no systemd) the holder of the setup lock."""
     if sys.platform == "win32":
         return _windows_updater_alive()
-    if sys.platform != "linux":
-        return False
+    if sys.platform != "linux" or not _use_systemd_run():
+        return _posix_updater_alive()
     try:
         out = subprocess.run(
             ["systemctl", "--user", "list-units", "--plain", "--no-legend", "--state=active,activating,deactivating",
