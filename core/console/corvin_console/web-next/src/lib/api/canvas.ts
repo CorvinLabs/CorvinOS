@@ -50,6 +50,8 @@ export interface CanvasDoc {
   created_at: number;
   updated_at: number;
   agent_inbox_path?: string;
+  /** The ops this server can store. */
+  ops?: string[];
 }
 
 export async function listCanvasSet(
@@ -80,7 +82,26 @@ export async function getCanvas(
   return api(`/canvas/${ownerScope}/${encodeURIComponent(ownerRef)}/${canvasId}`);
 }
 
-/** Every op - append (add_*) and the mutations (remove_layers, merge_layers, update_layer) - goes to the same endpoint. */
+export async function renameCanvas(
+  ownerScope: CanvasOwnerScope,
+  ownerRef: string,
+  canvasId: string,
+  title: string,
+  csrf: string,
+): Promise<CanvasDoc> {
+  return api(`/canvas/${ownerScope}/${encodeURIComponent(ownerRef)}/${canvasId}`, { method: "PATCH", csrf, body: { title } });
+}
+
+export async function deleteCanvas(
+  ownerScope: CanvasOwnerScope,
+  ownerRef: string,
+  canvasId: string,
+  csrf: string,
+): Promise<{ deleted: string }> {
+  return api(`/canvas/${ownerScope}/${encodeURIComponent(ownerRef)}/${canvasId}`, { method: "DELETE", csrf });
+}
+
+/** Every op - append (add_*) and the mutations (remove_layers, merge_layers, update_layer, restore_layers) - goes to the same endpoint. */
 export async function appendCanvasOp(
   ownerScope: CanvasOwnerScope,
   ownerRef: string,

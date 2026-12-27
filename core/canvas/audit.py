@@ -45,6 +45,9 @@ ALLOWED_FIELDS: dict[str, frozenset[str]] = {
     "canvas.layers_removed": frozenset({"tenant_id", "canvas_id", "added_by", "version", "layer_count"}),
     "canvas.layers_merged": frozenset({"tenant_id", "canvas_id", "added_by", "version", "layer_count"}),
     "canvas.layer_updated": frozenset({"tenant_id", "canvas_id", "added_by", "version", "layer_count"}),
+    "canvas.layers_restored": frozenset({"tenant_id", "canvas_id", "added_by", "version", "layer_count"}),
+    "canvas.renamed": frozenset({"tenant_id", "canvas_id", "added_by"}),
+    "canvas.asset_uploaded": frozenset({"tenant_id", "canvas_id", "asset_id", "added_by"}),
     # ADR pending (Corvin-Knowledge, 2026-12-25): privileged write-back for the sandboxed
     # assistant.canvas_draw / assistant.canvas_import_image Forge tools, whose real target path
     # is never under /tmp and so can never be bind-mounted into the sandbox (runner.py's
@@ -64,6 +67,9 @@ SEVERITY: dict[str, str] = {
     "canvas.layers_removed": "INFO",
     "canvas.layers_merged": "INFO",
     "canvas.layer_updated": "INFO",
+    "canvas.layers_restored": "INFO",
+    "canvas.renamed": "INFO",
+    "canvas.asset_uploaded": "INFO",
     "canvas.agent_tool_write_applied": "INFO",
     "canvas.agent_tool_write_denied": "WARNING",
 }

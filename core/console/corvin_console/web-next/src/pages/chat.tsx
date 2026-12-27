@@ -1667,7 +1667,7 @@ export function ChatPane({
           </div>
         </div>
         <div className={cn("flex items-center gap-2", detached && "flex-wrap gap-1")}>
-          <ProjectMenu sid={sid} streaming={streaming} />
+          {!detached && <ProjectMenu sid={sid} streaming={streaming} />}
           {streaming && bgOpen > 0 && (
             <span
               className="rounded-full border border-border px-2 py-0.5 text-[11px] text-muted-foreground"
@@ -2062,7 +2062,10 @@ export function ChatPane({
               conversation surfaces (session, group, peer) so they share
               one input language (originally matched to the now-deleted
               Agent Hub relay composer). */}
-          <div className="chat-composer-pill flex items-end gap-2 rounded-2xl border border-border bg-card px-2 py-1.5 shadow-sm transition-colors focus-within:border-accent/50 focus-within:ring-2 focus-within:ring-accent/15">
+          <div className={cn(detached && "flex items-center gap-2")}>
+          {/* Placed under the drawing, the project choice sits beside the input, as in the IDE's chat. */}
+          {detached && <ProjectMenu sid={sid} streaming={streaming} placement="above" />}
+          <div className="chat-composer-pill flex min-w-0 flex-1 items-end gap-2 rounded-2xl border border-border bg-card px-2 py-1.5 shadow-sm transition-colors focus-within:border-accent/50 focus-within:ring-2 focus-within:ring-accent/15">
             <Button
               variant="ghost"
               size="icon"
@@ -2147,6 +2150,7 @@ export function ChatPane({
                 <Send className="h-4 w-4" />
               </Button>
             )}
+          </div>
           </div>
         </div>
       </footer>)}

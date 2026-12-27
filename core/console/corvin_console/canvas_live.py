@@ -35,6 +35,7 @@ class CanvasRef:
 class _Entry:
     ref: CanvasRef
     queues: list[asyncio.Queue]
+    loops: dict[int, asyncio.AbstractEventLoop | None]
 
 
 _canvas_live_subs: dict[str, _Entry] = {}
@@ -55,9 +56,13 @@ def subscribe_canvas_live(
     key = _key(tenant_id, canvas_id)
     q: asyncio.Queue = asyncio.Queue(maxsize=64)
     entry = _canvas_live_subs.setdefault(
-        key, _Entry(ref=CanvasRef(tenant_id, owner_scope, owner_ref, canvas_id), queues=[]),
+        key, _Entry(ref=CanvasRef(tenant_id, owner_scope, owner_ref, canvas_id), queues=[], loops={}),
     )
     entry.queues.append(q)
+    try:
+        entry.loops[id(q)] = asyncio.get_running_loop()
+    except RuntimeError:
+        entry.loops[id(q)] = None       # a synchronous caller (tests) reads the queue itself
 
     def _unsubscribe() -> None:
         e = _canvas_live_subs.get(key)
@@ -67,6 +72,7 @@ def subscribe_canvas_live(
             e.queues.remove(q)
         except ValueError:
             pass
+        e.loops.pop(id(q), None)
         if not e.queues:
             _canvas_live_subs.pop(key, None)
 
@@ -79,10 +85,23 @@ def publish_canvas_op(tenant_id: str, canvas_id: str, event: dict[str, Any]) -> 
     if not entry:
         return
     for q in list(entry.queues):
+        loop = entry.loops.get(id(q))
+        if loop is None:
+            _offer(q, event)
+            continue
         try:
-            q.put_nowait(event)
-        except asyncio.QueueFull:
-            pass
+            # Ops are committed on worker threads; an asyncio queue may only be touched on its own loop.
+            loop.call_soon_threadsafe(_offer, q, event)
+        except RuntimeError:
+            pass                        # that loop is closed: the viewer is gone
+
+
+def _offer(q: asyncio.Queue, event: dict[str, Any]) -> None:
+    try:
+        q.put_nowait(event)
+    except asyncio.QueueFull:
+        # A viewer that far behind notices the gap in the version numbers and reads the canvas again.
+        pass
 
 
 def active_canvas_refs() -> list[CanvasRef]:
@@ -91,4 +110,4 @@ def active_canvas_refs() -> list[CanvasRef]:
     Read by ``canvas_agent_inbox``'s drain loop — a canvas nobody is
     watching is not worth polling for agent-submitted ops.
     """
-    return [e.ref for e in _canvas_live_subs.values()]
+    return [e.ref for e in list(_canvas_live_subs.values())]

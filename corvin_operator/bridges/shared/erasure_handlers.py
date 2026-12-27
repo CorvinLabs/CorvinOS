@@ -3158,6 +3158,8 @@ COVERED_DIRS: dict[str, frozenset[str]] = {
     "L-rag":                 frozenset({"global/rag", "global/rag_hub"}),
     "L-flows":               frozenset({"global/flows", "global/workflows"}),
     "L-space":               frozenset({"global/space"}),
+    # 2026-12-27: drawings (Paint, a chat's canvas); a chat's set is named after the chat.
+    "L-canvases":            frozenset({"canvases"}),
     "L-incidents":           frozenset({"global/incidents"}),
     "L-identity-directory":  frozenset({"global/scim"}),
     "L-activity-log":        frozenset({"global/chat_activity.jsonl"}),
@@ -3269,6 +3271,12 @@ NON_PERSONAL_DIRS: dict[str, str] = {
 #: admission, not an exemption — it belongs in COVERED_DIRS the moment the
 #: writer gains an identity field or a subject-derived filename.
 UNATTRIBUTABLE_DIRS: dict[str, str] = {
+    # 2026-12-27 - the Paint page's drawings. A chat's drawings are erased with it (L-canvases).
+    "canvases/project": (
+        "drawings of a project or of the Paint page: strokes, text and images with no person's "
+        "name on them (a layer says only user or agent), so none can be selected for one subject - "
+        "delete the drawing itself (File > Back to list > Delete)."
+    ),
     "global/acs_tmp": (
         "acs_runtime.py writes the assembled system prompt to an mkstemp-named "
         ".corvin-sysprompt-*.txt before spawning the engine. Plain text, no "
@@ -3354,6 +3362,7 @@ _GENERIC_STORE_LAYERS: tuple[tuple[str, str, str], ...] = (
     ("L-rag",                "RAG index",            "RAG record"),
     ("L-flows",              "flow",                 "flow record"),
     ("L-space",              "space profile",        "space record"),
+    ("L-canvases",           "canvas",               "drawing"),
     ("L-incidents",          "incident",             "incident record"),
     ("L-identity-directory", "identity directory",   "directory entry"),
     ("L-activity-log",       "chat activity log",    "activity entry"),

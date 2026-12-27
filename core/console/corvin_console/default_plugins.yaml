@@ -75,3 +75,15 @@ plugins:
     reason: >-
       Templates for CorvinOS projects (knowledge base, tasks, Claude Code rules, videos, compute, ...), so the
       Projects panel can create a project on a fresh installation with no operator step.
+  - index_id: plugin:buildin-media-paint
+    registry_id: paint
+    name: Paint
+    min_version: "1.1.0"
+    enable: true
+    # First-party (buildin tier, requires_consent: false, network_egress: none), so boot installs AND enables it:
+    # the paint program is in the sidebar on the first start. Its page ships in this console's bundle and the
+    # agent's canvas tools are built into the forge MCP server (corvin_operator/forge/forge/canvas_tools.py), so
+    # person and agent can draw together with no operator step.
+    reason: >-
+      A paint program beside a chat: the person and the agent draw on the same canvas (shapes, text, layers,
+      images). Drawings stay on this machine.

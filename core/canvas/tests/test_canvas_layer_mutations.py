@@ -139,9 +139,9 @@ def test_merge_refuses_text_layers_and_unknown_ids_writing_nothing(monkeypatch):
     with pytest.raises(ValueError):
         storage.apply_mutation(tid, "chat", "chat-r", canvas.canvas_id, op="merge_layers",
                                payload={"layer_id": "m", "source_ids": ["s", "t"]}, added_by="user", base_version=2)
-    with pytest.raises(ValueError):
+    with pytest.raises(storage.StaleVersion):
         storage.apply_mutation(tid, "chat", "chat-r", canvas.canvas_id, op="remove_layers",
-                               payload={"source_ids": ["nope"]}, added_by="user", base_version=2)
+                               payload={"source_ids": ["nope"]}, added_by="user", base_version=1)
     after = storage.load_canvas(tid, "chat", "chat-r", canvas.canvas_id)
     assert after.version == 2
     assert [layer.layer_id for layer in after.layers] == ["s", "t"]

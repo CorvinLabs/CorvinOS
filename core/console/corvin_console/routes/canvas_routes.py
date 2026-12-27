@@ -7,10 +7,9 @@ REST calls here and, later, by the agent-ops-inbox drain — see NOTE-0028
 ``canvas_live`` so every other open viewer of that canvas sees it without
 reloading.
 
-NOT yet wired here: the L34 Data Flow Guard check on an uploaded image
-before it is persisted (``upload_asset`` below). Flagging explicitly rather
-than silently shipping an ungated upload path — this must land before the
-asset-upload endpoint is used with real (non-test) image data.
+Uploaded images stay on this machine: storing one is not a data flow to an engine. The L34 gate applies
+where one would happen - when a chat turn hands a drawing to its engine, like any other local file.
+Here the bytes only have to BE an image (``_image_ext``), whatever the request claims.
 """
 
 from __future__ import annotations
@@ -27,7 +26,7 @@ from pydantic import BaseModel
 
 from .. import auth as session_auth
 from .. import canvas_agent_inbox, canvas_live
-from ..deps import require_session
+from ..deps import require_csrf, require_session
 
 from core.canvas import storage
 from core.canvas.models import Canvas, Layer
@@ -53,16 +52,34 @@ def _agent_inbox_path(tenant_id: str, canvas: Canvas) -> str:
 #: disk. Not a substitute for a real per-tenant storage quota (NOTE-0028 §12,
 #: open question), just a sane per-asset ceiling.
 _MAX_ASSET_BYTES = 10 * 1024 * 1024
-_ALLOWED_ASSET_CONTENT_TYPES = {"image/png": "png", "image/jpeg": "jpg", "image/webp": "webp"}
 
 
-def _check_scope(owner_scope: str) -> None:
+def _image_ext(data: bytes) -> str | None:
+    """png/jpg/webp by the file's own signature; None for anything else."""
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "png"
+    if data.startswith(b"\xff\xd8\xff"):
+        return "jpg"
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "webp"
+    return None
+
+
+def _check_scope(owner_scope: str, owner_ref: str, canvas_id: str | None = None) -> None:
     if owner_scope not in CANVAS_OWNER_SCOPES:
         raise HTTPException(400, f"owner_scope must be one of {sorted(CANVAS_OWNER_SCOPES)}")
+    try:
+        tenant_canvas_dir("_default", owner_scope, owner_ref, canvas_id or "c")
+    except ValueError:
+        raise HTTPException(400, "malformed owner or canvas id") from None
 
 
 def _project_canvas(canvas: Canvas, tenant_id: str) -> dict[str, Any]:
-    return {**canvas.to_dict(), "agent_inbox_path": _agent_inbox_path(tenant_id, canvas)}
+    return {
+        **canvas.to_dict(), "agent_inbox_path": _agent_inbox_path(tenant_id, canvas),
+        # What this server can do, so a newer page or IDE extension hides what an older one cannot save.
+        "ops": ["add_stroke_layer", "add_text_layer", "add_image_layer", *storage.MUTATION_OPS],
+    }
 
 
 class CreateCanvasBody(BaseModel):
@@ -84,7 +101,7 @@ def list_canvas_set(
     owner_scope: str, owner_ref: str,
     rec: Annotated[session_auth.SessionRecord, Depends(require_session)],
 ) -> dict[str, Any]:
-    _check_scope(owner_scope)
+    _check_scope(owner_scope, owner_ref)
     canvases = storage.list_canvas_set(rec.tenant_id, owner_scope, owner_ref)
     return {"canvases": [_project_canvas(c, rec.tenant_id) for c in canvases]}
 
@@ -92,9 +109,9 @@ def list_canvas_set(
 @router.post("/canvas/sets/{owner_scope}/{owner_ref}")
 def create_canvas(
     owner_scope: str, owner_ref: str, body: CreateCanvasBody,
-    rec: Annotated[session_auth.SessionRecord, Depends(require_session)],
+    rec: Annotated[session_auth.SessionRecord, Depends(require_csrf)],
 ) -> dict[str, Any]:
-    _check_scope(owner_scope)
+    _check_scope(owner_scope, owner_ref)
     canvas = storage.create_canvas(rec.tenant_id, owner_scope, owner_ref, title=body.title, added_by="user")
     return _project_canvas(canvas, rec.tenant_id)
 
@@ -104,7 +121,7 @@ def get_canvas(
     owner_scope: str, owner_ref: str, canvas_id: str,
     rec: Annotated[session_auth.SessionRecord, Depends(require_session)],
 ) -> dict[str, Any]:
-    _check_scope(owner_scope)
+    _check_scope(owner_scope, owner_ref, canvas_id)
     try:
         canvas = storage.load_canvas(rec.tenant_id, owner_scope, owner_ref, canvas_id)
     except storage.CanvasNotFound:
@@ -115,9 +132,9 @@ def get_canvas(
 @router.patch("/canvas/{owner_scope}/{owner_ref}/{canvas_id}")
 def rename_canvas(
     owner_scope: str, owner_ref: str, canvas_id: str, body: RenameCanvasBody,
-    rec: Annotated[session_auth.SessionRecord, Depends(require_session)],
+    rec: Annotated[session_auth.SessionRecord, Depends(require_csrf)],
 ) -> dict[str, Any]:
-    _check_scope(owner_scope)
+    _check_scope(owner_scope, owner_ref, canvas_id)
     try:
         canvas = storage.rename_canvas(rec.tenant_id, owner_scope, owner_ref, canvas_id, title=body.title)
     except storage.CanvasNotFound:
@@ -128,33 +145,35 @@ def rename_canvas(
 @router.delete("/canvas/{owner_scope}/{owner_ref}/{canvas_id}")
 def delete_canvas(
     owner_scope: str, owner_ref: str, canvas_id: str,
-    rec: Annotated[session_auth.SessionRecord, Depends(require_session)],
+    rec: Annotated[session_auth.SessionRecord, Depends(require_csrf)],
 ) -> dict[str, Any]:
-    _check_scope(owner_scope)
+    _check_scope(owner_scope, owner_ref, canvas_id)
     try:
         storage.delete_canvas(rec.tenant_id, owner_scope, owner_ref, canvas_id, added_by="user")
     except storage.CanvasNotFound:
         raise HTTPException(404, "canvas not found") from None
+    # Whoever still has it open closes it instead of drawing on something that is gone.
+    canvas_live.publish_canvas_op(rec.tenant_id, canvas_id, {"type": "deleted"})
     return {"deleted": canvas_id}
 
 
 @router.post("/canvas/{owner_scope}/{owner_ref}/{canvas_id}/assets")
 async def upload_asset(
     owner_scope: str, owner_ref: str, canvas_id: str, file: UploadFile,
-    rec: Annotated[session_auth.SessionRecord, Depends(require_session)],
+    rec: Annotated[session_auth.SessionRecord, Depends(require_csrf)],
 ) -> dict[str, Any]:
-    _check_scope(owner_scope)
-    ext = _ALLOWED_ASSET_CONTENT_TYPES.get(file.content_type or "")
-    if ext is None:
-        raise HTTPException(415, f"unsupported content type: {file.content_type!r}")
+    _check_scope(owner_scope, owner_ref, canvas_id)
     data = await file.read(_MAX_ASSET_BYTES + 1)
     if len(data) > _MAX_ASSET_BYTES:
-        raise HTTPException(413, "asset exceeds the per-upload size limit")
+        raise HTTPException(413, "the image is larger than 10 MB")
+    ext = _image_ext(data)
+    if ext is None:
+        raise HTTPException(415, "only PNG, JPEG and WebP images can be placed on a canvas")
     try:
-        storage.load_canvas(rec.tenant_id, owner_scope, owner_ref, canvas_id)
+        asset_id = await asyncio.to_thread(
+            storage.save_asset, rec.tenant_id, owner_scope, owner_ref, canvas_id, data=data, ext=ext)
     except storage.CanvasNotFound:
         raise HTTPException(404, "canvas not found") from None
-    asset_id = storage.save_asset(rec.tenant_id, owner_scope, owner_ref, canvas_id, data=data, ext=ext)
     return {"asset_id": asset_id}
 
 
@@ -163,7 +182,7 @@ def get_asset(
     owner_scope: str, owner_ref: str, canvas_id: str, asset_id: str,
     rec: Annotated[session_auth.SessionRecord, Depends(require_session)],
 ) -> FileResponse:
-    _check_scope(owner_scope)
+    _check_scope(owner_scope, owner_ref, canvas_id)
     # asset_id comes straight from storage.save_asset's own uuid4().hex, never
     # user-composed path segments - still re-validate the shape defensively
     # before it reaches a filesystem glob.
@@ -179,48 +198,33 @@ def get_asset(
 @router.post("/canvas/{owner_scope}/{owner_ref}/{canvas_id}/ops")
 def append_op(
     owner_scope: str, owner_ref: str, canvas_id: str, body: AppendOpBody,
-    rec: Annotated[session_auth.SessionRecord, Depends(require_session)],
+    rec: Annotated[session_auth.SessionRecord, Depends(require_csrf)],
 ) -> dict[str, Any]:
-    _check_scope(owner_scope)
-    if body.op in storage.MUTATION_OPS:
-        try:
-            canvas = storage.apply_mutation(
-                rec.tenant_id, owner_scope, owner_ref, canvas_id,
-                op=body.op, payload=body.layer, added_by="user", base_version=body.base_version,
-            )
-        except storage.CanvasNotFound:
-            raise HTTPException(404, "canvas not found") from None
-        except storage.StaleVersion as exc:
-            raise HTTPException(409, {
-                "reason": "stale_version", "base_version": exc.base_version, "current_version": exc.current_version,
-            }) from None
-        except ValueError as exc:
-            raise HTTPException(400, f"invalid {body.op}: {exc}") from None
-        canvas_live.publish_canvas_op(rec.tenant_id, canvas_id, {
-            "type": "reload", "op": body.op, "added_by": "user", "version": canvas.version,
-        })
-        return _project_canvas(canvas, rec.tenant_id)
-
+    _check_scope(owner_scope, owner_ref, canvas_id)
+    where = (rec.tenant_id, owner_scope, owner_ref, canvas_id)
+    # The person's op names the layers it touches, so it applies to the current document: somebody else
+    # drawing at the same moment must not cost them a stroke. base_version is kept for older clients.
+    common = dict(op=body.op, added_by="user", base_version=body.base_version, rebase=True)
     try:
-        layer = Layer.from_dict({**body.layer, "added_by": "user"})
-    except (KeyError, TypeError, ValueError) as exc:
-        raise HTTPException(400, f"malformed layer: {exc}") from None
-
-    try:
-        canvas = storage.append_op(
-            rec.tenant_id, owner_scope, owner_ref, canvas_id,
-            op=body.op, layer=layer, added_by="user", base_version=body.base_version,
-        )
+        if body.op in storage.MUTATION_OPS:
+            canvas = storage.apply_mutation(*where, payload=body.layer, **common)
+            event = {"type": "reload"}
+        elif body.op in ("add_stroke_layer", "add_text_layer", "add_image_layer"):
+            layer = Layer.from_input(body.layer, added_by="user")
+            try:
+                canvas = storage.append_op(*where, layer=layer, **common)
+            except storage.DuplicateLayer:      # the same request again: it is already there
+                return _project_canvas(storage.load_canvas(*where), rec.tenant_id)
+            event = {"type": "op", "layer": canvas.layers[-1].to_dict()}
+        else:
+            raise ValueError("unknown canvas op")
     except storage.CanvasNotFound:
         raise HTTPException(404, "canvas not found") from None
-    except storage.StaleVersion as exc:
-        raise HTTPException(409, {
-            "reason": "stale_version", "base_version": exc.base_version, "current_version": exc.current_version,
-        }) from None
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from None
 
     canvas_live.publish_canvas_op(rec.tenant_id, canvas_id, {
-        "type": "op", "op": body.op, "layer": layer.to_dict(),
-        "added_by": "user", "version": canvas.version,
+        **event, "op": body.op, "added_by": "user", "version": canvas.version,
     })
     return _project_canvas(canvas, rec.tenant_id)
 
@@ -256,10 +260,26 @@ async def canvas_stream(
     canvas_agent_inbox.ensure_drain_running()
     try:
         await websocket.send_json({"type": "ready", "ts": time.time()})
-        while True:
-            event = await queue.get()
-            await websocket.send_json(event)
+        # Wait for the viewer leaving as well as for the next event: with events alone, a closed page on a quiet
+        # canvas stayed subscribed for good, and its inbox was polled for nobody.
+        gone = asyncio.create_task(_until_closed(websocket))
+        try:
+            while True:
+                next_event = asyncio.create_task(queue.get())
+                await asyncio.wait({gone, next_event}, return_when=asyncio.FIRST_COMPLETED)
+                if gone.done():
+                    next_event.cancel()
+                    break
+                await websocket.send_json(next_event.result())
+        finally:
+            gone.cancel()
     except Exception:  # noqa: BLE001 - client disconnect or send failure both end the loop
         pass
     finally:
         unsubscribe()
+
+
+async def _until_closed(websocket: WebSocket) -> None:
+    with contextlib.suppress(Exception):
+        while (await websocket.receive())["type"] != "websocket.disconnect":
+            pass

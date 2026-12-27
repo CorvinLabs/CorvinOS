@@ -51,6 +51,8 @@ def sessions_root(tenant_id, request):
 
 def test_canvas_draw_writes_to_a_real_non_tmp_path(tenant_id, canvases_root):
     inbox = canvases_root / "cv1" / "agent_ops_inbox.jsonl"
+    inbox.parent.mkdir(parents=True, exist_ok=True)
+    (inbox.parent / "scene.json").write_text("{}", encoding="utf-8")
     layer = {"layer_id": "l1", "type": "text", "text": "hi"}
     args = {"inbox_path": str(inbox), "op": "add_text_layer", "base_version": 3, "layer": layer}
     data = {"record": {"op": "add_text_layer", "base_version": 3, "layer": layer}}
@@ -64,6 +66,8 @@ def test_canvas_draw_writes_to_a_real_non_tmp_path(tenant_id, canvases_root):
 
 def test_canvas_draw_appends_a_second_line_without_clobbering_the_first(tenant_id, canvases_root):
     inbox = canvases_root / "cv1" / "agent_ops_inbox.jsonl"
+    inbox.parent.mkdir(parents=True, exist_ok=True)
+    (inbox.parent / "scene.json").write_text("{}", encoding="utf-8")
     for version, layer_id in ((1, "l1"), (2, "l2")):
         record = {"op": "add_text_layer", "base_version": version,
                   "layer": {"layer_id": layer_id, "type": "text", "text": "hi"}}

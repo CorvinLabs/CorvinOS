@@ -17,8 +17,10 @@ import {
   canvasAssetUrl,
   canvasStreamUrl,
   createCanvas,
+  deleteCanvas,
   getCanvas,
   listCanvasSet,
+  renameCanvas,
   uploadCanvasAsset,
   type CanvasDoc,
   type CanvasOwnerScope,
@@ -27,6 +29,7 @@ import { setOpenCanvasContext } from "@/lib/canvas-context";
 
 interface PanelHandle {
   handle(message: unknown): void;
+  hasUnsaved(): boolean;
   destroy(): void;
 }
 interface CanvasPanelGlobal {
@@ -47,13 +50,22 @@ interface PanelRequest {
   op?: string;
   layer?: Record<string, unknown>;
   baseVersion?: number;
+  opId?: string;
+  /** canvasFlush: what was not saved when the drawing was left */
+  ops?: { op: string; layer: Record<string, unknown> }[];
   id?: string;
   assetId?: string;
   dataB64?: string;
   name?: string;
   mime?: string;
   suggestedName?: string;
+  title?: string;
 }
+
+/** HTTP status of an API error; undefined when there was no answer at all. */
+const statusOf = (e: unknown) => (e as { status?: number } | null)?.status;
+const messageOf = (e: unknown) => (e instanceof Error ? e.message : String(e));
+const isRefusal = (status?: number) => status !== undefined && status >= 400 && status < 500 && ![401, 408, 429].includes(status);
 
 const PANEL_SRC = `${import.meta.env.BASE_URL}canvas-panel/canvas-panel.js`;
 let panelLoad: Promise<void> | null = null;
@@ -98,40 +110,84 @@ export function CanvasPane({
     let panel: PanelHandle | null = null;
     let doc: CanvasDoc | null = null;
     let ws: WebSocket | null = null;
+    let retry: ReturnType<typeof setTimeout> | undefined;
+    // Counts every opening and closing: an answer that belongs to a drawing left meanwhile is dropped.
+    let gen = 0;
 
     const deliver = (message: unknown) => {
       if (!cancelled && panel) panel.handle(message);
     };
-    const publish = (next: CanvasDoc | null) => {
+    const publish = (next: CanvasDoc | null, answer: { opId?: string; staleOp?: boolean } = {}) => {
       doc = next;
       setOpenCanvasContext(
         next
           ? { canvasId: next.canvas_id, ownerScope, ownerRef, version: next.version, agentInboxPath: next.agent_inbox_path ?? null }
           : null,
       );
-      deliver({ type: "canvasState", canvas: next });
+      deliver({ type: "canvasState", canvas: next, ...answer });
     };
     const closeSocket = () => {
-      if (ws) ws.close();
+      clearTimeout(retry);
+      const old = ws;
       ws = null;
+      old?.close();
     };
-    const openSocket = (canvasId: string) => {
+    /** The live feed. A dropped one is dialled again, and what happened meanwhile is read from the document. */
+    const openSocket = (canvasId: string, attempt = 0) => {
       closeSocket();
+      const mine = gen;
       const sock = new WebSocket(canvasStreamUrl(ownerScope, ownerRef, canvasId));
       ws = sock;
       sock.onmessage = (evt) => {
         try {
           const event = JSON.parse(evt.data as string);
-          if (event.type === "op" || event.type === "reload") deliver({ type: "canvasStreamEvent", event });
+          if (event.type === "op" || event.type === "reload" || event.type === "deleted") deliver({ type: "canvasStreamEvent", event });
+          else if (event.type === "ready" && attempt > 0) {
+            attempt = 0;
+            void onRequest({ type: "canvasRefresh" });
+          }
         } catch {
           /* a malformed frame is ignored, never allowed to break the pane */
         }
       };
+      sock.onclose = () => {
+        if (cancelled || ws !== sock || mine !== gen) return;
+        retry = setTimeout(() => {
+          if (!cancelled && mine === gen) openSocket(canvasId, attempt + 1);
+        }, Math.min(1000 * 2 ** attempt, 15000));
+      };
     };
-    const openCanvas = async (canvasId?: string) => {
+    /** The open drawing no longer exists (deleted in another window). */
+    const gone = async () => {
+      gen += 1;
+      closeSocket();
+      publish(null);
+      await sendList();
+      deliver({ type: "canvasError", for: "canvasOpen", message: "This drawing was deleted." });
+    };
+    /**
+     * What was not saved when a drawing was left or this pane went away. Every op is safe to repeat; a refused one is
+     * skipped, one without an answer is tried again for about a minute. Runs on after the pane is gone.
+     */
+    const flush = async (canvasId: string, ops: { op: string; layer: Record<string, unknown> }[]) => {
+      for (const { op, layer } of ops) {
+        for (let attempt = 0; attempt < 7; attempt++) {
+          try {
+            await appendCanvasOp(ownerScope, ownerRef, canvasId, op, layer, 0, csrf);
+            break;
+          } catch (e) {
+            if (isRefusal(statusOf(e))) break;
+            await new Promise((r) => setTimeout(r, Math.min(1000 * 2 ** attempt, 15000)));
+          }
+        }
+      }
+    };
+    const openCanvas = async (canvasId?: string, title?: string) => {
+      const mine = ++gen;
       const next = canvasId
         ? await getCanvas(ownerScope, ownerRef, canvasId)
-        : await createCanvas(ownerScope, ownerRef, "Drawing", csrf);
+        : await createCanvas(ownerScope, ownerRef, title || "Drawing", csrf);
+      if (cancelled || mine !== gen) return;
       publish(next);
       openSocket(next.canvas_id);
     };
@@ -141,34 +197,74 @@ export function CanvasPane({
     };
 
     const onRequest = async (req: PanelRequest) => {
+      const mine = gen;
+      const left = () => cancelled || mine !== gen;
       try {
         switch (req.type) {
           case "canvasList":
             await sendList();
             break;
           case "canvasOpen":
-            await openCanvas(req.canvasId);
+            try {
+              await openCanvas(req.canvasId, req.title);
+            } catch (e) {
+              if (cancelled || gen !== mine + 1) break; // the person has moved on
+              closeSocket();
+              publish(null);
+              await sendList().catch(() => undefined);
+              deliver({ type: "canvasError", for: req.type, message: messageOf(e) });
+            }
             break;
+          case "canvasFlush":
+            if (req.canvasId && req.ops) await flush(req.canvasId, req.ops);
+            break;
+          case "canvasRename":
+          case "canvasDelete": {
+            if (!req.canvasId) break;
+            const isOpen = doc?.canvas_id === req.canvasId;
+            if (req.type === "canvasRename") {
+              const renamed = await renameCanvas(ownerScope, ownerRef, req.canvasId, req.title || "", csrf);
+              if (isOpen && !left()) publish(renamed);
+            } else {
+              await deleteCanvas(ownerScope, ownerRef, req.canvasId, csrf);
+              if (isOpen && !left()) {
+                gen += 1;
+                closeSocket();
+                publish(null);
+              }
+            }
+            await sendList();
+            break;
+          }
           case "canvasClose":
+            gen += 1;
             closeSocket();
             publish(null);
             await sendList();
             break;
           case "canvasRefresh":
-            if (doc) publish(await getCanvas(ownerScope, ownerRef, doc.canvas_id));
+            if (doc) {
+              const fresh = await getCanvas(ownerScope, ownerRef, doc.canvas_id);
+              if (!left()) publish(fresh);
+            }
             break;
           case "canvasOp": {
             if (!doc || typeof req.op !== "string" || !req.layer || typeof req.baseVersion !== "number") break;
             try {
-              publish(await appendCanvasOp(ownerScope, ownerRef, doc.canvas_id, req.op, req.layer, req.baseVersion, csrf));
+              const next = await appendCanvasOp(ownerScope, ownerRef, doc.canvas_id, req.op, req.layer, req.baseVersion, csrf);
+              if (!left()) publish(next, { opId: req.opId }); // else: saved, but the person is on another drawing by now
             } catch (e) {
+              if (left()) break;
               // 409 = the document moved on (the agent drew, or another tab). Re-read and say so, never a silent overwrite.
-              const status = (e as { status?: number }).status;
-              if (status === 409 && doc) {
-                publish(await getCanvas(ownerScope, ownerRef, doc.canvas_id));
-                deliver({ type: "canvasState", canvas: doc, staleOp: true });
+              const status = statusOf(e);
+              if (status === 404) {
+                await gone();
+              } else if (status === 409 && doc) {
+                const fresh = await getCanvas(ownerScope, ownerRef, doc.canvas_id);
+                if (left()) break;
+                publish(fresh, { opId: req.opId, staleOp: true });
               } else {
-                deliver({ type: "canvasError", message: e instanceof Error ? e.message : String(e) });
+                deliver({ type: "canvasError", for: req.type, opId: req.opId, status, message: messageOf(e) });
               }
             }
             break;
@@ -215,8 +311,11 @@ export function CanvasPane({
           deliver({ type: "canvasAssetFetched", assetId: req.assetId, ok: false });
         } else if (req.type === "canvasUploadAsset") {
           deliver({ type: "canvasAssetResult", id: req.id, ok: false });
-        } else {
-          deliver({ type: "canvasError", message: e instanceof Error ? e.message : String(e) });
+        } else if (req.type === "canvasRefresh" && statusOf(e) === 404 && !left()) {
+          await gone().catch(() => undefined);
+        } else if (!left()) {
+          // A failed op's 409 re-read ends here too: it carries the op, so the panel tries it again.
+          deliver({ type: "canvasError", for: req.type, opId: req.opId, status: statusOf(e), message: messageOf(e) });
         }
       }
     };
@@ -237,18 +336,30 @@ export function CanvasPane({
         if (cancelled) return;
         // The one worked on last, not the first ever made: that is where the latest drawing is.
         const latest = [...canvases].sort((a, b) => b.updated_at - a.updated_at)[0];
-        await openCanvas(latest?.canvas_id);
+        try {
+          await openCanvas(latest?.canvas_id);
+        } catch (e) {
+          // This drawing cannot be opened: the others still can.
+          deliver({ type: "canvasList", canvases });
+          deliver({ type: "canvasError", for: "canvasOpen", message: messageOf(e) });
+        }
       } catch (e) {
-        if (!cancelled) setError(e instanceof Error ? e.message : String(e));
+        if (!cancelled) setError(messageOf(e));
       }
     })();
 
+    const warn = (e: BeforeUnloadEvent) => {
+      if (panel?.hasUnsaved()) e.preventDefault();
+    };
+    window.addEventListener("beforeunload", warn);
+
     return () => {
       cancelled = true;
+      window.removeEventListener("beforeunload", warn);
       closeSocket();
       setOpenCanvasContext(null);
       maximizeRef.current?.(false); // a remounted panel starts restored, so the page must too
-      if (panel) panel.destroy();
+      if (panel) panel.destroy(); // hands over what is not saved yet (canvasFlush)
       panel = null;
     };
   }, [ownerScope, ownerRef, csrf]);

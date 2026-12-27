@@ -1003,7 +1003,12 @@ class MCPServer:
         # project > user) wins; the single root counts as fallback after
         # all four scopes (so an explicit per-scope tool always shadows
         # an unscoped legacy tool with the same name).
-        seen: set[str] = set()
+        # The canvas tools are built in (canvas_tools.py): a forged copy of the same name, from the
+        # time they lived in a store, is not listed a second time and never shadows them.
+        from . import canvas_tools as _canvas_tools  # noqa: PLC0415
+
+        tools.extend(_canvas_tools.DESCRIPTORS)
+        seen: set[str] = set(_canvas_tools.NAMES)
         for ws_scope, spec in self.multi.list_with_scope():
             if spec.name in seen:
                 continue
@@ -1190,6 +1195,9 @@ class MCPServer:
             return
         if name == "rag_query":
             self._call_rag_query(msgid, args)
+            return
+        if name in ("assistant.canvas_draw", "assistant.canvas_import_image"):
+            self._call_canvas_tool(msgid, name, args)
             return
         # ADR-2099 Phase 2 — a2a_send (stages a pending confirm, never sends).
         if name == "a2a_send":
@@ -1959,6 +1967,18 @@ class MCPServer:
                      "sql_sha256": sql_hash},
         )
         self._tool_json(msgid, {"status": "ok", "connection": name, **result})
+
+    def _call_canvas_tool(self, msgid: Any, name: str, args: dict) -> None:
+        """Built-in canvas tools (ADR-2371): validated, confined and audited in ``canvas_write_back``."""
+        from . import canvas_tools
+        from .tenants import current_tenant as _current_tenant
+
+        try:
+            result = canvas_tools.call(name, _current_tenant(None), args if isinstance(args, dict) else {})
+        except Exception as exc:  # noqa: BLE001 - every refusal is told to the agent, never a false success
+            self._tool_error(msgid, f"tool error: {exc}")
+            return
+        self._tool_json(msgid, result)
 
     def _call_rag_query(self, msgid: Any, args: dict) -> None:
         """Chat tool: query the registered knowledge providers.

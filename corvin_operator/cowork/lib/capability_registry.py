@@ -260,6 +260,16 @@ CAPABILITIES: tuple[Capability, ...] = (
         service_fn="operator.bridges.shared.rag_service.run_query",
     ),
     Capability(
+        id="canvas.draw",
+        domain="Paint (shared canvas)",
+        status="wired",
+        one_liner="Draw on the canvas the user has open (Paint, a chat's canvas, the VS Code side chat): shapes, freehand, fill, shadow, text, images, layers. Only when the message carries a [Canvas open: ...] hint.",
+        persona_flag="forge_enabled",
+        mcp_server="forge.mcp_server",
+        tool_names=("mcp__forge__assistant.canvas_draw", "mcp__forge__assistant.canvas_import_image"),
+        service_fn="operator.forge.forge.canvas_tools.call",
+    ),
+    Capability(
         id="a2a.peers",
         domain="A2A (instance-to-instance)",
         status="planned",

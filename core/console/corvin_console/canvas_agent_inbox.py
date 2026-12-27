@@ -28,7 +28,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import time
+from pathlib import Path
 
 from core.canvas import storage
 from core.canvas.models import Layer
@@ -39,10 +39,11 @@ from . import canvas_live
 logger = logging.getLogger(__name__)
 
 INBOX_FILE = "agent_ops_inbox.jsonl"
+OFFSET_FILE = "agent_ops_inbox.offset"
 _POLL_INTERVAL_S = 0.75
 
 _drain_task: asyncio.Task | None = None
-_offsets: dict[str, int] = {}
+_progress: dict[str, _Progress] = {}
 
 
 def ensure_drain_running() -> None:
@@ -62,85 +63,105 @@ def inbox_path_for(ref: canvas_live.CanvasRef) -> str:
     return str(canvas_dir / INBOX_FILE)
 
 
-def _read_new_lines(path: str, key: str) -> list[dict]:
-    """Blocking file read — call via ``asyncio.to_thread``. Returns parsed
-    JSON lines appended since the last call for this *key*, skipping any
-    line that fails to parse (a torn write mid-append) rather than raising."""
-    import os
+def _offset_path(ref: canvas_live.CanvasRef) -> Path:
+    return Path(inbox_path_for(ref)).with_name(OFFSET_FILE)
 
-    if not os.path.exists(path):
-        return []
-    offset = _offsets.get(key, 0)
-    with open(path, "rb") as f:
-        f.seek(offset)
-        chunk = f.read()
-    # Consume complete lines only: a line still being appended stays for the next round
-    # instead of being read torn and lost.
-    chunk = chunk[: chunk.rfind(b"\n") + 1]
-    _offsets[key] = offset + len(chunk)
-    lines = []
-    for raw in chunk.decode("utf-8", errors="replace").splitlines():
-        raw = raw.strip()
-        if not raw:
-            continue
+
+class _Progress:
+    """How far one canvas's inbox has been applied. The position survives a restart in ``OFFSET_FILE``;
+    the set of applied ops (from the ops log, read once per process) covers the gap between applying an
+    op and noting the new position, and inboxes from before the position was kept."""
+
+    def __init__(self, ref: canvas_live.CanvasRef) -> None:
+        self.offset = 0
+        self.waiting = False        # an op could not be saved; logged once, not every round
         try:
-            lines.append(json.loads(raw))
-        except json.JSONDecodeError:
-            logger.warning("canvas agent inbox: dropped unparseable line in %s", path)
-    return lines
+            self.offset = max(0, int(_offset_path(ref).read_text(encoding="utf-8").strip() or 0))
+        except (OSError, ValueError):
+            pass
+        self.applied: set[str] = set()
+        log = Path(inbox_path_for(ref)).with_name(storage.OPS_LOG_FILE)
+        if log.exists():
+            with open(log, encoding="utf-8", errors="replace") as f:
+                for line in f:
+                    try:
+                        self.applied.add(_op_key(json.loads(line)))
+                    except (ValueError, AttributeError, TypeError):
+                        continue
+
+
+def _op_key(record: dict) -> str:
+    """What makes two deliveries the same op: its id, else (entries without one) its content."""
+    if record.get("op_id"):
+        return f"id:{record['op_id']}"
+    layer = record.get("payload") if "payload" in record else record.get("layer")
+    if str(record.get("op", "")).startswith("add_"):
+        return f"add:{(layer or {}).get('layer_id')}"
+    return f"{record.get('op')}:{json.dumps(layer, sort_keys=True)}"
 
 
 def _drain_one(ref: canvas_live.CanvasRef) -> None:
+    """Apply everything new in one inbox. Blocking - call via ``asyncio.to_thread``.
+
+    A line that can never work costs exactly that line. Anything else (the audit chain or the disk is not
+    writable just now) keeps the op and everything after it for the next round: the agent was told it is drawn.
+    """
     key = canvas_live._key(ref.tenant_id, ref.canvas_id)  # noqa: SLF001 - same-package helper
-    path = inbox_path_for(ref)
-    for entry in _read_new_lines(path, key):
-        if entry.get("op") in storage.MUTATION_OPS:
-            _drain_mutation(ref, entry)
-            continue
+    path = Path(inbox_path_for(ref))
+    if not path.exists():
+        _progress.pop(key, None)
+        return
+    progress = _progress.get(key)
+    if progress is None:
+        progress = _progress[key] = _Progress(ref)
+    if path.stat().st_size <= progress.offset:
+        return
+    with open(path, "rb") as f:
+        f.seek(progress.offset)
+        chunk = f.read()
+    # Complete lines only: one still being appended stays for the next round instead of being read torn.
+    for raw in chunk[: chunk.rfind(b"\n") + 1].splitlines(keepends=True):
+        if raw.strip():
+            try:
+                _apply_entry(ref, json.loads(raw.decode("utf-8")), progress)
+            except storage.CanvasNotFound:
+                return
+            except storage.StaleVersion:
+                logger.info("canvas agent inbox: dropped stale op for canvas %s", ref.canvas_id)
+            except (ValueError, KeyError, TypeError, AttributeError, RecursionError) as exc:
+                # The type only: the message may quote the drawing.
+                logger.warning("canvas agent inbox: dropped an op for canvas %s (%s)", ref.canvas_id, type(exc).__name__)
+            except Exception as exc:  # noqa: BLE001 - temporary: nothing was stored, try again next round
+                if not progress.waiting:
+                    logger.warning("canvas agent inbox: canvas %s cannot be saved now (%s), trying again", ref.canvas_id, type(exc).__name__)
+                progress.waiting = True
+                return
+        progress.waiting = False
+        progress.offset += len(raw)
+        _offset_path(ref).write_text(str(progress.offset), encoding="utf-8")
+
+
+def _apply_entry(ref: canvas_live.CanvasRef, entry: dict, progress: _Progress) -> None:
+    op, op_key = entry["op"], _op_key(entry)
+    if op_key in progress.applied:
+        return
+    common = dict(op=op, added_by="agent", base_version=entry["base_version"],
+                  rebase=entry.get("rebase") is True, op_id=entry.get("op_id"))
+    where = (ref.tenant_id, ref.owner_scope, ref.owner_ref, ref.canvas_id)
+    if op in storage.AGENT_MUTATION_OPS:
+        canvas = storage.apply_mutation(*where, payload=entry.get("layer"), **common)
+        event = {"type": "reload", "op": op, "added_by": "agent", "version": canvas.version}
+    else:
+        # Tagged agent whatever the line claims: which file it came from is the trust boundary.
+        layer = Layer.from_input(entry["layer"], added_by="agent")
         try:
-            raw = dict(entry["layer"])
-            raw.setdefault("created_at", time.time())
-            layer = Layer.from_dict({**raw, "added_by": "agent"})
-            canvas = storage.append_op(
-                ref.tenant_id, ref.owner_scope, ref.owner_ref, ref.canvas_id,
-                op=entry["op"], layer=layer, added_by="agent", base_version=entry["base_version"],
-                rebase=entry.get("rebase") is True,
-            )
+            canvas = storage.append_op(*where, layer=layer, **common)
         except storage.DuplicateLayer:
-            continue
-        except storage.StaleVersion:
-            logger.info("canvas agent inbox: dropped stale op for canvas %s", ref.canvas_id)
-            continue
-        except (KeyError, TypeError, ValueError):
-            logger.warning("canvas agent inbox: dropped malformed op for canvas %s", ref.canvas_id)
-            continue
-        canvas_live.publish_canvas_op(ref.tenant_id, ref.canvas_id, {
-            "type": "op", "op": entry["op"], "layer": layer.to_dict(),
-            "added_by": "agent", "version": canvas.version,
-        })
-
-
-def _drain_mutation(ref: canvas_live.CanvasRef, entry: dict) -> None:
-    """Remove / merge / update ops from the agent. Same single writer (``apply_mutation``,
-    which holds the canvas flock and checks ``base_version``), tagged ``agent`` regardless of
-    what the line claims. Broadcast as a ``reload`` so every viewer re-reads the document."""
-    try:
-        canvas = storage.apply_mutation(
-            ref.tenant_id, ref.owner_scope, ref.owner_ref, ref.canvas_id,
-            op=entry["op"], payload=entry.get("layer") or {}, added_by="agent",
-            base_version=entry["base_version"], rebase=entry.get("rebase") is True,
-        )
-    except storage.DuplicateLayer:
-        return
-    except storage.StaleVersion:
-        logger.info("canvas agent inbox: dropped stale mutation for canvas %s", ref.canvas_id)
-        return
-    except (KeyError, TypeError, ValueError):
-        logger.warning("canvas agent inbox: dropped malformed mutation for canvas %s", ref.canvas_id)
-        return
-    canvas_live.publish_canvas_op(ref.tenant_id, ref.canvas_id, {
-        "type": "reload", "op": entry["op"], "added_by": "agent", "version": canvas.version,
-    })
+            return
+        event = {"type": "op", "op": op, "layer": canvas.layers[-1].to_dict(), "added_by": "agent",
+                 "version": canvas.version}
+    progress.applied.add(op_key)
+    canvas_live.publish_canvas_op(ref.tenant_id, ref.canvas_id, event)
 
 
 async def _drain_loop() -> None:

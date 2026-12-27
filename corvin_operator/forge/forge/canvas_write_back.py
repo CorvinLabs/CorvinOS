@@ -59,6 +59,9 @@ BOARD_SKETCH = "assistant.board_sketch"
 AGENT_OPS_INBOX_NAME = "agent_ops_inbox.jsonl"
 AGENT_BOARD_INBOX_NAME = "agent_board_inbox.jsonl"
 
+_IMAGE_SUFFIXES = frozenset({".png", ".jpg", ".jpeg", ".webp"})
+_MAX_IMAGE_BYTES = 10 * 1024 * 1024  # the same ceiling as the console's upload route
+
 
 class PrivilegedWriteError(ValueError):
     """The target path failed this module's own confinement check, or the write itself failed.
@@ -92,34 +95,26 @@ def _confine(path_str: Any, *, root: Path, required_name: str | None = None) -> 
 
 
 def _check_canvas_record(record: dict) -> None:
-    """Refuse an op the console drain would drop, so the agent hears about it. The drain only
-    logs a malformed line; without this check a wrong field looks like a successful drawing."""
-    from core.canvas.models import Layer
+    """Refuse an op the console drain would drop, so the agent hears about it: the same checks, before
+    the op is queued."""
+    from core.canvas import storage
+    from core.canvas.models import check_layer_input
 
-    op = record.get("op")
-    layer = record.get("layer")
-    if not isinstance(layer, dict) or not isinstance(record.get("base_version"), int):
-        raise PrivilegedWriteError("op record needs an object 'layer' and an integer 'base_version'")
-    if op in ("remove_layers", "merge_layers"):
-        if not isinstance(layer.get("source_ids"), list) or not layer["source_ids"]:
-            raise PrivilegedWriteError(f"{op} needs layer.source_ids (non-empty list of layer ids)")
-    elif op == "update_layer":
-        if not layer.get("layer_id"):
-            raise PrivilegedWriteError("update_layer needs layer.layer_id")
-    elif op in ("add_stroke_layer", "add_text_layer", "add_image_layer"):
-        try:
-            parsed = Layer.from_dict({"created_at": 0, **layer, "added_by": "agent"})
-        except (KeyError, TypeError, ValueError) as exc:
-            raise PrivilegedWriteError(
-                f"malformed layer: {exc!r} (layer_id, type and, per stroke, points/color/width are required)"
-            ) from exc
-        expected = {"add_stroke_layer": "stroke_group", "add_text_layer": "text", "add_image_layer": "image"}[op]
-        if parsed.type != expected:
-            raise PrivilegedWriteError(f"{op} needs layer.type = {expected!r}, got {parsed.type!r}")
-        if expected == "stroke_group" and not parsed.strokes:
-            raise PrivilegedWriteError("add_stroke_layer needs at least one stroke")
-    else:
-        raise PrivilegedWriteError(f"unknown canvas op: {op!r}")
+    op, layer = record.get("op"), record.get("layer")
+    if isinstance(record.get("base_version"), bool) or not isinstance(record.get("base_version"), int):
+        raise PrivilegedWriteError("base_version must be an integer")
+    expected = {"add_stroke_layer": "stroke_group", "add_text_layer": "text", "add_image_layer": "image"}.get(op)
+    if expected is None and op not in storage.AGENT_MUTATION_OPS:
+        raise PrivilegedWriteError("unknown canvas op")
+    try:
+        if expected is None:
+            storage.check_mutation_input(op, layer)
+            return
+        check_layer_input(layer)
+    except ValueError as exc:
+        raise PrivilegedWriteError(str(exc)) from None
+    if layer["type"] != expected:
+        raise PrivilegedWriteError(f"{op} needs layer.type = {expected!r}")
 
 
 def _apply_canvas_draw(tenant_id: str, args: dict, data: dict) -> dict:
@@ -128,7 +123,8 @@ def _apply_canvas_draw(tenant_id: str, args: dict, data: dict) -> dict:
         raise PrivilegedWriteError("assistant.canvas_draw returned no 'record' to write")
     target = _confine(args.get("inbox_path"), root=_tenant_canvases_root(tenant_id), required_name=AGENT_OPS_INBOX_NAME)
     _check_canvas_record(record)
-    target.parent.mkdir(parents=True, exist_ok=True)
+    if not (target.parent / "scene.json").is_file():
+        raise PrivilegedWriteError("this canvas no longer exists: the person has deleted it or opened another one")
     with open(target, "a", encoding="utf-8") as f:
         f.write(json.dumps(record, ensure_ascii=False) + "\n")
     _audit_canvas("canvas.agent_tool_write_applied", tenant_id=tenant_id, tool=CANVAS_DRAW, path=str(target))
@@ -149,9 +145,19 @@ def _apply_canvas_import_image(tenant_id: str, args: dict, data: dict) -> dict:
     dst = _confine(args.get("dest_asset_path"), root=_tenant_canvases_root(tenant_id))
     if dst.parent.name != "assets":
         raise PrivilegedWriteError(f"dest_asset_path must be inside an 'assets' directory, got {dst.parent!s}")
+    # The console serves an asset by its alphanumeric id: any other name could never be shown.
+    if not dst.stem.isalnum() or dst.suffix.lower() not in _IMAGE_SUFFIXES:
+        raise PrivilegedWriteError("dest_asset_path must be named <letters and digits>.png|jpg|jpeg|webp")
     if not src.is_file():
         raise PrivilegedWriteError(f"source_image_path does not exist or is not a file: {src}")
+    if src.stat().st_size > _MAX_IMAGE_BYTES:
+        raise PrivilegedWriteError(f"the image is larger than {_MAX_IMAGE_BYTES // (1024 * 1024)} MiB")
     raw = src.read_bytes()
+    # The source may be any file of this tenant, so prove it IS an image: a secret or a log must not
+    # become a canvas asset the console serves.
+    if not (raw.startswith(b"\x89PNG\r\n\x1a\n") or raw.startswith(b"\xff\xd8\xff")
+            or (raw[:4] == b"RIFF" and raw[8:12] == b"WEBP")):
+        raise PrivilegedWriteError("source_image_path is not a PNG, JPEG or WebP image")
     dst.parent.mkdir(parents=True, exist_ok=True)
     dst.write_bytes(raw)
     _audit_canvas("canvas.agent_tool_write_applied", tenant_id=tenant_id, tool=CANVAS_IMPORT_IMAGE, path=str(dst))
@@ -223,5 +229,6 @@ def apply_privileged_write(tool_name: str, tenant_id: str, args: dict, data: dic
         return handler(tenant_id, args, data if isinstance(data, dict) else {})
     except Exception as exc:
         if tool_name in _AUDITED_TOOLS:
-            _audit_canvas("canvas.agent_tool_write_denied", tenant_id=tenant_id, tool=tool_name, error=str(exc)[:500])
+            # The type only: a message can quote what was drawn or a path, and the chain is permanent.
+            _audit_canvas("canvas.agent_tool_write_denied", tenant_id=tenant_id, tool=tool_name, error=type(exc).__name__)
         raise

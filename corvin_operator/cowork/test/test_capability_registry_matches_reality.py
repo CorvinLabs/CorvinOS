@@ -49,6 +49,7 @@ def expect(cond: bool, label: str, detail: str = "") -> None:
 # pin an exact file:line.
 _SUBSYSTEM_ROOTS: dict[str, tuple[str, ...]] = {
     "forge.": ("corvin_operator/forge",),
+    "canvas.": ("corvin_operator/forge",),
     "data.": ("corvin_operator/forge", "core/compute"),
     # ADR-0190 M6 — compute.delegation_loop's tool (acs_delegate) is
     # registered in core/orchestration, NOT operator/forge or core/compute.

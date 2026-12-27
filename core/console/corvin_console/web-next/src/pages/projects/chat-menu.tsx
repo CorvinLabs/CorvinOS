@@ -20,7 +20,12 @@ import { explain } from "./wizard";
 
 const attachKey = (sid: string) => ["projects", "chat-attachment", sid] as const;
 
-export function ProjectMenu({ sid, streaming }: { sid: string; streaming: boolean }) {
+export function ProjectMenu({ sid, streaming, placement = "below" }: {
+  sid: string;
+  streaming: boolean;
+  /** Where the menu opens: "above" when the button sits beside an input at the bottom of the page. */
+  placement?: "below" | "above";
+}) {
   const { session } = useAuth();
   const csrf = session?.csrf_token ?? "";
   const qc = useQueryClient();
@@ -114,7 +119,8 @@ export function ProjectMenu({ sid, streaming }: { sid: string; streaming: boolea
 
       {open && (
         <div role="dialog" aria-label="Project for this chat" data-testid="project-menu-panel"
-          className="fixed inset-x-2 top-14 z-40 max-h-[75vh] space-y-2 overflow-auto rounded-lg border border-border bg-popover p-2 text-sm shadow-lg sm:absolute sm:inset-x-auto sm:right-0 sm:top-full sm:mt-1 sm:w-[22rem]">
+          className={`fixed inset-x-2 z-40 space-y-2 overflow-auto rounded-lg border border-border bg-popover p-2 text-sm shadow-lg sm:absolute sm:inset-x-auto sm:w-[22rem] ${
+            placement === "above" ? "bottom-20 max-h-[45vh] lg:max-h-[65vh] sm:bottom-full sm:left-0 sm:mb-1" : "top-14 max-h-[75vh] sm:right-0 sm:top-full sm:mt-1"}`}>
           <p className="px-1 text-xs text-muted-foreground">Project for this chat</p>
           {att.data?.withheld && (
             <p role="status" className="rounded border border-amber-600/40 p-2 text-xs" data-testid="project-menu-withheld">

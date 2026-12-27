@@ -27,7 +27,8 @@ from test_admin_route import _sandbox  # noqa: E402
 class CanvasRoutesE2E(unittest.TestCase):
     def test_create_list_get_and_op_roundtrip_over_http(self):
         with tempfile.TemporaryDirectory() as tmp:
-            with _sandbox(Path(tmp)) as (client, _csrf, _home, _clients):
+            with _sandbox(Path(tmp)) as (client, csrf, _home, _clients):
+                client.headers["X-CSRF-Token"] = csrf
                 created = client.post(
                     "/v1/console/canvas/sets/chat/chat-e2e-1", json={"title": "My drawing"},
                 )
@@ -61,19 +62,18 @@ class CanvasRoutesE2E(unittest.TestCase):
                 self.assertEqual(len(updated["layers"]), 1)
                 self.assertEqual(updated["layers"][0]["added_by"], "user")
 
-                stale_resp = client.post(
+                # drawn against an old version: somebody else drew meanwhile - it lands on top, nothing is lost
+                late = client.post(
                     f"/v1/console/canvas/chat/chat-e2e-1/{canvas_id}/ops",
                     json={
                         "op": "add_text_layer",
-                        "layer": {
-                            "layer_id": "l2", "type": "text", "created_at": 0.0,
-                            "text": "late", "x": 0.0, "y": 0.0,
-                        },
+                        "layer": {"layer_id": "l2", "type": "text", "text": "late", "x": 0.0, "y": 0.0},
                         "base_version": 0,
                     },
                 )
-                self.assertEqual(stale_resp.status_code, 409)
-                self.assertEqual(stale_resp.json()["detail"]["reason"], "stale_version")
+                self.assertEqual(late.status_code, 200, late.text)
+                self.assertEqual([layer["layer_id"] for layer in late.json()["layers"]], ["l1", "l2"])
+                self.assertIn("restore_layers", late.json()["ops"])
 
                 deleted = client.delete(f"/v1/console/canvas/chat/chat-e2e-1/{canvas_id}")
                 self.assertEqual(deleted.status_code, 200)
@@ -86,7 +86,8 @@ class CanvasRoutesE2E(unittest.TestCase):
         response now carries it, derived through `canvas_agent_inbox.inbox_path_for`, the one
         place that already resolves it correctly."""
         with tempfile.TemporaryDirectory() as tmp:
-            with _sandbox(Path(tmp)) as (client, _csrf, _home, _clients):
+            with _sandbox(Path(tmp)) as (client, csrf, _home, _clients):
+                client.headers["X-CSRF-Token"] = csrf
                 created = client.post(
                     "/v1/console/canvas/sets/chat/chat-e2e-3", json={"title": "Agent-aware"},
                 )
@@ -104,7 +105,8 @@ class CanvasRoutesE2E(unittest.TestCase):
 
     def test_ws_viewer_sees_the_live_broadcast_of_an_op(self):
         with tempfile.TemporaryDirectory() as tmp:
-            with _sandbox(Path(tmp)) as (client, _csrf, _home, _clients):
+            with _sandbox(Path(tmp)) as (client, csrf, _home, _clients):
+                client.headers["X-CSRF-Token"] = csrf
                 created = client.post(
                     "/v1/console/canvas/sets/chat/chat-e2e-2", json={"title": "Shared"},
                 )
@@ -135,6 +137,53 @@ class CanvasRoutesE2E(unittest.TestCase):
                     self.assertEqual(broadcast["added_by"], "user")
                     self.assertEqual(broadcast["version"], 1)
                     self.assertEqual(broadcast["layer"]["asset_ref"], "asset-xyz")
+
+    def test_every_change_needs_the_csrf_token(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with _sandbox(Path(tmp)) as (client, csrf, _home, _clients):
+                base = "/v1/console/canvas"
+                self.assertEqual(client.post(f"{base}/sets/chat/s", json={"title": "x"}).status_code, 403)
+                cid = client.post(f"{base}/sets/chat/s", json={"title": "x"}, headers={"X-CSRF-Token": csrf}).json()["canvas_id"]
+                url = f"{base}/chat/s/{cid}"
+                self.assertEqual(client.patch(url, json={"title": "y"}).status_code, 403)
+                self.assertEqual(client.post(f"{url}/ops", json={"op": "remove_layers", "layer": {}, "base_version": 0}).status_code, 403)
+                self.assertEqual(client.post(f"{url}/assets", files={"file": ("a.png", b"x", "image/png")}).status_code, 403)
+                self.assertEqual(client.delete(url).status_code, 403)
+                self.assertEqual(client.get(url).status_code, 200)
+
+    def test_an_upload_must_be_an_image_and_ids_must_be_well_formed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with _sandbox(Path(tmp)) as (client, csrf, _home, _clients):
+                client.headers["X-CSRF-Token"] = csrf
+                base = "/v1/console/canvas"
+                cid = client.post(f"{base}/sets/chat/s", json={"title": "x" * 5000}).json()["canvas_id"]
+                self.assertEqual(len(client.get(f"{base}/chat/s/{cid}").json()["title"]), 200)
+                html = client.post(f"{base}/chat/s/{cid}/assets", files={"file": ("a.png", b"<html>", "image/png")})
+                self.assertEqual(html.status_code, 415)
+                png = client.post(f"{base}/chat/s/{cid}/assets",
+                                  files={"file": ("a.png", b"\x89PNG\r\n\x1a\n" + b"0" * 20, "image/png")})
+                self.assertEqual(png.status_code, 200, png.text)
+                self.assertEqual(client.get(f"{base}/sets/chat/..%20x").status_code, 400)
+                bad = client.post(f"{base}/chat/s/{cid}/ops", json={
+                    "op": "update_layer", "layer": {"layer_id": "t", "x": None}, "base_version": 0})
+                self.assertEqual(bad.status_code, 400)
+
+    def test_a_viewer_that_leaves_is_no_longer_subscribed(self):
+        import time
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with _sandbox(Path(tmp)) as (client, csrf, _home, _clients):
+                from corvin_console import canvas_live      # the sandbox loads the console afresh
+
+                client.headers["X-CSRF-Token"] = csrf
+                cid = client.post("/v1/console/canvas/sets/chat/s", json={"title": "x"}).json()["canvas_id"]
+                with client.websocket_connect(f"/v1/console/canvas/chat/s/{cid}/stream") as ws:
+                    ws.receive_json()
+                    self.assertTrue([r for r in canvas_live.active_canvas_refs() if r.canvas_id == cid])
+                deadline = time.time() + 5
+                while time.time() < deadline and any(r.canvas_id == cid for r in canvas_live.active_canvas_refs()):
+                    time.sleep(0.05)
+                self.assertFalse([r for r in canvas_live.active_canvas_refs() if r.canvas_id == cid])
 
 
 if __name__ == "__main__":

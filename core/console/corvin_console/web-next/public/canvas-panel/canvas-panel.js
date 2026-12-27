@@ -16,12 +16,22 @@
 //   remove_layers    layer = { source_ids: [...] }
 //   merge_layers     layer = { layer_id, source_ids: [...], group? }   (stroke layers only; one layer comes out)
 //   update_layer     layer = { layer_id, <any of group, opacity, shadow, style, text, font, x, y, w, h> }
-// The panel sends ONE op at a time and waits for the host's canvasState before the next (each op needs the version the
-// previous one produced), so a multi-layer change can never race itself into a stale-version refusal.
+//   restore_layers   layer = { remove_ids?: [...], layers?: [{ index, layer }] }   (undo)
+// Further requests: canvasRename { canvasId, title }, canvasDelete { canvasId }; the host answers with a new canvasList and,
+// when the open drawing was renamed, its canvasState.
+// The panel sends ONE op at a time and waits for the host's answer before the next: a canvasState or canvasError that carries the
+// op's `opId`. canvasError { message, for: <request type>, opId?, status? }: `status` is the HTTP status, absent when there was no
+// answer at all. Only a 4xx is a refusal; after anything else the op is kept and sent again (every op is safe to repeat).
+// canvasFlush { canvasId, ops: [{ op, layer }] }: what was not saved when the drawing was left or the panel removed. The host
+// stores it for THAT canvas, in order, without an answer. A host answers for the canvas that is open
+// when the answer arrives, never for one the person has left. `canvas.ops` lists what the server can store; without it (an older
+// CorvinOS) only strokes, plain text and images are offered, because everything else would be lost on saving.
 (function (root) {
   "use strict";
 
   const CW = 960, CH = 600, BG = "#ffffff", MAX_ZOOM = 3, MAX_BTN_ROOM = 42, ROUND_RADIUS = 10, GRID = 40;
+  const CHANGED_SINCE = "Somebody changed this since, so it stays as it is.";
+  const MAX_TEXT = 5000;        // characters of one text layer; the server refuses more
   const SHAPES = ["rect", "round-rect", "diamond", "ellipse", "triangle", "star", "hexagon", "line", "arrow"];
   const TOOLS = ["select", "pen", "eraser", ...SHAPES, "text"];
   const LABEL = {
@@ -109,6 +119,8 @@ font-family:var(--vscode-font-family,"Segoe UI",system-ui,sans-serif);font-size:
 .canvas-maximize svg{width:22px;height:22px}
 .canvas-text-editor{position:absolute;z-index:6;border:1px dashed var(--cp-accent);background:transparent;outline:none;resize:none;overflow:hidden;white-space:pre;padding:0;margin:0;min-width:40px;min-height:1em}
 .canvas-status{font-size:12px;padding:2px 8px;min-height:18px;opacity:.85;background:var(--cp-surface);border-top:1px solid var(--cp-border)}
+.canvas-status[hidden]{display:none}
+.canvas-status button{margin-left:6px;font:inherit;cursor:pointer;color:inherit;background:transparent;border:1px solid currentColor;border-radius:4px;padding:0 6px}
 .canvas-status.error{color:var(--vscode-errorForeground,#f85149)}
 .canvas-layers{width:200px;flex:0 0 auto;overflow-y:auto;background:var(--cp-surface);border-left:1px solid var(--cp-border);font-size:13px;padding:0}
 .canvas-layers-title{font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.04em;padding:6px 8px 4px}
@@ -130,6 +142,24 @@ font-family:var(--vscode-font-family,"Segoe UI",system-ui,sans-serif);font-size:
 .canvas-panel .canvas-picker-open{background:none;border:0;color:var(--vscode-textLink-foreground,#4daafc);cursor:pointer;flex:1;text-align:left}
 .canvas-empty{font-size:12px;padding:6px 8px;opacity:.7}
 .muted{opacity:.7}
+.canvas-panel [hidden]{display:none!important}
+.canvas-title{margin-left:auto;padding:0 10px;opacity:.75;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:40%}
+.canvas-row-btn{background:none;border:0;border-radius:3px;padding:1px 6px;cursor:pointer;font-size:12px}
+.canvas-row-btn:hover{background:var(--cp-hover)}
+.canvas-row-btn.danger{color:var(--vscode-errorForeground,#f85149)}
+.canvas-name-input{height:22px;flex:1;min-width:80px;background:var(--vscode-input-background,var(--cp-input));color:var(--cp-fg);border:1px solid var(--cp-accent);border-radius:2px;padding:0 6px}
+.canvas-panel.narrow .canvas-body{flex-direction:column}
+.canvas-panel.narrow .canvas-stage{padding-right:42px;box-sizing:border-box}
+.canvas-panel.narrow .canvas-layers{width:auto!important;max-height:92px;border-left:0;border-top:1px solid var(--cp-border)}
+.canvas-panel.narrow .canvas-image span,.canvas-panel.narrow .canvas-save span,.canvas-panel.narrow .canvas-close span{display:none}
+html[data-ide-theme] .canvas-panel,html[data-theme="light"] .canvas-panel{
+--cp-bg:hsl(var(--muted));--cp-surface:hsl(var(--card));--cp-fg:hsl(var(--foreground));--cp-border:hsl(var(--border));
+--cp-accent:hsl(var(--primary));--cp-hover:hsl(var(--foreground)/.1);--cp-input:hsl(var(--background));--cp-input-border:hsl(var(--border));
+--cp-btn:hsl(var(--primary));--cp-btn-fg:hsl(var(--primary-foreground));--cp-btn-hover:hsl(var(--primary)/.88);
+--cp-sel:hsl(var(--primary)/.22);--cp-sel-fg:hsl(var(--foreground))}
+html[data-ide-theme] .canvas-dropdown,html[data-theme="light"] .canvas-dropdown{background:hsl(var(--popover));color:hsl(var(--popover-foreground));border-color:hsl(var(--border))}
+html[data-ide-theme] .canvas-group-head:hover,html[data-ide-theme] .canvas-layer-row:not(.selected):hover,html[data-ide-theme] .canvas-picker-row:hover,
+html[data-theme="light"] .canvas-group-head:hover,html[data-theme="light"] .canvas-layer-row:not(.selected):hover,html[data-theme="light"] .canvas-picker-row:hover{background:var(--cp-hover)}
 `;
   function ensureStyles(doc) {
     if (!doc || doc.getElementById(STYLE_ID)) return;
@@ -204,7 +234,7 @@ font-family:var(--vscode-font-family,"Segoe UI",system-ui,sans-serif);font-size:
 
   function drawStroke(ctx, s) {
     const p = s.points;
-    if (!p || !p.length) return;
+    if (!p || !p.length || (s.shape && p.length < 2)) return;
     ctx.strokeStyle = s.color;
     ctx.fillStyle = s.color;
     ctx.lineWidth = s.width;
@@ -296,6 +326,45 @@ font-family:var(--vscode-font-family,"Segoe UI",system-ui,sans-serif);font-size:
     ctx.restore();
   }
 
+  /** One layer that cannot be drawn must not take the whole drawing with it. Returns whether it was drawn. */
+  function drawLayerSafe(ctx, layer, assets) {
+    ctx.save();
+    try { drawLayer(ctx, layer, assets); return true; } catch { return false; } finally { ctx.restore(); }
+  }
+
+  /** A freehand path as it is stored: neighbouring points the eye cannot tell apart are dropped, coordinates get one decimal.
+   * A pointer reports hundreds of points per second; storing them all makes every later op and repaint slower. */
+  function simplifyPath(points, min = 1.2, max = 5000) {
+    const round = (p) => [Math.round(p[0] * 10) / 10, Math.round(p[1] * 10) / 10];
+    const out = [];
+    for (let i = 0; i < points.length; i++) {
+      const last = out[out.length - 1];
+      if (!last || i === points.length - 1 || Math.hypot(points[i][0] - last[0], points[i][1] - last[1]) >= min) out.push(round(points[i]));
+    }
+    if (out.length <= max) return out;
+    const step = out.length / max;
+    return Array.from({ length: max }, (_, i) => out[i === max - 1 ? out.length - 1 : Math.floor(i * step)]);
+  }
+
+  /** What undoes an op, given the layers BEFORE it was applied. null when the op would change nothing. */
+  function inverseOp(op, payload, layers) {
+    const at = (ids) => layers.map((layer, index) => ({ index, layer })).filter((e) => ids.includes(e.layer.layer_id));
+    if (op.startsWith("add_")) return { op: "remove_layers", layer: { source_ids: [payload.layer_id] } };
+    if (op === "remove_layers") { const gone = at(payload.source_ids); return gone.length ? { op: "restore_layers", layer: { layers: gone } } : null; }
+    if (op === "merge_layers") return { op: "restore_layers", layer: { remove_ids: [payload.layer_id], layers: at(payload.source_ids) } };
+    if (op === "update_layer") {
+      const before = layers.find((l) => l.layer_id === payload.layer_id);
+      if (!before) return null;
+      const back = { layer_id: payload.layer_id };
+      for (const k of Object.keys(payload)) if (k !== "layer_id") back[k] = before[k] === undefined ? null : before[k];
+      return { op, layer: back };
+    }
+    return null;
+  }
+
+  /** The same value, whatever object it is; "not set" is the same as null. */
+  function same(a, b) { return JSON.stringify(a ?? null) === JSON.stringify(b ?? null); }
+
   /** Bounding box of a layer in document units, for hit-testing and selection outlines. `measure` is a 2D context (or null:
    * then text is estimated from its size, which is good enough for hit-testing in tests). */
   function layerBBox(layer, measure) {
@@ -361,7 +430,9 @@ font-family:var(--vscode-font-family,"Segoe UI",system-ui,sans-serif);font-size:
     const [maxLabel, restoreLabel] = opts.maximizeLabels || ["Full screen", "Exit full screen"];
     let menuOpen = null;
     const collapsed = new Set();
-    const undoStack = [];       // layer ids this viewer added, newest last
+    let undoStack = [];         // what this viewer did on this drawing, newest last: { batch, undo: op, redo: op }
+    let redoStack = [];
+    let batchSeq = 0;           // ops of one action (group five layers) are undone together
     const assets = new Map();
     const pendingAssetFetch = new Set();
     const layerVis = new Map(); // layer_id -> false when hidden in this view only (the backend has no such field)
@@ -369,7 +440,15 @@ font-family:var(--vscode-font-family,"Segoe UI",system-ui,sans-serif);font-size:
     const assetReqs = new Map();
     let pendingImageImport = null;
     let opQueue = [];
+    let current = null;         // the op the host is working on
     let inFlight = false;
+    let refreshing = false;
+    let idle = [];              // what waits for the last op to be saved: { fn, leaving? } (leaving the drawing, undo)
+    let pumping = false;
+    let gone = false;           // destroyed: whatever still arrives is ignored
+    let opSeq = 0;
+    let retryTimer = null;      // set while an op that got no answer waits for its next try
+    let slowTimer = null;       // offers "Leave anyway" when saving takes long
     let seenVersion = 0;        // newest version the live stream reported while an op was in flight
     let layerSeq = 0;
 
@@ -378,14 +457,16 @@ font-family:var(--vscode-font-family,"Segoe UI",system-ui,sans-serif);font-size:
     function showStatus(text, isError) {
       status.textContent = text || "";
       status.classList.toggle("error", !!isError);
+      status.hidden = !canvas && !text;
     }
 
     // ---- picker: saved canvases ----------------------------------------------------------------------------------------------
     const picker = el("div", "canvas-picker");
     const pickerList = el("div", "canvas-picker-list");
+    const openNew = () => leave({ type: "canvasOpen", title: `Drawing ${new Date().toLocaleString([], { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })}` });
     const newBtn = el("button", "canvas-new", "New canvas");
     newBtn.type = "button";
-    newBtn.addEventListener("click", () => post({ type: "canvasOpen" }));
+    newBtn.addEventListener("click", openNew);
     const refreshBtn = el("button", "canvas-refresh", "Refresh");
     refreshBtn.type = "button";
     refreshBtn.addEventListener("click", () => post({ type: "canvasList" }));
@@ -402,9 +483,47 @@ font-family:var(--vscode-font-family,"Segoe UI",system-ui,sans-serif);font-size:
         title.type = "button";
         title.addEventListener("click", () => post({ type: "canvasOpen", canvasId: c.canvas_id }));
         const meta = el("span", "muted", `${(c.layers || []).length} layer${(c.layers || []).length === 1 ? "" : "s"}`);
-        row.append(title, meta);
+        const rename = el("button", "canvas-row-btn", "Rename");
+        rename.type = "button";
+        rename.setAttribute("aria-label", `Rename ${c.title || "Untitled"}`);
+        rename.addEventListener("click", () => askName(title, c.title || "", (name) => post({ type: "canvasRename", canvasId: c.canvas_id, title: name })));
+        const del = el("button", "canvas-row-btn", "Delete");
+        del.type = "button";
+        del.setAttribute("aria-label", `Delete ${c.title || "Untitled"}`);
+        // The second click deletes: a drawing cannot be brought back.
+        del.addEventListener("click", () => {
+          if (del.classList.contains("danger")) { del.disabled = true; post({ type: "canvasDelete", canvasId: c.canvas_id }); return; }
+          del.classList.add("danger");
+          del.textContent = "Delete for good?";
+          setTimeout(() => { del.classList.remove("danger"); del.textContent = "Delete"; }, 4000);
+        });
+        row.append(title, meta, rename, del);
         pickerList.append(row);
       }
+    }
+    /** Swaps `node` for a text field until Enter (keeps the name) or Escape / leaving it. */
+    function askName(node, value, done) {
+      const box = el("input", "canvas-name-input");
+      box.type = "text";
+      box.value = value;
+      box.maxLength = 200;
+      box.setAttribute("aria-label", "Name of the drawing");
+      let open = true;
+      const close = (keep) => {
+        if (!open) return;
+        open = false;
+        const name = box.value.trim();
+        box.replaceWith(node);
+        if (keep && name && name !== value) done(name);
+      };
+      box.addEventListener("keydown", (e) => {
+        e.stopPropagation();
+        if (e.key === "Enter") close(true); else if (e.key === "Escape") close(false);
+      });
+      box.addEventListener("blur", () => close(false));
+      node.replaceWith(box);
+      box.focus();
+      box.select();
     }
 
     // ---- editor -------------------------------------------------------------------------------------------------------------
@@ -420,14 +539,16 @@ font-family:var(--vscode-font-family,"Segoe UI",system-ui,sans-serif);font-size:
 
     const MENUS = [
       { label: "File", items: () => [
-        { label: "New canvas", run: () => post({ type: "canvasOpen" }) },
+        { label: "New canvas", run: openNew },
+        { label: "Rename...", run: () => askName(titleEl, canvas.title || "", (name) => post({ type: "canvasRename", canvasId: canvas.canvas_id, title: name })), disabled: !canvas },
         { label: "Insert image...", run: () => fileInput.click() },
         { label: "Save as PNG...", run: saveAsPng, disabled: !canvas },
         { sep: true },
-        { label: "Back to list", run: () => post({ type: "canvasClose" }) },
+        { label: "Back to list", run: () => leave({ type: "canvasClose" }) },
       ] },
       { label: "Edit", items: () => [
-        { label: "Undo (last layer you added)", kbd: "Ctrl+Z", run: undoLast, disabled: !undoStack.length },
+        { label: "Undo", kbd: "Ctrl+Z", run: () => travel("undo"), disabled: !undoStack.length },
+        { label: "Redo", kbd: "Ctrl+Shift+Z", run: () => travel("redo"), disabled: !redoStack.length },
         { label: "Select all", kbd: "Ctrl+A", run: () => { selected = new Set((layersOrEmpty()).map((l) => l.layer_id)); renderLayers(); paint(); } },
         { label: "Clear selection", run: () => { selected = new Set(); renderLayers(); paint(); } },
         { label: "Delete selected", kbd: "Del", run: deleteSelected, disabled: !selected.size },
@@ -439,14 +560,14 @@ font-family:var(--vscode-font-family,"Segoe UI",system-ui,sans-serif);font-size:
       ] },
       { label: "Layer", items: () => [
         { label: "Merge selected strokes", kbd: "Ctrl+M", run: mergeSelected, disabled: selectedStrokeIds().length < 2 },
-        { label: "Group selected (new turn-like group)", kbd: "Ctrl+G", run: () => groupSelected(true), disabled: !selected.size },
+        { label: "Group selected", kbd: "Ctrl+G", run: () => groupSelected(true), disabled: !selected.size },
         { label: "Ungroup selected", run: () => groupSelected(false), disabled: !selected.size },
         { sep: true },
         { label: "Hide/show selected (this view)", run: toggleSelectedVisibility, disabled: !selected.size },
         { label: "Opacity 100% (selected)", run: () => setSelectedOpacity(1), disabled: !selected.size },
         { label: "Opacity 50% (selected)", run: () => setSelectedOpacity(0.5), disabled: !selected.size },
       ] },
-      { label: "Shape", items: () => SHAPES.map((s) => ({ label: LABEL[s], run: () => setTool(s) })).concat([
+      { label: "Shape", items: () => (isLegacy() ? [] : SHAPES).map((s) => ({ label: LABEL[s], run: () => setTool(s) })).concat([
         { sep: true }, { label: "Freehand pen", run: () => setTool("pen") }, { label: "Eraser", run: () => setTool("eraser") },
       ]) },
       { label: "Text", items: () => [
@@ -491,6 +612,33 @@ font-family:var(--vscode-font-family,"Segoe UI",system-ui,sans-serif);font-size:
       dropdown.hidden = false;
       for (const b of menubar.querySelectorAll(".canvas-menu-btn")) b.setAttribute("aria-expanded", String(b === btn));
     }
+    // Arrow keys as in any menu bar: down into a menu, up and down in it, left and right to the next one, Escape back out.
+    function onMenuKey(e) {
+      const bar = [...menubar.querySelectorAll(".canvas-menu-btn")];
+      const items = () => [...dropdown.querySelectorAll("button:not([disabled])")];
+      const inMenu = dropdown.contains(e.target);
+      const at = inMenu ? menuOpen : bar.indexOf(e.target);
+      if (at < 0 || at === null) return;
+      const go = (i) => { const list = items(); if (list.length) list[(i + list.length) % list.length].focus(); };
+      const show = (i, enter) => {
+        const n = (i + bar.length) % bar.length;
+        bar[n].focus();
+        if (menuOpen !== null && menuOpen !== n) openMenu(n, bar[n]);
+        if (enter) go(0);
+      };
+      if (e.key === "ArrowDown") { if (inMenu) go(items().indexOf(e.target) + 1); else { if (menuOpen !== at) openMenu(at, bar[at]); go(0); } }
+      else if (e.key === "ArrowUp" && inMenu) go(items().indexOf(e.target) - 1);
+      else if (e.key === "Home" && inMenu) go(0);
+      else if (e.key === "End" && inMenu) go(-1);
+      else if (e.key === "ArrowRight") show(at + 1, inMenu);
+      else if (e.key === "ArrowLeft") show(at - 1, inMenu);
+      else if (e.key === "Escape" && menuOpen !== null) { closeMenu(); bar[at].focus(); }
+      else return;
+      e.preventDefault();
+      e.stopPropagation();
+    }
+    menubar.addEventListener("keydown", onMenuKey);
+    dropdown.addEventListener("keydown", onMenuKey);
     MENUS.forEach((m, idx) => {
       const b = el("button", "canvas-menu-btn", m.label);
       b.type = "button";
@@ -499,6 +647,8 @@ font-family:var(--vscode-font-family,"Segoe UI",system-ui,sans-serif);font-size:
       b.addEventListener("click", () => openMenu(idx, b));
       menubar.append(b);
     });
+    const titleEl = el("span", "canvas-title");
+    menubar.append(titleEl);
 
     const toolbar = el("div", "canvas-bar");
     toolbar.setAttribute("role", "toolbar");
@@ -536,6 +686,12 @@ font-family:var(--vscode-font-family,"Segoe UI",system-ui,sans-serif);font-size:
     fillCheck.addEventListener("change", () => { style.fillOn = fillCheck.checked; });
     const fillLabel = el("label", "canvas-fill-label", " Fill");
     fillLabel.prepend(fillCheck);
+    const fillInput = el("input", "canvas-color canvas-fill-color");
+    fillInput.type = "color";
+    fillInput.value = style.fillColor;
+    fillInput.title = "Fill colour";
+    fillInput.setAttribute("aria-label", "Fill colour");
+    fillInput.addEventListener("input", () => { style.fillColor = fillInput.value; style.fillOn = true; renderToolbarState(); });
     const widthSel = el("select", "canvas-width");
     widthSel.setAttribute("aria-label", "Stroke width");
     for (const w of WIDTHS) { const o = el("option", null, `${w} px`); o.value = String(w); widthSel.append(o); }
@@ -588,8 +744,8 @@ font-family:var(--vscode-font-family,"Segoe UI",system-ui,sans-serif);font-size:
     const closeBtn = el("button", "canvas-close", "Back to list");
     closeBtn.type = "button";
     closeBtn.innerHTML = `${iconSvg("back")}<span>Back to list</span>`;
-    closeBtn.addEventListener("click", () => post({ type: "canvasClose" }));
-    toolbar.append(swatches, colorInput, fillLabel, widthSel, dashSel, opacitySel, shadowLabel, fontSel, sizeSel, boldBtn, italicBtn, alignSel, imageBtn, fileInput, saveBtn, closeBtn);
+    closeBtn.addEventListener("click", () => leave({ type: "canvasClose" }));
+    toolbar.append(swatches, colorInput, fillLabel, fillInput, widthSel, dashSel, opacitySel, shadowLabel, fontSel, sizeSel, boldBtn, italicBtn, alignSel, imageBtn, fileInput, saveBtn, closeBtn);
 
     const body = css(el("div", "canvas-body"), { display: "flex", flex: "1 1 auto", minHeight: "0", gap: "6px" });
     const stage = css(el("div", "canvas-stage"), { position: "relative", flex: "1 1 auto", minHeight: "0", minWidth: "0", overflow: "hidden", display: "flex", alignItems: "center", justifyContent: "center" });
@@ -599,6 +755,7 @@ font-family:var(--vscode-font-family,"Segoe UI",system-ui,sans-serif);font-size:
     const textArea = el("textarea", "canvas-text-editor");
     textArea.spellcheck = false;
     textArea.hidden = true;
+    textArea.maxLength = MAX_TEXT;
     stage.append(textArea);
     const maximizeBtn = el("button", "canvas-maximize");
     maximizeBtn.type = "button";
@@ -619,10 +776,10 @@ font-family:var(--vscode-font-family,"Segoe UI",system-ui,sans-serif);font-size:
     wrap.addEventListener("keydown", (e) => { if (e.key === "Escape" && maximized && !textEdit) { e.preventDefault(); setMaximized(false); } }, true);
     stage.append(maximizeBtn);
 
-    const layersPanel = css(el("div", "canvas-layers"), { width: "200px", flex: "0 0 auto", overflowY: "auto" });
+    const layersPanel = el("div", "canvas-layers");
     body.append(stage, layersPanel);
-    editor.append(menubar, toolbar, body, status);
-    wrap.append(picker, editor);
+    editor.append(menubar, toolbar, body);
+    wrap.append(picker, editor, status);
     container.append(wrap);
     const ctx = stageCanvas.getContext("2d");
     const measureCtx = (container.ownerDocument || document).createElement("canvas").getContext("2d");
@@ -651,6 +808,7 @@ font-family:var(--vscode-font-family,"Segoe UI",system-ui,sans-serif);font-size:
     function renderToolbarState() {
       for (const [c, b] of swatchBtns) b.setAttribute("aria-pressed", String(c.toLowerCase() === style.color.toLowerCase()));
       fillCheck.checked = style.fillOn;
+      fillInput.value = style.fillColor;
       shadowCheck.checked = style.shadowOn;
       widthSel.value = String(style.width);
       dashSel.value = style.dash;
@@ -671,39 +829,56 @@ font-family:var(--vscode-font-family,"Segoe UI",system-ui,sans-serif);font-size:
       post({ type: "canvasFetchAsset", id, assetId: ref });
     }
 
-    function paint() {
-      const kx = stageCanvas.width / CW, ky = stageCanvas.height / CH;
-      ctx.setTransform(1, 0, 0, 1, 0, 0);
-      ctx.clearRect(0, 0, stageCanvas.width, stageCanvas.height);
-      ctx.fillStyle = BG;
-      ctx.fillRect(0, 0, stageCanvas.width, stageCanvas.height);
-      ctx.setTransform(kx, 0, 0, ky, 0, 0);
-      if (showGrid) {
-        ctx.save();
-        ctx.strokeStyle = "rgba(0,0,0,0.07)";
-        ctx.lineWidth = 1;
-        for (let x = GRID; x < CW; x += GRID) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, CH); ctx.stroke(); }
-        for (let y = GRID; y < CH; y += GRID) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(CW, y); ctx.stroke(); }
-        ctx.restore();
-      }
+    const base = (container.ownerDocument || document).createElement("canvas");
+    /** Draws the document (no grid, no selection) into a context scaled to document units. */
+    function drawDocument(c) {
+      let broken = 0;
       for (const layer of layersOrEmpty()) {
         if (layerVis.get(layer.layer_id) === false) continue;
         if (textEdit && textEdit.layerId === layer.layer_id) continue; // the editor shows this one live instead
         if (layer.type === "image") ensureAsset(layer.asset_ref);
         const shown = drag && drag.id === layer.layer_id ? { ...layer, x: drag.orig.x + drag.dx, y: drag.orig.y + drag.dy } : layer;
-        drawLayer(ctx, shown, assets);
+        if (!drawLayerSafe(c, shown, assets)) broken++;
       }
-      if (textEdit) drawLayer(ctx, textEditLayer(), assets);
-      if (draft) drawLayer(ctx, { type: "stroke_group", strokes: [draft] }, assets);
-      // Selection outlines (view only - never exported as PNG content of the document).
+      // Not saved yet, already drawn: a stroke must not vanish while the console answers.
+      for (const p of [current, ...opQueue]) {
+        if (p && p.op.startsWith("add_") && !layersOrEmpty().some((l) => l.layer_id === p.layer.layer_id)) drawLayerSafe(c, p.layer, assets);
+      }
+      return broken;
+    }
+    function paint() {
+      base.width = stageCanvas.width;
+      base.height = stageCanvas.height;
+      const c = base.getContext("2d");
+      c.fillStyle = BG;
+      c.fillRect(0, 0, base.width, base.height);
+      c.setTransform(base.width / CW, 0, 0, base.height / CH, 0, 0);
+      if (showGrid) {
+        c.strokeStyle = "rgba(0,0,0,0.07)";
+        c.lineWidth = 1;
+        for (let x = GRID; x < CW; x += GRID) { c.beginPath(); c.moveTo(x, 0); c.lineTo(x, CH); c.stroke(); }
+        for (let y = GRID; y < CH; y += GRID) { c.beginPath(); c.moveTo(0, y); c.lineTo(CW, y); c.stroke(); }
+      }
+      const broken = drawDocument(c);
+      if (broken) showStatus(`${broken} layer${broken === 1 ? "" : "s"} could not be drawn. Delete it in the layer list.`, true);
+      paintTop();
+    }
+    /** The saved picture plus what changes with every pointer move: the stroke being drawn, the text being typed, the selection. */
+    function paintTop() {
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      if (base.width && base.height) ctx.drawImage(base, 0, 0);
+      ctx.setTransform(stageCanvas.width / CW, 0, 0, stageCanvas.height / CH, 0, 0);
+      if (textEdit) drawLayerSafe(ctx, textEditLayer(), assets);
+      if (draft) drawLayerSafe(ctx, { type: "stroke_group", strokes: [draft] }, assets);
       ctx.save();
       ctx.setLineDash([6, 4]);
       ctx.lineWidth = 1.5;
       ctx.strokeStyle = "#f5a524";
-      for (const layer of layersOrEmpty()) {
+      for (const layer of selected.size ? layersOrEmpty() : []) {
         if (!selected.has(layer.layer_id) || layerVis.get(layer.layer_id) === false) continue;
         const b = layerBBox(layer, measureCtx);
-        ctx.strokeRect(b.x - 4, b.y - 4, b.w + 8, b.h + 8);
+        const moved = drag && drag.id === layer.layer_id ? [drag.dx, drag.dy] : [0, 0];
+        ctx.strokeRect(b.x - 4 + moved[0], b.y - 4 + moved[1], b.w + 8, b.h + 8);
       }
       ctx.restore();
       positionTextArea();
@@ -712,7 +887,9 @@ font-family:var(--vscode-font-family,"Segoe UI",system-ui,sans-serif);font-size:
     function fit() {
       const rw = stage.clientWidth, rh = stage.clientHeight;
       if (!rw || !rh) return;
-      scale = Math.max(0.05, Math.min((rw - 2 * MAX_BTN_ROOM) / CW, rh / CH, MAX_ZOOM));
+      // The maximize button sits beside the drawing; a narrow view keeps room for it on the right only (the stage's padding).
+      const narrow = wrap.classList.contains("narrow");
+      scale = Math.max(0.05, Math.min((rw - (narrow ? MAX_BTN_ROOM + 4 : 2 * MAX_BTN_ROOM)) / CW, rh / CH, MAX_ZOOM));
       const cw = Math.max(1, Math.floor(CW * scale)), ch = Math.max(1, Math.floor(CH * scale));
       const dpr = Math.max(1, Math.min(3, root.devicePixelRatio || 1));
       css(stageCanvas, { width: `${cw}px`, height: `${ch}px` });
@@ -721,8 +898,11 @@ font-family:var(--vscode-font-family,"Segoe UI",system-ui,sans-serif);font-size:
       css(maximizeBtn, { left: `${stageCanvas.offsetLeft + cw + 6}px`, top: `${stageCanvas.offsetTop}px` });
       paint();
     }
-    const ro = typeof ResizeObserver === "function" ? new ResizeObserver(() => fit()) : null;
-    if (ro) ro.observe(stage);
+    const ro = typeof ResizeObserver === "function" ? new ResizeObserver(() => {
+      wrap.classList.toggle("narrow", wrap.clientWidth > 0 && wrap.clientWidth < 600);
+      fit();
+    }) : null;
+    if (ro) { ro.observe(stage); ro.observe(wrap); }
 
     // ---- layer panel: layers folded by group (an agent turn, a task, or a merge group) -----------------------------------
     function renderLayers() {
@@ -778,12 +958,13 @@ font-family:var(--vscode-font-family,"Segoe UI",system-ui,sans-serif);font-size:
       vis.checked = layerVis.get(layer.layer_id) !== false;
       vis.title = "Show/hide in this view only (not saved)";
       vis.addEventListener("change", () => { layerVis.set(layer.layer_id, vis.checked); paint(); });
-      const label = layer.type === "text" ? `text: ${(layer.text || "").split("\n")[0].slice(0, 18)}` : layer.type.replace("_", " ");
+      const label = layer.type === "text" ? `text: ${String(layer.text || "").split("\n")[0].slice(0, 18)}` : layer.type.replace("_", " ");
       const kind = el("span", "canvas-layer-kind", label);
       const who = el("span", `canvas-layer-who who-${layer.added_by}`, layer.added_by === "agent" ? "Agent" : "You");
       const del = el("button", "canvas-layer-del", "x");
       del.type = "button";
       del.title = "Delete this layer";
+      del.setAttribute("aria-label", "Delete this layer");
       del.addEventListener("click", (e) => { e.stopPropagation(); submitOp("remove_layers", { source_ids: [layer.layer_id] }); });
       row.addEventListener("click", (e) => {
         if (e.target === sel || e.target === vis || e.target === del) return;
@@ -825,9 +1006,14 @@ font-family:var(--vscode-font-family,"Segoe UI",system-ui,sans-serif);font-size:
       textArea.hidden = false;
     }
     function openTextEditor(layer) {
+      if (!can("update_layer")) { tellOld(); return; }
       selected = new Set([layer.layer_id]);
-      textEdit = { layerId: layer.layer_id, x: layer.x, y: layer.y, text: layer.text || "", font: layer.font || "sans-serif",
+      beginTextEdit(layer.layer_id, layer);
+    }
+    function beginTextEdit(layerId, layer, before) {
+      const now = { x: layer.x, y: layer.y, text: String(layer.text || ""), font: layer.font || "sans-serif",
         style: { ...(layer.style || {}) }, shadow: layer.shadow || null, opacity: layer.opacity == null ? 1 : layer.opacity };
+      textEdit = { ...now, layerId, before: before || now };
       loadEditorStyleFrom(textEdit.style, textEdit.font);
       showTextEditor();
     }
@@ -877,29 +1063,47 @@ font-family:var(--vscode-font-family,"Segoe UI",system-ui,sans-serif);font-size:
       renderToolbarState();
       submitOp("update_layer", { layer_id: t.layer_id, style: st });
     }
-    /** Commits the text being typed: a new text layer, or an update of the edited one. Empty text on a new block commits
-     * nothing; empty text on an existing block deletes it (the usual "clear the box to remove it" expectation). */
+    /** What the text being typed amounts to: a new text layer, or the CHANGED fields of the edited one (somebody else may have
+     * moved it meanwhile). Empty text on a new block is nothing; on an existing block it deletes the block. */
+    function textOp() {
+      if (!textEdit) return null;
+      const te = textEdit, there = te.layerId && layersOrEmpty().some((l) => l.layer_id === te.layerId);
+      if (there) {
+        if (!te.text.trim()) return { op: "remove_layers", layer: { source_ids: [te.layerId] } };
+        const now = { text: te.text, x: te.x, y: te.y, style: te.style, font: te.font, shadow: te.shadow, opacity: te.opacity };
+        const changed = Object.keys(now).filter((k) => !same(now[k], te.before[k]));
+        return changed.length ? { op: "update_layer", layer: Object.fromEntries([["layer_id", te.layerId], ...changed.map((k) => [k, now[k]])]) } : null;
+      }
+      if (!te.text.trim()) return null;
+      return { op: "add_text_layer", layer: { layer_id: newLayerId(), type: "text", created_at: Date.now() / 1000, text: te.text, x: te.x, y: te.y,
+        font: te.font, style: te.style, shadow: te.shadow || undefined, opacity: te.opacity } };
+    }
     function commitText() {
       if (!textEdit) return;
-      const te = textEdit;
+      const made = textOp();
       textEdit = null;
       textArea.hidden = true;
-      const text = te.text;
-      if (te.layerId) {
-        if (!text.trim()) submitOp("remove_layers", { source_ids: [te.layerId] });
-        else submitOp("update_layer", { layer_id: te.layerId, text, x: te.x, y: te.y, style: te.style, font: te.font, shadow: te.shadow, opacity: te.opacity });
-      } else if (text.trim()) {
-        submitOp("add_text_layer", { layer_id: newLayerId(), type: "text", created_at: Date.now() / 1000, text, x: te.x, y: te.y,
-          font: te.font, style: te.style, shadow: te.shadow || undefined, opacity: te.opacity });
-      }
+      if (made) submitOp(made.op, made.layer);
       paint();
+    }
+    /** A text that could not be saved goes back into the editor. */
+    function reopenText(failed) {
+      if (textEdit || typeof failed.layer.text !== "string") return;
+      const l = { ...layersOrEmpty().find((x) => x.layer_id === failed.layer.layer_id), ...failed.layer };
+      beginTextEdit(failed.op === "update_layer" ? l.layer_id : null, l, {});
     }
     function cancelText() {
       textEdit = null;
       textArea.hidden = true;
       paint();
     }
-    textArea.addEventListener("input", () => { if (textEdit) { textEdit.text = textArea.value; positionTextArea(); paint(); } });
+    textArea.addEventListener("input", () => {
+      if (!textEdit) return;
+      textEdit.text = textArea.value;
+      if (textArea.value.length >= MAX_TEXT) showStatus(`One text holds up to ${MAX_TEXT} characters. Put the rest into a second one.`, true);
+      positionTextArea();
+      paint();
+    });
     textArea.addEventListener("keydown", (e) => {
       if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); commitText(); }
       else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); cancelText(); }
@@ -907,26 +1111,166 @@ font-family:var(--vscode-font-family,"Segoe UI",system-ui,sans-serif);font-size:
 
     // ---- ops: one at a time, each against the version the previous one produced ----------------------------------------------
     function newLayerId() { return `l${Date.now().toString(36)}${++layerSeq}`; }
-    function submitOp(op, layer) {
+    /** An older CorvinOS (no `ops` in the canvas) stores strokes, plain text and images and drops everything else. */
+    function isLegacy() { return !!canvas && !Array.isArray(canvas.ops); }
+    function can(op) { return !canvas || (isLegacy() ? op.startsWith("add_") : canvas.ops.includes(op)); }
+    function tellOld() { showStatus("This needs a newer CorvinOS: the connected one cannot save it.", true); }
+
+    /** `batch`: ops of one action, undone together. `entry` + `direction`: this op IS an undo or redo of that history entry. */
+    function submitOp(op, layer, { batch = ++batchSeq, entry = null, direction = null } = {}) {
       if (!canvas) return;
-      opQueue.push({ op, layer });
+      if (!can(op)) { tellOld(); return; }
+      opQueue.push({ op, layer, batch, entry, direction });
+      if (op.startsWith("add_")) paint();
       pumpOps();
     }
+    /** Sends the next op, or runs what waited for all of them - one at a time, because an undo queues ops of its own. */
     function pumpOps() {
-      if (inFlight || !opQueue.length || !canvas) return;
-      const next = opQueue.shift();
-      inFlight = true;
-      post({ type: "canvasOp", op: next.op, layer: next.layer, baseVersion: canvas.version });
-      if (next.op === "add_stroke_layer" || next.op === "add_text_layer" || next.op === "add_image_layer") {
-        undoStack.push(next.layer.layer_id);
-      }
+      if (pumping) return;
+      pumping = true;
+      try {
+        while (canvas && !inFlight && !refreshing) {
+          if (opQueue.length) startOp(opQueue.shift());
+          else if (idle.length && !assetReqs.size) idle.shift().fn();
+          else break;
+        }
+      } finally { pumping = false; }
+      renderSaving();
     }
-    function undoLast() {
-      while (undoStack.length) {
-        const id = undoStack.pop();
-        if (layersOrEmpty().some((l) => l.layer_id === id)) { submitOp("remove_layers", { source_ids: [id] }); return; }
+    function startOp(next) {
+      const layer = narrowOp(next);
+      if (!layer) {
+        if (typeof next.layer.text === "string" && !next.entry) reopenText({ ...next, op: "add_text_layer" });
+        showStatus(next.entry ? CHANGED_SINCE : "That layer is no longer on the canvas.", !next.entry);
+        return;
       }
-      showStatus("Nothing to undo in this view.", false);
+      if (next.entry && Object.keys(layer).length < Object.keys(next.layer).length) showStatus(CHANGED_SINCE, false);
+      current = { ...next, layer, id: `o${++opSeq}`, tries: 0 };
+      inFlight = true;
+      if (!current.entry) {
+        const undo = inverseOp(current.op, layer, layersOrEmpty());
+        if (undo) {
+          current.entry = { batch: current.batch, undo, redo: { op: current.op, layer } };
+          undoStack.push(current.entry);
+          if (undoStack.length > 200) undoStack.shift();
+          redoStack = [];
+        }
+      }
+      sendCurrent();
+    }
+    function sendCurrent() {
+      retryTimer = null;
+      post({ type: "canvasOp", op: current.op, layer: current.layer, baseVersion: canvas.version, opId: current.id });
+    }
+    /** The op without what is gone by now: layers somebody deleted, and - for an undo - values somebody changed after us.
+     * null = nothing left to do. */
+    function narrowOp({ op, layer, entry, direction }) {
+      const byId = new Map(layersOrEmpty().map((l) => [l.layer_id, l]));
+      if (op === "remove_layers" || op === "merge_layers") {
+        const ids = layer.source_ids.filter((id) => byId.has(id));
+        return ids.length < (op === "merge_layers" ? 2 : 1) ? null : { ...layer, source_ids: ids };
+      }
+      if (op !== "update_layer") return layer;
+      const now = byId.get(layer.layer_id);
+      if (!now) return null;
+      if (!direction || !entry.after) return layer;
+      const keys = Object.keys(layer).filter((k) => k !== "layer_id" && same(now[k], entry.after[k]));
+      return keys.length ? Object.fromEntries([["layer_id", layer.layer_id], ...keys.map((k) => [k, layer[k]])]) : null;
+    }
+    /** The host answered the current op with the new document. */
+    function opSaved(doc) {
+      const { op, layer, entry } = current;
+      // What the layer looks like now is what an undo expects to find; if it finds something else, somebody changed it.
+      const now = op === "update_layer" && entry && (doc.layers || []).find((l) => l.layer_id === layer.layer_id);
+      if (now) entry.after = Object.fromEntries(Object.keys(layer).map((k) => [k, now[k]]));
+      if (current.tries) showStatus("", false);
+      current = null;
+      inFlight = false;
+    }
+    /** The current op failed. Only a refusal ends it; an op without an answer is kept, however long the console is away. */
+    function opFailed(message, httpStatus) {
+      const refused = httpStatus >= 400 && httpStatus < 500 && ![401, 408, 429].includes(httpStatus);
+      if (!refused && !(httpStatus >= 500 && current.tries >= 5)) {
+        const pause = Math.min(1000 * 2 ** current.tries++, 15000);
+        showStatus("Not saved yet: the console does not answer. Trying again...", true);
+        retryTimer = setTimeout(sendCurrent, pause);
+        return;
+      }
+      const failed = current;
+      current = null;
+      inFlight = false;
+      // Nothing was changed, so there is nothing to undo; the rest of the same action would be half of it. Others go on.
+      opQueue = opQueue.filter((o) => o.batch !== failed.batch);
+      undoStack = undoStack.filter((e) => e !== failed.entry);
+      redoStack = redoStack.filter((e) => e !== failed.entry);
+      // Whoever was about to leave stays: this is not saved, and here they can see it.
+      idle = idle.filter((w) => !w.leaving);
+      reopenText(failed);
+      showStatus(message, true);
+    }
+    /** Runs `fn` once everything drawn so far is saved. */
+    function whenIdle(fn, leaving = null) { idle.push({ fn, leaving }); pumpOps(); }
+    /** Leaves the open drawing: text being typed and strokes on their way belong to THIS drawing, so they go first. */
+    function leave(message) {
+      commitText();
+      if (!canvas) { post(message); return; }
+      if (!idle.some((w) => w.leaving)) whenIdle(() => post(message), message);
+    }
+    /** Leaving waits for the last op. Say so, and after a while offer to go anyway - the host then goes on trying to save. */
+    function renderSaving(slow = false) {
+      const waiting = idle.find((w) => w.leaving);
+      if (!waiting) { clearTimeout(slowTimer); slowTimer = null; return; }
+      if (!slowTimer) slowTimer = setTimeout(() => renderSaving(true), 3000);
+      if (!slow) { if (!status.querySelector("button") && !retryTimer) showStatus("Saving...", false); return; }
+      showStatus("Not everything is saved yet. ", true);
+      const go = el("button", "canvas-leave", "Leave anyway");
+      go.type = "button";
+      go.title = "What is missing is still saved if the console answers within a minute.";
+      go.addEventListener("click", () => post(waiting.leaving));
+      status.append(go);
+    }
+    /** Everything of the open drawing that has no answer yet, text being typed included; null when all is saved. */
+    function unsaved() {
+      if (!canvas) return null;
+      const typed = textOp();
+      const ops = [...(current ? [current] : []), ...opQueue, ...(typed ? [typed] : [])].map(({ op, layer }) => ({ op, layer }));
+      return ops.length ? { type: "canvasFlush", canvasId: canvas.canvas_id, ops } : null;
+    }
+    function travel(direction) {
+      commitText();
+      whenIdle(() => {
+        const [from, to] = direction === "undo" ? [undoStack, redoStack] : [redoStack, undoStack];
+        const last = from[from.length - 1];
+        if (!last) { showStatus(`Nothing to ${direction}.`, false); return; }
+        if (!can(last[direction].op)) { tellOld(); return; }
+        showStatus("", false);
+        while (from.length && from[from.length - 1].batch === last.batch) {
+          const entry = from.pop();
+          to.push(entry);
+          submitOp(entry[direction].op, entry[direction].layer, { batch: entry.batch, entry, direction });
+        }
+      });
+    }
+    function requestRefresh() {
+      if (refreshing) return;
+      refreshing = true;
+      post({ type: "canvasRefresh" });
+    }
+    /** Another drawing (or none) is open now: nothing of the previous one may reach it. */
+    function resetForCanvas() {
+      const rest = unsaved();
+      if (rest) post(rest);
+      clearTimeout(retryTimer);
+      clearTimeout(slowTimer);
+      retryTimer = slowTimer = null;
+      assetReqs.clear();
+      opQueue = []; idle = []; current = null; inFlight = false; refreshing = false; seenVersion = 0;
+      undoStack = []; redoStack = []; draft = null; drag = null; textEdit = null; activeId = null;
+      textArea.hidden = true;
+      selected = new Set();
+      layerVis.clear();
+      collapsed.clear();
+      showStatus("", false);
     }
     function deleteSelected() {
       const ids = [...selected].filter((id) => layersOrEmpty().some((l) => l.layer_id === id));
@@ -935,14 +1279,15 @@ font-family:var(--vscode-font-family,"Segoe UI",system-ui,sans-serif);font-size:
       submitOp("remove_layers", { source_ids: ids });
     }
     function duplicateSelected() {
+      const batch = ++batchSeq;
       for (const layer of layersOrEmpty().filter((l) => selected.has(l.layer_id))) {
         const id = newLayerId();
         if (layer.type === "stroke_group") {
-          submitOp("add_stroke_layer", { layer_id: id, type: "stroke_group", created_at: Date.now() / 1000, strokes: shiftLayerStrokes(layer.strokes, 20, 20), opacity: layer.opacity, shadow: layer.shadow || undefined });
+          submitOp("add_stroke_layer", { layer_id: id, type: "stroke_group", created_at: Date.now() / 1000, strokes: shiftLayerStrokes(layer.strokes, 20, 20), opacity: layer.opacity, shadow: layer.shadow || undefined }, { batch });
         } else if (layer.type === "text") {
-          submitOp("add_text_layer", { layer_id: id, type: "text", created_at: Date.now() / 1000, text: layer.text, x: layer.x + 20, y: layer.y + 20, font: layer.font, style: layer.style, opacity: layer.opacity, shadow: layer.shadow || undefined });
+          submitOp("add_text_layer", { layer_id: id, type: "text", created_at: Date.now() / 1000, text: layer.text, x: layer.x + 20, y: layer.y + 20, font: layer.font, style: layer.style, opacity: layer.opacity, shadow: layer.shadow || undefined }, { batch });
         } else if (layer.type === "image") {
-          submitOp("add_image_layer", { layer_id: id, type: "image", created_at: Date.now() / 1000, asset_ref: layer.asset_ref, x: layer.x + 20, y: layer.y + 20, w: layer.w, h: layer.h, opacity: layer.opacity });
+          submitOp("add_image_layer", { layer_id: id, type: "image", created_at: Date.now() / 1000, asset_ref: layer.asset_ref, x: layer.x + 20, y: layer.y + 20, w: layer.w, h: layer.h, opacity: layer.opacity }, { batch });
         }
       }
     }
@@ -957,7 +1302,8 @@ font-family:var(--vscode-font-family,"Segoe UI",system-ui,sans-serif);font-size:
       const ids = [...selected];
       if (!ids.length) return;
       const groupId = on ? `g${Date.now().toString(36)}` : null;
-      for (const id of ids) submitOp("update_layer", { layer_id: id, group: groupId });
+      const batch = ++batchSeq;
+      for (const id of ids) submitOp("update_layer", { layer_id: id, group: groupId }, { batch });
     }
     function toggleSelectedVisibility() {
       for (const id of selected) layerVis.set(id, layerVis.get(id) === false);
@@ -965,11 +1311,13 @@ font-family:var(--vscode-font-family,"Segoe UI",system-ui,sans-serif);font-size:
       paint();
     }
     function setSelectedOpacity(v) {
-      for (const id of selected) submitOp("update_layer", { layer_id: id, opacity: v });
+      const batch = ++batchSeq;
+      for (const id of selected) submitOp("update_layer", { layer_id: id, opacity: v }, { batch });
     }
     function setSelectedShadow(on) {
       const sh = on ? { color: style.shadowColor, blur: style.shadowBlur, dx: SHADOW_DEFAULT.dx, dy: SHADOW_DEFAULT.dy } : null;
-      for (const id of selected) submitOp("update_layer", { layer_id: id, shadow: sh });
+      const batch = ++batchSeq;
+      for (const id of selected) submitOp("update_layer", { layer_id: id, shadow: sh }, { batch });
     }
 
     // ---- draw / select on the stage ------------------------------------------------------------------------------------------
@@ -985,7 +1333,7 @@ font-family:var(--vscode-font-family,"Segoe UI",system-ui,sans-serif);font-size:
           activeId = hit.layer_id;
           if (e.shiftKey) { if (selected.has(hit.layer_id)) selected.delete(hit.layer_id); else selected.add(hit.layer_id); }
           else if (!selected.has(hit.layer_id)) selected = new Set([hit.layer_id]);
-          if (hit.type !== "stroke_group" && selected.has(hit.layer_id)) {
+          if (hit.type !== "stroke_group" && selected.has(hit.layer_id) && can("update_layer")) {
             stageCanvas.setPointerCapture?.(e.pointerId);
             drag = { id: hit.layer_id, start: p, orig: { x: hit.x, y: hit.y }, dx: 0, dy: 0 };
           }
@@ -1025,7 +1373,7 @@ font-family:var(--vscode-font-family,"Segoe UI",system-ui,sans-serif);font-size:
       if (!draft) return;
       const p = at(e);
       if (draft.shape) draft.points[1] = p; else draft.points.push(p);
-      paint();
+      paintTop();
     });
     const finish = () => {
       if (drag) {
@@ -1040,7 +1388,7 @@ font-family:var(--vscode-font-family,"Segoe UI",system-ui,sans-serif);font-size:
       draft = null;
       const tiny = d.shape && d.shape !== "pen" && Math.hypot(d.points[1][0] - d.points[0][0], d.points[1][1] - d.points[0][1]) < 3;
       if (!tiny) {
-        const stroke = { points: d.points, color: d.color, width: d.width, dash: d.dash, opacity: d.opacity };
+        const stroke = { points: simplifyPath(d.points, d.shape ? 0 : 1.2), color: d.color, width: d.width, dash: d.dash, opacity: d.opacity };
         if (d.shape) stroke.shape = d.shape;
         if (d.fill) { stroke.fill = true; stroke.fill_color = d.fill_color; }
         if (d.shadow) stroke.shadow = d.shadow;
@@ -1054,10 +1402,10 @@ font-family:var(--vscode-font-family,"Segoe UI",system-ui,sans-serif);font-size:
     /** Uploads an already-base64 image as a new asset and places it as a new layer. Used by "Insert image..." AND by the
      * lightbox's "Draw on this with the agent" button - same asset/layer path either way. */
     function importImageB64(b64, name, mime) {
-      if (!canvas) { pendingImageImport = { b64, name, mime }; post({ type: "canvasOpen" }); return; }
+      if (!canvas) { pendingImageImport = { b64, name, mime }; openNew(); return; }
       const id = `u${++assetReqSeq}`;
       assetReqs.set(id, (assetId) => {
-        if (!assetId) return;
+        if (!assetId) { showStatus("The image could not be added. PNG, JPEG and WebP up to 10 MB work.", true); pumpOps(); return; }
         submitOp("add_image_layer", { layer_id: newLayerId(), type: "image", created_at: Date.now() / 1000, asset_ref: assetId, x: 40, y: 40, w: 240, h: 180 });
       });
       post({ type: "canvasUploadAsset", id, dataB64: b64, name: String(name || "image.png").slice(0, 200), mime: mime || "image/png" });
@@ -1076,7 +1424,17 @@ font-family:var(--vscode-font-family,"Segoe UI",system-ui,sans-serif);font-size:
 
     function saveAsPng() {
       if (!canvas) return;
-      const dataUrl = stageCanvas.toDataURL("image/png");
+      commitText();
+      // The drawing alone, always at 1920 x 1200: not the selection, the grid or the size this view happens to have.
+      const out = (container.ownerDocument || document).createElement("canvas");
+      out.width = CW * 2;
+      out.height = CH * 2;
+      const c = out.getContext("2d");
+      c.fillStyle = BG;
+      c.fillRect(0, 0, out.width, out.height);
+      c.setTransform(2, 0, 0, 2, 0, 0);
+      drawDocument(c);
+      const dataUrl = out.toDataURL("image/png");
       post({ type: "canvasExportPng", dataB64: dataUrl.split(",")[1] || "", suggestedName: `${canvas.title || "drawing"}.png` });
     }
 
@@ -1084,7 +1442,9 @@ font-family:var(--vscode-font-family,"Segoe UI",system-ui,sans-serif);font-size:
     wrap.addEventListener("keydown", (e) => {
       if (textEdit && e.target === textArea) return;
       const mod = e.ctrlKey || e.metaKey;
-      if (mod && e.key.toLowerCase() === "z") { e.preventDefault(); undoLast(); }
+      if (/^(INPUT|SELECT|TEXTAREA)$/.test(e.target.tagName) && e.target.type !== "checkbox") return;
+      if (mod && e.key.toLowerCase() === "z") { e.preventDefault(); travel(e.shiftKey ? "redo" : "undo"); }
+      else if (mod && e.key.toLowerCase() === "y") { e.preventDefault(); travel("redo"); }
       else if (mod && e.key.toLowerCase() === "a") { e.preventDefault(); selected = new Set(layersOrEmpty().map((l) => l.layer_id)); renderLayers(); paint(); }
       else if (mod && e.key.toLowerCase() === "d") { e.preventDefault(); duplicateSelected(); }
       else if (mod && e.key.toLowerCase() === "m") { e.preventDefault(); mergeSelected(); }
@@ -1092,41 +1452,57 @@ font-family:var(--vscode-font-family,"Segoe UI",system-ui,sans-serif);font-size:
       else if (e.key === "Delete" || e.key === "Backspace") { if (selected.size && e.target === stageCanvas) { e.preventDefault(); deleteSelected(); } }
       else if (e.key === "Escape") { if (menuOpen !== null) closeMenu(); else if (!textEdit) selected = new Set(); }
     });
-    document.addEventListener?.("pointerdown", (e) => { if (menuOpen !== null && !menubar.contains(e.target) && !dropdown.contains(e.target)) closeMenu(); });
+    const doc = container.ownerDocument || document;
+    const onOutside = (e) => { if (menuOpen !== null && !menubar.contains(e.target) && !dropdown.contains(e.target)) closeMenu(); };
+    doc.addEventListener("pointerdown", onOutside);
 
-    function showPicker() { editor.style.display = "none"; picker.style.display = ""; }
+    function showPicker() { editor.style.display = "none"; picker.style.display = ""; status.hidden = !status.textContent; }
     function showEditor() { picker.style.display = "none"; editor.style.display = "flex"; renderToolbarState(); fit(); }
     showPicker();
 
     function handle(m) {
-      if (!m || typeof m !== "object") return;
-      if (m.type === "canvasList") { list = Array.isArray(m.canvases) ? m.canvases : []; if (!canvas) renderPicker(); }
+      if (gone || !m || typeof m !== "object") return;
+      if (m.type === "canvasList") {
+        if (m.error) showStatus(String(m.error), true);          // the list we have is better than an empty one
+        else list = Array.isArray(m.canvases) ? m.canvases : [];
+        if (!canvas) renderPicker();
+      }
       else if (m.type === "canvasState") {
         const next = m.canvas || null;
+        if (!next || !canvas || next.canvas_id !== canvas.canvas_id) resetForCanvas();
+        else if (current && m.opId === current.id) opSaved(next);
+        else if (retryTimer) { clearTimeout(retryTimer); retryTimer = setTimeout(sendCurrent, 0); }   // the console is back
+        refreshing = false;
         // A late answer must never roll the document back to an older version of itself.
-        if (next && canvas && next.canvas_id === canvas.canvas_id && next.version < canvas.version) return;
-        if (!next || !canvas || next.canvas_id !== canvas.canvas_id) seenVersion = 0;
-        inFlight = false;
-        canvas = next;
+        if (!(next && canvas && next.canvas_id === canvas.canvas_id && next.version < canvas.version)) canvas = next;
         if (canvas) {
+          titleEl.textContent = canvas.title || "Untitled";
+          titleEl.title = titleEl.textContent;
+          const coming = [current, ...opQueue].filter(Boolean).map((o) => o.layer.layer_id);
+          selected = new Set([...selected].filter((id) => coming.includes(id) || canvas.layers.some((l) => l.layer_id === id)));
+          for (const t of SHAPES) toolBtns[t].hidden = isLegacy();
+          if (isLegacy() && SHAPES.includes(tool)) setTool("pen");
           showEditor(); renderLayers(); paint();
           if (m.staleOp) showStatus("The canvas changed meanwhile - your last change was not applied. Reloaded.", true);
+          else if (isLegacy()) showStatus("The connected CorvinOS saves pen strokes, plain text and images. Update it for shapes, layers and styles.", false);
           if (pendingImageImport) { const imp = pendingImageImport; pendingImageImport = null; importImageB64(imp.b64, imp.name, imp.mime); }
           // Someone else committed while our op was in flight: re-read before the next op goes out.
-          if (seenVersion > canvas.version) { inFlight = true; seenVersion = 0; post({ type: "canvasRefresh" }); }
-          else pumpOps();
+          if (!inFlight && seenVersion > canvas.version) { seenVersion = 0; requestRefresh(); }
+          pumpOps();
         } else { showPicker(); renderPicker(); }
       } else if (m.type === "canvasStreamEvent" && m.event && canvas) {
         const ev = m.event;
+        if (ev.type === "deleted") { requestRefresh(); return; }     // the host finds it gone and closes it
         // While our own op is in flight the stream also echoes it, often before the answer arrives. Acting on the echo
         // would send the next op against a version that is already outdated, so only remember how far the server is.
         if (inFlight) { seenVersion = Math.max(seenVersion, ev.version || 0); return; }
-        if (ev.type === "op" && ev.version > canvas.version && ev.layer) {
+        if (!(ev.version > canvas.version)) return;
+        if (ev.type === "op" && ev.layer && ev.version === canvas.version + 1) {
           canvas = { ...canvas, version: ev.version, layers: [...canvas.layers, { ...ev.layer, added_by: ev.added_by }] };
           renderLayers(); paint();
-        } else if (ev.type === "reload" && ev.version > canvas.version) {
-          // Another actor merged, removed or changed layers: re-read the whole document instead of guessing the result.
-          post({ type: "canvasRefresh" });
+        } else {
+          // Layers were changed, or events in between were missed: re-read the whole document instead of guessing.
+          requestRefresh();
         }
       } else if (m.type === "canvasAssetFetched" && typeof m.assetId === "string") {
         pendingAssetFetch.delete(m.assetId);
@@ -1141,11 +1517,11 @@ font-family:var(--vscode-font-family,"Segoe UI",system-ui,sans-serif);font-size:
         assetReqs.delete(m.id);
         if (cb) cb(m.ok ? m.assetId : null);
       } else if (m.type === "canvasError") {
-        inFlight = false;
-        opQueue = [];
-        showStatus(String(m.message || "Canvas error."), true);
-        if (!canvas) showPicker();
-        else { paint(); }
+        const message = String(m.message || "Canvas error.");
+        if (m.for === "canvasRefresh") refreshing = false;
+        if (current && m.opId === current.id) opFailed(message, m.status);
+        else showStatus(message, true);
+        if (canvas) { paint(); pumpOps(); }
       }
     }
 
@@ -1156,13 +1532,21 @@ font-family:var(--vscode-font-family,"Segoe UI",system-ui,sans-serif);font-size:
       importImage: importImageB64,
       isMaximized: () => maximized,
       setMaximized,
-      destroy() { if (ro) ro.disconnect(); wrap.remove(); },
+      /** true while something drawn or typed is not saved yet - for a warning before the window closes */
+      hasUnsaved: () => !!unsaved(),
+      destroy() {
+        if (canvas) resetForCanvas();     // hands over what is not saved
+        canvas = null;
+        gone = true;
+        if (ro) ro.disconnect(); doc.removeEventListener("pointerdown", onOutside);
+        wrap.remove();
+      },
     };
   }
 
   root.CorvinCanvasPanel = Object.freeze({
     mount,
     // Pure helpers, exported for the node tests (no DOM needed).
-    _internal: Object.freeze({ tracePath, drawStroke, wrapLines, layerBBox, hitLayer, fontString, SHAPES, PALETTE, FAMILIES, SIZES }),
+    _internal: Object.freeze({ tracePath, drawStroke, drawLayerSafe, simplifyPath, inverseOp, wrapLines, layerBBox, hitLayer, fontString, SHAPES, PALETTE, FAMILIES, SIZES }),
   });
 })(typeof window !== "undefined" ? window : globalThis);
