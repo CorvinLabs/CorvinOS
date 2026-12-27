@@ -130,7 +130,13 @@ async def voice_call_socket(
 
     async def worker() -> None:
         try:
-            await asyncio.to_thread(voice_call.warm_up, lang)
+            try:
+                await asyncio.to_thread(voice_call.warm_up, lang)
+            except Exception:  # noqa: BLE001 - never leave the caller on "connecting"
+                _log.error("voice call: the speech models could not be loaded", exc_info=True)
+                await send({"type": "error", "message": "The local speech models could not be loaded."})
+                await websocket.close(code=4503)
+                return
             await send({"type": "ready", "lang": lang})
             while True:
                 kind, data = await jobs.get()

@@ -201,8 +201,35 @@ def synthesize(text: str, lang: str) -> bytes:
     return data
 
 
+# A call needs a reply in about a second. The dictation default may be `medium`, which takes ~7 s per utterance on a CPU.
+_FAST_STT_MODELS = ("base-q5_1", "base", "small-q5_1", "small", "tiny-q5_1", "tiny")
+_stt_lock = threading.Lock()
+_stt_models: dict[str, object] = {}
+
+
+def stt_model_file() -> Path | None:
+    """The fast Whisper model the call uses, or None when only slow ones are downloaded."""
+    from stt.local_whisper import _resolve_voice_config_dir  # noqa: PLC0415
+
+    models = _resolve_voice_config_dir() / "whisper-models"
+    return next((p for p in (models / f"ggml-{n}.bin" for n in _FAST_STT_MODELS) if p.is_file()), None)
+
+
 def transcribe(pcm: bytes, lang: str) -> str:
-    """Recognise one utterance with the local model only (no cloud fallback)."""
+    """Recognise one utterance with a local model only (no cloud fallback)."""
+    model_file = stt_model_file()
+    if model_file is not None:
+        from pywhispercpp.model import Model  # noqa: PLC0415
+        from stt.local_whisper import _default_threads  # noqa: PLC0415
+
+        samples = np.frombuffer(pcm, dtype="<i2").astype(np.float32) / 32768.0
+        with _stt_lock:  # whisper.cpp inference is not thread safe
+            model = _stt_models.get(str(model_file))
+            if model is None:
+                model = _stt_models[str(model_file)] = Model(
+                    str(model_file), n_threads=_default_threads(), print_progress=False, print_realtime=False)
+            return " ".join(s.text.strip() for s in model.transcribe(samples, language=lang)).strip()
+
     from stt.local_whisper import LocalWhisperProvider  # noqa: PLC0415
 
     with tempfile.TemporaryDirectory(prefix="corvin_call_") as tmp:

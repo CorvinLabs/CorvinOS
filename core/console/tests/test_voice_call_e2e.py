@@ -221,3 +221,17 @@ def test_vscode_plugin_call_against_a_sandbox_console(models, tmp_path, monkeypa
         server.should_exit = True
         thread.join(10)
     assert run.returncode == 0, run.stdout + run.stderr
+
+
+def test_call_uses_a_fast_model_although_dictation_would_pick_a_large_one(models, monkeypatch):
+    monkeypatch.delenv("CORVIN_STT_LOCAL_MODEL", raising=False)
+    assert "medium" not in vc.stt_model_file().name
+
+
+def test_a_model_that_cannot_load_ends_the_call_with_an_error(call, monkeypatch):
+    def broken(_lang):
+        raise ValueError("model file is damaged")
+
+    monkeypatch.setattr(vc, "warm_up", broken)
+    with call.client.websocket_connect(call.url) as ws:
+        assert ws.receive_json()["type"] == "error"
