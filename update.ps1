@@ -89,6 +89,9 @@ param(
 # Native tools report failure through $LASTEXITCODE only; every call below
 # checks it. "Stop" would turn git's progress on stderr into a fatal error.
 $ErrorActionPreference = "Continue"
+# Windows PowerShell 5.1 started from PowerShell 7 (a pwsh terminal, or an editor started from one) inherits 7's
+# module path and then misses its own cmdlets ("Get-FileHash is not recognized"): reset it for this process.
+if ($PSVersionTable.PSVersion.Major -le 5) { $env:PSModulePath = "$env:ProgramFiles\WindowsPowerShell\Modules;" + "$env:windir\system32\WindowsPowerShell\v1.0\Modules" }
 $ProgressPreference = "SilentlyContinue"
 try {
     [Net.ServicePointManager]::SecurityProtocol =

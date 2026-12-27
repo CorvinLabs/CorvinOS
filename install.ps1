@@ -131,6 +131,9 @@ param(
 # Global configuration
 # -----------------------------------------------------------------------------
 
+# Windows PowerShell 5.1 started from PowerShell 7 (a pwsh terminal, or an editor started from one) inherits 7's
+# module path and then misses its own cmdlets ("Get-FileHash is not recognized"): reset it for this process.
+if ($PSVersionTable.PSVersion.Major -le 5) { $env:PSModulePath = "$env:ProgramFiles\WindowsPowerShell\Modules;" + "$env:windir\system32\WindowsPowerShell\v1.0\Modules" }
 $ErrorActionPreference = "Stop"
 # Invoke-WebRequest is an order of magnitude slower with the progress stream on.
 $ProgressPreference = "SilentlyContinue"
