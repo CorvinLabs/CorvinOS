@@ -27,7 +27,7 @@ _MODELS = Path.home() / ".config" / "corvin-voice"
 
 def _speech(text: str) -> bytes:
     """PCM16 mono 16 kHz of ``text`` with silence around it."""
-    with wave.open(io.BytesIO(vc.synthesize(text, "de"))) as w:
+    with wave.open(io.BytesIO(vc._piper(text, "de"))) as w:
         rate = w.getframerate()
         samples = np.frombuffer(w.readframes(w.getnframes()), dtype="<i2").astype(np.float32)
     n = int(len(samples) * vc.SAMPLE_RATE / rate)
@@ -85,6 +85,7 @@ def models(tmp_path, monkeypatch):
     for name in ("piper-models", "whisper-models"):
         (cfg / name).symlink_to(_MODELS / name)
     monkeypatch.setenv("VOICE_CONFIG_DIR", str(cfg))
+    monkeypatch.setenv("CORVIN_TTS_LOCAL_ONLY", "1")
     monkeypatch.setenv("CORVIN_HOME", str(tmp_path / "corvin"))
 
 
@@ -235,3 +236,32 @@ def test_a_model_that_cannot_load_ends_the_call_with_an_error(call, monkeypatch)
     monkeypatch.setattr(vc, "warm_up", broken)
     with call.client.websocket_connect(call.url) as ws:
         assert ws.receive_json()["type"] == "error"
+
+
+def test_greeting_before_small_talk_stays_small_talk():
+    assert vc.classify("Hallo, wie geht es dir?", "de")[0] == "smalltalk"
+    assert vc.classify("Hallo, lösche die alte Datei.", "de")[0] == "delegate"
+
+
+def test_a_quiet_microphone_still_reaches_the_chat(call):
+    loud = np.frombuffer(_speech("Welche Aufgaben sind heute noch offen?"), dtype="<i2")
+    quiet = (loud * 0.08).astype("<i2").tobytes()
+    with call.client.websocket_connect(call.url) as ws:
+        _until(ws, "ready")
+        _stream(ws, quiet)
+        delegate = next(e for e in _until(ws, "audio") if e["type"] == "delegate")
+    assert "Aufgaben" in delegate["text"]
+
+
+def test_the_edge_voice_speaks_and_piper_takes_over_when_it_fails(models, monkeypatch):
+    import say  # noqa: PLC0415
+
+    monkeypatch.delenv("CORVIN_TTS_LOCAL_ONLY")
+    monkeypatch.delenv("CORVIN_TTS_PROVIDER", raising=False)
+    calls = []
+    monkeypatch.setattr(say, "_try_edge", lambda out, text, lang, **kw: calls.append(text) or False)
+    assert vc.synthesize("Edge ist gerade weg.", "de")[:4] == b"RIFF"
+    assert calls == ["Edge ist gerade weg."]
+    monkeypatch.setenv("CORVIN_TTS_LOCAL_ONLY", "1")
+    vc.synthesize("Nur lokal bitte.", "de")
+    assert len(calls) == 1

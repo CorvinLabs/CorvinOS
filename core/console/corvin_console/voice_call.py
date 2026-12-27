@@ -1,14 +1,19 @@
 """Local voice-call engine: endpointing, speech recognition, instant replies, speech output.
 
-Everything runs on this host with free models (whisper.cpp + Piper); no audio
-leaves the machine. Work is never done here: an utterance that is not small talk
+Speech is recognised on this host (whisper.cpp). Replies are spoken with Microsoft's free
+Edge voices, which sends the spoken TEXT to Microsoft; ``CORVIN_TTS_LOCAL_ONLY=1`` or a
+``piper`` pin keeps that local too. Work is never done here: an utterance that is not small talk
 is handed back to the client, which sends it as an ordinary chat message through
 the chat's own gates.
 """
 from __future__ import annotations
 
 import io
+import logging
+import os
 import re
+import shutil
+import subprocess
 import tempfile
 import threading
 import wave
@@ -16,6 +21,8 @@ from collections import deque
 from pathlib import Path
 
 import numpy as np
+
+_log = logging.getLogger(__name__)
 
 SAMPLE_RATE = 16000
 _FRAME = SAMPLE_RATE // 50  # 20 ms
@@ -55,7 +62,8 @@ class Endpointer:
             frame = data[off:off + _FRAME_BYTES]
             samples = np.frombuffer(frame, dtype="<i2").astype(np.float32) / 32768.0
             rms = float(np.sqrt(np.mean(samples * samples)))
-            threshold = max(self._floor * 3.0, 0.012)
+            # low floor: a microphone turned down to ~10 % still has to start an utterance
+            threshold = max(self._floor * 3.0, 0.005)
             if self.assistant_speaking:
                 threshold *= 2.5  # residual echo must not interrupt the reply
             voiced = rms > threshold
@@ -116,8 +124,10 @@ def classify(text: str, lang: str) -> tuple[str, str]:
     if (not bare or _FILLER.match(bare) or _HALLUCINATION.match(clean)
             or clean.startswith(("[", "(", "*"))):
         return "ignore", ""
+    # "Hallo, wie geht es dir?" is still small talk.
+    rest = re.sub(r"^(hallo|hi|hey|servus|moin|hello)( corvin)? ", "", bare)
     for kind, pattern, de, en in _INTENTS:
-        if re.fullmatch(pattern, bare):
+        if re.fullmatch(pattern, bare) or re.fullmatch(pattern, rest):
             return kind, de if lang == "de" else en
     # A spoken sentence must never be read as a slash command.
     return "delegate", clean.lstrip("/ ")
@@ -152,7 +162,7 @@ ACK = {"de": "Alles klar, ich kümmere mich darum.", "en": "All right, I'm on it
 
 _tts_lock = threading.Lock()
 _voices: dict[str, object] = {}
-_cache: dict[tuple[str, str], bytes] = {}
+_cache: dict[tuple[str, str, bool], bytes] = {}
 
 
 def _voice_model(lang: str) -> Path | None:
@@ -178,11 +188,60 @@ def availability(lang: str) -> str | None:
     return None
 
 
+def _cloud_voice_allowed() -> bool:
+    if os.environ.get("CORVIN_TTS_LOCAL_ONLY", "").strip().lower() in ("1", "true", "yes", "on"):
+        return False
+    return os.environ.get("CORVIN_TTS_PROVIDER", "").strip().lower() not in ("piper", "local")
+
+
+def _ffmpeg() -> str:
+    found = shutil.which("ffmpeg")
+    if found:
+        return found
+    try:
+        import imageio_ffmpeg  # noqa: PLC0415
+        return imageio_ffmpeg.get_ffmpeg_exe()
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def _edge(text: str, lang: str) -> bytes | None:
+    """The Edge voice as WAV (every client plays WAV), or None so that Piper speaks."""
+    ffmpeg = _ffmpeg()
+    if not ffmpeg:
+        return None
+    try:
+        import say  # noqa: PLC0415 - voice scripts on sys.path; brings TLS trust, voice table and retries
+
+        with tempfile.TemporaryDirectory(prefix="corvin_call_tts_") as tmp:
+            mp3, wav = Path(tmp) / "say.mp3", Path(tmp) / "say.wav"
+            if not say._try_edge(mp3, text, lang, timeout_s=8):
+                return None
+            subprocess.run([ffmpeg, "-loglevel", "error", "-y", "-i", str(mp3), "-ac", "1", str(wav)],
+                           check=True, capture_output=True, timeout=20)
+            return wav.read_bytes()
+    except Exception as exc:  # noqa: BLE001 - type only: a message could quote the spoken text
+        _log.warning("voice call: edge voice failed (%s), using the local voice", type(exc).__name__)
+        return None
+
+
 def synthesize(text: str, lang: str) -> bytes:
     """WAV bytes. Short fixed phrases are cached so they play without delay."""
-    key = (lang, text)
+    cloud = _cloud_voice_allowed()
+    key = (lang, text, cloud)
     if key in _cache:
         return _cache[key]
+    data = _edge(text, lang) if cloud else None
+    if data is None:
+        data = _piper(text, lang)
+        if cloud:
+            return data  # not cached: Edge is tried again next time
+    if len(text) <= 60 and len(_cache) < 64:
+        _cache[key] = data
+    return data
+
+
+def _piper(text: str, lang: str) -> bytes:
     from piper import PiperVoice  # noqa: PLC0415
 
     with _tts_lock:
@@ -195,10 +254,7 @@ def synthesize(text: str, lang: str) -> bytes:
         buf = io.BytesIO()
         with wave.open(buf, "wb") as wav:
             voice.synthesize_wav(text, wav)
-    data = buf.getvalue()
-    if len(text) <= 60 and len(_cache) < 64:
-        _cache[key] = data
-    return data
+    return buf.getvalue()
 
 
 # A call needs a reply in about a second. The dictation default may be `medium`, which takes ~7 s per utterance on a CPU.
@@ -223,6 +279,9 @@ def transcribe(pcm: bytes, lang: str) -> str:
         from stt.local_whisper import _default_threads  # noqa: PLC0415
 
         samples = np.frombuffer(pcm, dtype="<i2").astype(np.float32) / 32768.0
+        peak = float(np.max(np.abs(samples), initial=0.0))
+        if 0.005 < peak < 0.15:
+            samples = samples * (0.5 / peak)  # a quiet microphone is recognised much better when levelled
         with _stt_lock:  # whisper.cpp inference is not thread safe
             model = _stt_models.get(str(model_file))
             if model is None:
