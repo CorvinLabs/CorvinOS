@@ -1,4 +1,5 @@
 import * as React from "react";
+import { createPortal } from "react-dom";
 import { ProjectMenu } from "@/pages/projects/chat-menu";
 import { classifyDiffLines, diffCounts, DIFF_WITHHELD_TEXT } from "@/lib/diff-lines";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -837,12 +838,17 @@ export function ChatPane({
   sid,
   session: meta,
   onNewChat,
+  composerSlot,
 }: {
   sid: string;
   session?: ChatSessionSummary;
   /** `/new` in the composer: open a fresh chat (the current one keeps running). */
   onNewChat?: () => void;
+  /** Place the input bar elsewhere on the page (Paint: under the drawing). It stays this chat's own composer
+   * with everything it can do; `null` while the slot element is not there yet. */
+  composerSlot?: HTMLElement | null;
 }) {
+  const detached = composerSlot !== undefined;
   const { session: auth, refresh: refreshAuth } = useAuth();
   const csrf = auth!.csrf_token;
   const qc = useQueryClient();
@@ -1639,6 +1645,9 @@ export function ChatPane({
     if (!next) stopVoice();
   }, [setVoiceOut, stopVoice]);
 
+  const placeComposer = (node: React.ReactElement) =>
+    !detached ? node : composerSlot ? createPortal(node, composerSlot) : null;
+
   return (
     <div
       className="relative flex min-h-0 flex-1 flex-col"
@@ -1646,7 +1655,10 @@ export function ChatPane({
       {...paneDropHandlers}
     >
       <DropOverlay active={paneDragging} folders={supportsDirectoryDrop} />
-      <header className="flex items-center gap-3 border-b border-border px-4 py-3" data-testid="chat-header">
+      <header
+        className={cn("flex items-center gap-3 border-b border-border px-4 py-3", detached && "flex-wrap gap-y-1 px-2 py-2")}
+        data-testid="chat-header"
+      >
         <ChatAvatar label="Corvin" icon={Sparkles} />
         <div className="min-w-0 flex-1">
           <div className="truncate font-serif text-lg font-light leading-tight">{meta?.title || "New Chat"}</div>
@@ -1654,7 +1666,7 @@ export function ChatPane({
             web:{sid.slice(0, 10)} · {meta?.turn_count ?? 0} turns
           </div>
         </div>
-        <div className="flex items-center gap-2">
+        <div className={cn("flex items-center gap-2", detached && "flex-wrap gap-1")}>
           <ProjectMenu sid={sid} streaming={streaming} />
           {streaming && bgOpen > 0 && (
             <span
@@ -1914,7 +1926,9 @@ export function ChatPane({
               }}
             />
           )}
-          {messages.length === 0 && <EmptyChat onTry={(t) => setInput(t)} />}
+          {messages.length === 0 && (detached
+            ? <p className="text-center text-xs text-muted-foreground">No messages yet. Write below the drawing.</p>
+            : <EmptyChat onTry={(t) => setInput(t)} />)}
           {capStart > 0 && hiddenCount === 0 && (
             <p className="text-center text-xs text-muted-foreground py-1" data-testid="history-cap-note">
               {capStart} older message{capStart === 1 ? "" : "s"} are not listed in this view.
@@ -1960,7 +1974,9 @@ export function ChatPane({
         </div>
       </div>
 
-      <footer className="px-4 py-3 md:px-6">
+      {placeComposer(<footer className={cn("px-4 py-3 md:px-6", detached && "px-2 py-2 md:px-2")}>
+        {/* The history may be collapsed: an error must still be seen next to the input. */}
+        {detached && error && <p className="mb-1 text-xs text-destructive">{error}</p>}
         {streaming && chatSession.bgChildren.length > 0 && (
           <BackgroundActivity children={chatSession.bgChildren} receivedAt={chatSession.bgChildrenAt} />
         )}
@@ -2133,7 +2149,7 @@ export function ChatPane({
             )}
           </div>
         </div>
-      </footer>
+      </footer>)}
     </div>
   );
 }
