@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+### Added — voice call in the chat and the side chat (2026-12-27)
+- A phone button starts a spoken conversation. Speech recognition (whisper.cpp) and speech output (Piper) run on the console host, free and without cloud calls; what you ask for goes to the chat as a normal message and the answer is read to you. Details: `docs/claude-ref/voice-call.md`.
+
 ### Fixed — OpenAI speech-to-text defaults to `whisper-1`, never translates (2026-12-21)
 - A same-day experiment moved the default to `gpt-4o-transcribe` for quality, but a German voice note then came back translated to English despite an explicit `language="de"` - a documented quirk of the LLM-based GPT-4o transcription models. **New default: `whisper-1`**, the classic acoustic model with no translation behaviour to leak into the transcription endpoint. `CORVIN_STT_OPENAI_MODEL` still overrides it either way.
 - **The vocabulary-biasing prompt sent with every OpenAI transcription call is now a short acronym/proper-noun token list** (`ADR, PR, CI, API, repo, commit, VS Code, GitHub`), not a full English sentence - a prose prompt in one language measurably pulls short-clip output towards that language, which was likely compounding the translation bug above. Overridable via `CORVIN_STT_OPENAI_PROMPT`.

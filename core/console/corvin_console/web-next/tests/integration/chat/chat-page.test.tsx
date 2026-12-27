@@ -178,7 +178,7 @@ describe('ChatPage voice wiring (real components, ADR-0185-adjacent regression c
     // target message id, which only the per-message "Voice summary" passes.
     await waitFor(() => expect(ttsBlob).toHaveBeenCalledWith(
       'Hallo, wie geht es dir heute?', 'de', 'test-csrf',
-      expect.anything(), expect.any(AbortSignal), undefined, undefined,
+      expect.anything(), expect.any(AbortSignal), undefined, undefined, undefined,
     ));
 
     // VoicePlaybackChip renders the "Speaking · DE" control while playing.
@@ -201,7 +201,7 @@ describe('ChatPage voice wiring (real components, ADR-0185-adjacent regression c
     const lastCall = vi.mocked(ttsBlob).mock.calls.at(-1);
     expect(lastCall).toEqual([
       'Hallo, wie geht es dir heute?', 'de', 'test-csrf',
-      'sid-voice-1', expect.any(AbortSignal), undefined, undefined,
+      'sid-voice-1', expect.any(AbortSignal), undefined, undefined, undefined,
     ]);
 
     // Replaying re-enters the "playing" state through the same real chip.
@@ -283,7 +283,7 @@ describe('ChatPage voice summary at the end of every assistant message', () => {
     const { ttsBlob } = await import('@/lib/api');
     await waitFor(() => expect(ttsBlob).toHaveBeenCalledWith(
       'Hallo, das ist die Antwort.', expect.any(String), 'test-csrf',
-      SID, expect.any(AbortSignal), undefined, 'm-vs-1',
+      SID, expect.any(AbortSignal), undefined, 'm-vs-1', undefined,
     ));
   });
 
@@ -299,7 +299,7 @@ describe('ChatPage voice summary at the end of every assistant message', () => {
     const { ttsBlob } = await import('@/lib/api');
     await waitFor(() => expect(ttsBlob).toHaveBeenCalledWith(
       'Older answer.', expect.any(String), 'test-csrf',
-      SID, expect.any(AbortSignal), undefined, 'm-old',
+      SID, expect.any(AbortSignal), undefined, 'm-old', undefined,
     ));
     expect(vi.mocked(ttsBlob).mock.calls.some((c) => c[6] === 'm-new')).toBe(false);
   });

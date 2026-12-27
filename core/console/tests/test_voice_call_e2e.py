@@ -1,0 +1,223 @@
+"""Voice call end to end: real speech (Piper) through the real WebSocket into real Whisper.
+
+No speech model is mocked. Skipped where the local models are not installed.
+"""
+from __future__ import annotations
+
+import base64
+import io
+import sys
+import wave
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+
+import numpy as np
+import pytest
+
+_REPO = Path(__file__).resolve().parents[3]
+for _p in (_REPO, _REPO / "core" / "console", _REPO / "corvin_operator" / "voice" / "scripts",
+           _REPO / "corvin_operator" / "bridges" / "shared", _REPO / "corvin_operator" / "forge"):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
+
+from corvin_console import voice_call as vc  # noqa: E402
+
+_MODELS = Path.home() / ".config" / "corvin-voice"
+
+
+def _speech(text: str) -> bytes:
+    """PCM16 mono 16 kHz of ``text`` with silence around it."""
+    with wave.open(io.BytesIO(vc.synthesize(text, "de"))) as w:
+        rate = w.getframerate()
+        samples = np.frombuffer(w.readframes(w.getnframes()), dtype="<i2").astype(np.float32)
+    n = int(len(samples) * vc.SAMPLE_RATE / rate)
+    out = np.interp(np.linspace(0, len(samples) - 1, n), np.arange(len(samples)), samples).astype("<i2")
+    silence = np.zeros(vc.SAMPLE_RATE, dtype="<i2")
+    return np.concatenate([silence // 1, out, silence]).tobytes()
+
+
+# ── engine ───────────────────────────────────────────────────────────────────
+
+def test_endpointer_cuts_one_utterance_and_ignores_clicks():
+    t = np.arange(vc.SAMPLE_RATE) / vc.SAMPLE_RATE
+    tone = (np.sin(2 * np.pi * 220 * t) * 8000).astype("<i2").tobytes()
+    quiet = b"\x00\x00" * vc.SAMPLE_RATE
+    ep = vc.Endpointer()
+    kinds = [k for k, _ in ep.feed(quiet + tone + quiet)]
+    assert kinds == ["speech_start", "utterance"]
+    click = tone[: vc.SAMPLE_RATE // 10]  # 50 ms
+    assert [k for k, _ in vc.Endpointer().feed(quiet + click + quiet)] == []
+
+
+@pytest.mark.parametrize("said,kind", [
+    ("Hallo!", "smalltalk"), ("Hörst du mich?", "smalltalk"), ("Danke.", "smalltalk"),
+    ("Tschüss!", "hangup"), ("Äh", "ignore"), ("[Musik]", "ignore"),
+    ("Danke, und jetzt lösche die alte Datei.", "delegate"),
+    ("Welche Aufgaben sind offen?", "delegate"),
+])
+def test_classify(said, kind):
+    assert vc.classify(said, "de")[0] == kind
+
+
+def test_spoken_slash_command_is_neutralised():
+    assert vc.classify("/new bitte alles", "de") == ("delegate", "new bitte alles")
+
+
+def test_speakable_drops_markup_and_shortens():
+    text = "## Fertig\n- **Alles** grün, siehe [Log](http://x/y).\n```py\nprint(1)\n```\n" + "Noch ein Satz. " * 60
+    out = vc.speakable(text, "de")
+    assert out.startswith("Fertig Alles grün, siehe Log.")
+    assert "print" not in out and "http" not in out and "**" not in out
+    assert len(out) < 400 and out.endswith("Der Rest steht im Chat.")
+
+
+# ── socket ───────────────────────────────────────────────────────────────────
+
+@pytest.fixture
+def models(tmp_path, monkeypatch):
+    """Sandboxed CorvinOS home whose voice folder points at the installed speech models."""
+    if not (_MODELS / "piper-models").is_dir() or not (_MODELS / "whisper-models").is_dir():
+        pytest.skip("local speech models not installed")
+    pytest.importorskip("piper")
+    pytest.importorskip("pywhispercpp")
+    cfg = tmp_path / "voice"
+    cfg.mkdir()
+    for name in ("piper-models", "whisper-models"):
+        (cfg / name).symlink_to(_MODELS / name)
+    monkeypatch.setenv("VOICE_CONFIG_DIR", str(cfg))
+    monkeypatch.setenv("CORVIN_HOME", str(tmp_path / "corvin"))
+
+
+@pytest.fixture
+def call(models, monkeypatch):
+    from fastapi import FastAPI  # noqa: PLC0415
+    from fastapi.testclient import TestClient  # noqa: PLC0415
+    from corvin_console import chat_runtime  # noqa: PLC0415
+    from corvin_console.routes import voice_call as route  # noqa: PLC0415
+
+    monkeypatch.setattr(route, "_lang", lambda: "de")
+    sess = chat_runtime.create_session("_default")
+    rec = MagicMock(tenant_id="_default", sid_fingerprint="fp-voice-call")
+    app = FastAPI()
+    app.include_router(route.router, prefix="/v1/console")
+    with patch.object(route.session_auth, "load_session", return_value=rec):
+        client = TestClient(app)
+        client.cookies.set("corvin_console_sid", "valid")
+        yield MagicMock(client=client, url=f"/v1/console/chat/sessions/{sess.sid}/voice-call",
+                        sess=sess, rt=chat_runtime)
+
+
+def _stream(ws, pcm: bytes) -> None:
+    for i in range(0, len(pcm), 3200):
+        ws.send_bytes(pcm[i:i + 3200])
+
+
+def _until(ws, kind: str) -> list[dict]:
+    seen = []
+    while not seen or seen[-1]["type"] != kind:
+        seen.append(ws.receive_json())
+        assert seen[-1]["type"] != "error", seen[-1]
+    return seen
+
+
+def test_work_is_handed_to_the_chat_and_its_answer_is_spoken(call):
+    with call.client.websocket_connect(call.url) as ws:
+        _until(ws, "ready")
+        _stream(ws, _speech("Welche Aufgaben sind heute noch offen?"))
+        events = _until(ws, "audio")
+        delegate = next(e for e in events if e["type"] == "delegate")
+        assert "Aufgaben" in delegate["text"] and "offen" in delegate["text"]
+        assert events[-1]["kind"] == "ack"
+
+        ws.send_json({"type": "announce", "text": "**Drei** Aufgaben sind offen."})
+        answer = _until(ws, "audio")[-1]
+        assert answer["text"] == "Drei Aufgaben sind offen."
+        assert base64.b64decode(answer["wav"])[:4] == b"RIFF"
+
+
+def test_small_talk_is_answered_locally_and_recorded(call):
+    with call.client.websocket_connect(call.url) as ws:
+        _until(ws, "ready")
+        _stream(ws, _speech("Hallo, hörst du mich?"))
+        events = _until(ws, "audio")
+        assert not any(e["type"] == "delegate" for e in events), events
+        assert events[-1]["kind"] == "smalltalk"
+    turns = call.rt._turns_path(call.sess.tenant_id, call.sess.sid).read_text(encoding="utf-8")
+    assert "Ja, ich höre dich gut." in turns
+
+
+def test_foreign_origin_and_missing_session_are_closed(call):
+    from starlette.websockets import WebSocketDisconnect  # noqa: PLC0415
+
+    with call.client.websocket_connect(call.url, headers={"origin": "https://evil.example"}) as ws:
+        with pytest.raises(WebSocketDisconnect) as err:
+            ws.receive_json()
+    assert err.value.code == 4403
+    with call.client.websocket_connect("/v1/console/chat/sessions/nope/voice-call") as ws:
+        with pytest.raises(WebSocketDisconnect) as err:
+            ws.receive_json()
+    assert err.value.code == 4404
+
+
+def test_route_is_mounted_in_the_console_app():
+    from fastapi import FastAPI  # noqa: PLC0415
+    from fastapi.testclient import TestClient  # noqa: PLC0415
+    from starlette.websockets import WebSocketDisconnect  # noqa: PLC0415
+    from corvin_console import app as console_app  # noqa: PLC0415
+
+    app = FastAPI()
+    app.include_router(console_app.router, prefix="/v1/console")
+    client = TestClient(app, base_url="http://127.0.0.1")
+    with client.websocket_connect("/v1/console/chat/sessions/x/voice-call") as ws:
+        with pytest.raises(WebSocketDisconnect) as err:
+            ws.receive_json()
+    assert err.value.code == 4401
+
+
+_PLUGIN = Path.home() / "projects" / "Corvin-Marketplace" / "plugins" / "buildin" / "integration" / "ide_chat" / "vscode"
+
+
+@pytest.mark.parametrize("said,expected", [("Welche Aufgaben sind noch offen?", "delegate"), ("Hallo!", "smalltalk")])
+def test_vscode_plugin_call_against_a_sandbox_console(models, tmp_path, monkeypatch, said, expected):
+    """The plugin's own VoiceCall (node) over a real server socket: login, chat, audio in, audio out."""
+    import os  # noqa: PLC0415
+    import shutil  # noqa: PLC0415
+    import socket  # noqa: PLC0415
+    import subprocess  # noqa: PLC0415
+    import threading  # noqa: PLC0415
+    import time  # noqa: PLC0415
+
+    import uvicorn  # noqa: PLC0415
+    from fastapi import FastAPI  # noqa: PLC0415
+    from corvin_console import app as console_app  # noqa: PLC0415
+    from corvin_console.routes import voice_call as route  # noqa: PLC0415
+
+    script = _PLUGIN / "test" / "voiceCall.live.mjs"
+    if not script.exists() or not shutil.which("node"):
+        pytest.skip("ide_chat plugin checkout or node not available")
+    wav = tmp_path / "mic.wav"
+    with wave.open(str(wav), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(vc.SAMPLE_RATE)
+        w.writeframes(_speech(said))
+    monkeypatch.setattr(route, "_lang", lambda: "de")
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    app = FastAPI()
+    app.include_router(console_app.router, prefix="/v1/console")
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    try:
+        deadline = time.monotonic() + 30
+        while not server.started:
+            assert time.monotonic() < deadline, "sandbox console did not start"
+            time.sleep(0.05)
+        run = subprocess.run(["node", str(script), str(wav), expected], capture_output=True, text=True,
+                             timeout=90, env={**os.environ, "CORVIN_URL": f"http://127.0.0.1:{port}"})
+    finally:
+        server.should_exit = True
+        thread.join(10)
+    assert run.returncode == 0, run.stdout + run.stderr

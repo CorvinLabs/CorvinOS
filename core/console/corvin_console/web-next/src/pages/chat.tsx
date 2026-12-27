@@ -115,6 +115,8 @@ import {
   useStreamStates,
 } from "@/lib/streaming-state";
 import { useVoicePlayback, type VoiceState } from "@/lib/useVoicePlayback";
+import { useVoiceCall } from "@/lib/useVoiceCall";
+import { VoiceCallBar, VoiceCallButton } from "@/components/chat/VoiceCallControls";
 import { ttsFallbackLanguage, ttsLanguageChoice } from "@/lib/tts-language";
 import { ChatAvatar } from "@/components/chat/ChatAvatar";
 import { DaySeparator } from "@/components/chat/DaySeparator";
@@ -976,6 +978,12 @@ export function ChatPane({
   // inside `ws.onmessage → handleEvent` into refs so the captured
   // handler always sees the current value.
   const voiceOutRef = React.useRef(voiceOut);
+  // Voice call: while it is on, it speaks the answers instead of the turn voice.
+  const call = useVoiceCall(sid, {
+    onDelegate: (text) => sendUserRef.current(text),
+    onError: (message) => setError(message),
+  });
+  const callAnnouncedRef = React.useRef(false);
   const ttsLangRef = React.useRef(ttsLang);
   const ttsLangPinnedRef = React.useRef(ttsLangPinned);
   React.useEffect(() => {
@@ -1103,7 +1111,7 @@ export function ChatPane({
   // cuts a live reply off — and skips what the live voice already said.
   const recaps = useRecapProvider(sid, messages, { streaming, voiceOn: voiceOut });
   useAutoPlayTaskSummaries(sid, {
-    enabled: voiceOut,
+    enabled: voiceOut && call.phase === "off",
     idle: voiceState === "idle" && !streaming,
     // One client of the chat plays a recap (the console inside the IDE and a browser tab are
     // separate browsers with separate "heard" lists): the server hands it to the first to ask.
@@ -1144,7 +1152,7 @@ export function ChatPane({
       if (!pending) return;
       clearTimeout(pending.timer);
       pendingSpeakRef.current = null;
-      if (voiceOutRef.current) {
+      if (voiceOutRef.current && !call.isActive()) {
         // Remember that this turn was already spoken so a final result that
         // still trickles in late (timer fired early) is not spoken twice.
         fallbackSpokenRef.current = true;
@@ -1162,6 +1170,13 @@ export function ChatPane({
       // ADR-2236: an interim result (a wake-up while background tasks still run) is
       // progress. Speaking it would read out every update and replay the last one.
       if (evt.type === "result" && evt.text && !evt.interim) {
+        // On a call the first result is spoken at once; the annotated follow-up is not repeated.
+        if (call.isActive()) {
+          if (!callAnnouncedRef.current) call.announce(evt.text);
+          callAnnouncedRef.current = !!evt.annotation_pending;
+          setLastTts({ text: evt.text, lang: ttsLangRef.current });
+          return;
+        }
         // Language Priority (ADR-0643 — Language Priority Resolver):
         //   1. Profile Setting (display_language) — CANONICAL when pinned
         //   2. Input/Response Detection — auto-detect when profile not set
@@ -2058,6 +2073,8 @@ export function ChatPane({
               </Button>
             </div>
           )}
+          <VoiceCallBar phase={call.phase} muted={call.muted} heard={call.heard}
+            onMute={call.toggleMute} onStop={call.stop} />
           {/* Main input row — one pill card, same shape across the three
               conversation surfaces (session, group, peer) so they share
               one input language (originally matched to the now-deleted
@@ -2115,6 +2132,8 @@ export function ChatPane({
               onHasTextChange={setComposerHasText}
               onEntityHintChange={setCccEntityHint}
             />
+            <VoiceCallButton active={call.phase !== "off"} onStop={call.stop}
+              onStart={() => { stopVoice(); void call.start(); }} />
             {streaming && steerOpen && composerHasText && (
               <Button
                 variant="accent"

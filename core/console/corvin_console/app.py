@@ -109,6 +109,7 @@ from .routes import (
     workflow_composer as workflow_composer_route,
     workflow_readiness as workflow_readiness_route,
     voice as voice_route,
+    voice_call as voice_call_route,
     voice_summary as voice_summary_route,
     remediation_routes,
     # workflows_route replaced by PluginLoader (ADR-0039 Phase 6)
@@ -435,6 +436,7 @@ router.include_router(chat_route.router, tags=["console-chat"])
 # ADR-2216 — Group chat (human/agent/a2a_peer participants).
 router.include_router(chat_groups_route.router, tags=["console-chat-groups"])
 router.include_router(voice_route.router, tags=["console-voice"])
+router.include_router(voice_call_route.router, tags=["console-voice-call"])
 # Phase 1: Voice Summary (Opt-In, Graceful Degradation)
 router.include_router(voice_summary_route.router, tags=["console-voice-summary"])
 # ADR-0039 — Workflow Builder (Phases 1-7, Phase 6: plugin migration).
