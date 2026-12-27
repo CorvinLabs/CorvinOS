@@ -14,7 +14,7 @@ const vendored = join(here, "../../public/canvas-panel/canvas-panel.js");
 const marketplace =
   process.env.CORVIN_MARKETPLACE_ROOT ??
   join(process.env.HOME ?? "", "projects/Corvin-Marketplace");
-const source = join(marketplace, "plugins/buildin/integration/ide_chat/shared/webview/canvas-panel.js");
+const source = join(marketplace, "plugins/buildin/media/paint/src/canvas-panel.js");
 
 describe("vendored canvas panel", () => {
   it("is present in the console build", () => {

@@ -299,3 +299,8 @@ export const LayerForgeAnalyticsPage = React.lazy(() =>
 // Vibe Engineering panels (ADR-0400 dashboard + secondary views)
 
 
+
+// Sidebar page of the Marketplace plugin `paint` - mounted from the capability manifest while installed and enabled.
+export const PaintPage = React.lazy(() =>
+  import("@/pages/paint").then((m) => ({ default: m.PaintPage }))
+);
