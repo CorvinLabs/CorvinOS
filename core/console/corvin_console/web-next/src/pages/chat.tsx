@@ -833,7 +833,7 @@ const HISTORY_WINDOW = 60;
 const HISTORY_WINDOW_STEP = 100;
 const HISTORY_CAP = 1000;
 
-function ChatPane({
+export function ChatPane({
   sid,
   session: meta,
   onNewChat,

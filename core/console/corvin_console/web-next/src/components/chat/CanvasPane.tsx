@@ -106,7 +106,7 @@ export function CanvasPane({
       doc = next;
       setOpenCanvasContext(
         next
-          ? { canvasId: next.canvas_id, ownerRef, version: next.version, agentInboxPath: next.agent_inbox_path ?? null }
+          ? { canvasId: next.canvas_id, ownerScope, ownerRef, version: next.version, agentInboxPath: next.agent_inbox_path ?? null }
           : null,
       );
       deliver({ type: "canvasState", canvas: next });

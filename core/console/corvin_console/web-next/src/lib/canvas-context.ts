@@ -9,6 +9,7 @@
  */
 
 export interface OpenCanvasContext {
+  ownerScope?: "chat" | "project";
   canvasId: string;
   ownerRef: string;
   version: number;
@@ -30,7 +31,7 @@ export function canvasHintSuffix(): string {
   if (!current || !current.agentInboxPath) return "";
   return (
     `\n\n[Canvas open: inbox_path=${current.agentInboxPath}, base_version=${current.version}, ` +
-    `owner_scope=chat, owner_ref=${current.ownerRef}, canvas_id=${current.canvasId}. ` +
+    `owner_scope=${current.ownerScope ?? "chat"}, owner_ref=${current.ownerRef}, canvas_id=${current.canvasId}. ` +
     `Use assistant.canvas_draw (and assistant.canvas_import_image first for a new image) to draw on it - ` +
     `several separate calls, one stroke or shape each, roughly in the order you would actually draw it ` +
     `(outline first, then details), so the person watching sees it build up instead of appearing all at once. ` +
