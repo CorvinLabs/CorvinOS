@@ -241,6 +241,13 @@ font-family:var(--vscode-font-family,"Segoe UI",system-ui,sans-serif);font-size:
       ctx.moveTo(p[0][0], p[0][1]);
       if (p.length === 1) ctx.lineTo(p[0][0] + 0.01, p[0][1]);
       for (let i = 1; i < p.length; i++) ctx.lineTo(p[i][0], p[i][1]);
+      // A path drawn point by point (a heart, a leaf) is filled too when asked; fill() closes it itself.
+      if (s.fill && p.length > 2) {
+        ctx.save();
+        ctx.fillStyle = s.fill_color || s.fillColor || s.color;
+        ctx.fill();
+        ctx.restore();
+      }
       ctx.stroke();
     }
   }
@@ -1156,6 +1163,6 @@ font-family:var(--vscode-font-family,"Segoe UI",system-ui,sans-serif);font-size:
   root.CorvinCanvasPanel = Object.freeze({
     mount,
     // Pure helpers, exported for the node tests (no DOM needed).
-    _internal: Object.freeze({ tracePath, wrapLines, layerBBox, hitLayer, fontString, SHAPES, PALETTE, FAMILIES, SIZES }),
+    _internal: Object.freeze({ tracePath, drawStroke, wrapLines, layerBBox, hitLayer, fontString, SHAPES, PALETTE, FAMILIES, SIZES }),
   });
 })(typeof window !== "undefined" ? window : globalThis);
