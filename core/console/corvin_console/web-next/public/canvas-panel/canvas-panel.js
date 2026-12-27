@@ -39,6 +39,22 @@
   const ICONS = {
     maximize: '<path d="M4 9V4h5"/><path d="M15 4h5v5"/><path d="M20 15v5h-5"/><path d="M9 20H4v-5"/>',
     minimize: '<path d="M9 4v5H4"/><path d="M15 4v5h5"/><path d="M20 15h-5v5"/><path d="M4 15h5v5"/>',
+    select: '<path d="M6 3l12 10h-6l3 7-3 1-3-7-3 4z"/>',
+    pen: '<path d="M4 20l1-5L16 4l4 4L9 19z"/><path d="M14 6l4 4"/>',
+    eraser: '<path d="M4 16l10-11 6 6-8 9H8z"/><path d="M9 11l6 6"/><path d="M12 20h8"/>',
+    rect: '<rect x="4" y="6" width="16" height="12"/>',
+    "round-rect": '<rect x="4" y="6" width="16" height="12" rx="5"/>',
+    diamond: '<path d="M12 3l9 9-9 9-9-9z"/>',
+    ellipse: '<ellipse cx="12" cy="12" rx="9" ry="7"/>',
+    triangle: '<path d="M12 4l9 16H3z"/>',
+    star: '<path d="M12 3l2.7 5.8 6.3.7-4.7 4.3 1.3 6.2L12 16.9 6.4 20l1.3-6.2L3 9.5l6.3-.7z"/>',
+    hexagon: '<path d="M8 4h8l5 8-5 8H8l-5-8z"/>',
+    line: '<path d="M5 19L19 5"/>',
+    arrow: '<path d="M5 19L19 5"/><path d="M10 5h9v9"/>',
+    text: '<path d="M5 6V4h14v2"/><path d="M12 4v16"/><path d="M9 20h6"/>',
+    image: '<rect x="3" y="5" width="18" height="14"/><path d="M5 17l5-5 4 4 2-2 3 3"/><circle cx="16" cy="9" r="1.5"/>',
+    save: '<path d="M5 4h11l3 3v13H5z"/><path d="M8 4v5h7V4"/><path d="M8 20v-6h8v6"/>',
+    back: '<path d="M10 6l-6 6 6 6"/><path d="M4 12h16"/>',
   };
   function iconSvg(name) {
     return `<svg class="svg" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${ICONS[name] || ""}</svg>`;
@@ -47,51 +63,72 @@
   // Self-contained styles: both hosts get the identical look without depending on each host's stylesheet.
   const STYLE_ID = "corvin-canvas-panel-style";
   const STYLE = `
-.canvas-panel{position:relative;font-size:12px;color:var(--cp-fg,#24292f)}
+.canvas-panel{position:relative;
+--cp-bg:var(--vscode-editor-background,#1f1f1f);--cp-surface:var(--vscode-sideBar-background,#181818);
+--cp-fg:var(--vscode-foreground,#cccccc);--cp-border:var(--vscode-panel-border,#2b2b2b);
+--cp-accent:var(--vscode-focusBorder,#0078d4);--cp-hover:var(--vscode-toolbar-hoverBackground,rgba(90,93,94,.31));
+--cp-input:var(--vscode-dropdown-background,#313131);--cp-input-border:var(--vscode-dropdown-border,#3c3c3c);
+--cp-btn:var(--vscode-button-background,#0078d4);--cp-btn-fg:var(--vscode-button-foreground,#ffffff);
+--cp-btn-hover:var(--vscode-button-hoverBackground,#026ec1);--cp-sel:var(--vscode-list-activeSelectionBackground,#04395e);
+--cp-sel-fg:var(--vscode-list-activeSelectionForeground,#ffffff);
+font-family:var(--vscode-font-family,"Segoe UI",system-ui,sans-serif);font-size:13px;color:var(--cp-fg)}
 .canvas-panel button,.canvas-panel select,.canvas-panel input{font:inherit;color:inherit}
-.canvas-panel select{background:var(--cp-surface,#fff);color:var(--cp-fg,#24292f);border:1px solid var(--cp-border,#d0d7de);border-radius:4px;font-size:11px;padding:1px 3px}
-.canvas-panel option{background:var(--cp-surface,#fff);color:var(--cp-fg,#24292f)}
-.canvas-panel .canvas-fill-label{font-size:11px;display:flex;align-items:center;gap:3px}
-.canvas-menubar{display:flex;gap:2px;padding:2px 4px;border-bottom:1px solid var(--cp-border,#d0d7de);align-items:center;flex-wrap:wrap}
-.canvas-menu-btn{background:none;border:0;padding:3px 8px;border-radius:4px;cursor:pointer}
-.canvas-menu-btn[aria-expanded="true"]{background:var(--cp-accent,#f5a524);color:#1f2328}
-.canvas-dropdown{position:absolute;z-index:50;min-width:200px;background:var(--cp-surface,#fff);border:1px solid var(--cp-border,#d0d7de);border-radius:6px;box-shadow:0 8px 24px rgba(0,0,0,.25);padding:4px 0}
-.canvas-dropdown button{display:flex;width:100%;justify-content:space-between;gap:16px;background:none;border:0;padding:4px 12px;text-align:left;cursor:pointer}
-.canvas-dropdown button:hover:not([disabled]){background:var(--cp-accent,#f5a524);color:#1f2328}
-.canvas-dropdown button[disabled]{opacity:.45;cursor:default}
-.canvas-dropdown .sep{height:1px;margin:4px 0;background:var(--cp-border,#d0d7de)}
-.canvas-dropdown .kbd{opacity:.6;font-size:10px}
-.canvas-bar{display:flex;flex-wrap:wrap;gap:4px;padding:4px;align-items:center}
-.canvas-tool,.canvas-new,.canvas-refresh,.canvas-image,.canvas-save,.canvas-close,.canvas-layer-btn{font-size:11px;padding:2px 7px;border:1px solid var(--cp-border,#d0d7de);border-radius:4px;background:var(--cp-surface,#fff);cursor:pointer}
-.canvas-tool[aria-pressed="true"]{background:var(--cp-accent,#f5a524);color:#1f2328;border-color:var(--cp-accent,#f5a524)}
-.canvas-swatch{width:16px;height:16px;border-radius:3px;border:1px solid var(--cp-border,#d0d7de);padding:0;cursor:pointer}
-.canvas-swatch[aria-pressed="true"]{outline:2px solid var(--cp-accent,#f5a524);outline-offset:1px}
-.canvas-color{width:24px;height:22px;padding:0;border:1px solid var(--cp-border,#d0d7de)}
-.canvas-body{display:flex;flex:1 1 auto;min-height:0;gap:6px}
-.canvas-stage{position:relative;flex:1 1 auto;min-height:0;min-width:0;overflow:hidden;display:flex;align-items:center;justify-content:center;background:var(--cp-bg,#f6f8fa)}
-.canvas-stage-canvas{display:block;touch-action:none;background:#fff;box-shadow:0 1px 4px rgba(0,0,0,.15)}
-.canvas-maximize{position:absolute;top:6px;right:6px;z-index:5;background:var(--cp-surface,#fff);border:1px solid var(--cp-border,#d0d7de);border-radius:6px;padding:4px;cursor:pointer;color:inherit}
-.canvas-maximize[aria-pressed="true"]{background:var(--cp-accent,#f5a524);color:#1f2328}
-.canvas-maximize svg{width:18px;height:18px}
-.canvas-text-editor{position:absolute;z-index:6;border:1px dashed var(--cp-accent,#f5a524);background:transparent;outline:none;resize:none;overflow:hidden;white-space:pre;padding:0;margin:0;min-width:40px;min-height:1em}
-.canvas-status{font-size:11px;padding:2px 6px;min-height:16px;opacity:.85}
-.canvas-status.error{color:#cf222e}
-.canvas-layers{width:200px;flex:0 0 auto;overflow-y:auto;border-left:1px solid var(--cp-border,#d0d7de);font-size:11px;padding:4px}
-.canvas-group{border-bottom:1px solid var(--cp-border,#d0d7de);padding:2px 0 4px}
-.canvas-group-head{display:flex;align-items:center;gap:4px;font-weight:600;padding:2px 0}
-.canvas-group-head .canvas-group-toggle{background:none;border:0;cursor:pointer;padding:0 2px}
+.canvas-panel button:focus-visible,.canvas-panel select:focus-visible,.canvas-panel input:focus-visible{outline:1px solid var(--cp-accent);outline-offset:-1px}
+.canvas-panel select{height:24px;background:var(--cp-input);color:var(--cp-fg);border:1px solid var(--cp-input-border);border-radius:2px;font-size:12px;padding:0 4px}
+.canvas-panel option{background:var(--cp-input);color:var(--cp-fg)}
+.canvas-panel input[type=checkbox]{accent-color:var(--cp-btn);margin:0;width:14px;height:14px}
+.canvas-panel .canvas-fill-label{font-size:12px;display:flex;align-items:center;gap:4px;padding:0 2px}
+.canvas-menubar{display:flex;gap:0;padding:0 0 0 4px;border-bottom:1px solid var(--cp-border);align-items:center;flex-wrap:wrap;background:var(--cp-surface);min-height:36px}
+.canvas-menu-btn{background:none;border:0;padding:4px 8px;border-radius:4px;cursor:pointer}
+.canvas-menu-btn:hover,.canvas-menu-btn[aria-expanded="true"]{background:var(--cp-hover)}
+.canvas-dropdown{position:absolute;z-index:50;min-width:220px;background:var(--vscode-menu-background,#1f1f1f);color:var(--vscode-menu-foreground,#cccccc);border:1px solid var(--vscode-menu-border,#454545);border-radius:5px;box-shadow:0 2px 8px rgba(0,0,0,.36);padding:4px}
+.canvas-dropdown button{display:flex;width:100%;justify-content:space-between;gap:24px;background:none;border:0;border-radius:3px;padding:3px 16px;text-align:left;cursor:pointer}
+.canvas-dropdown button:hover:not([disabled]){background:var(--vscode-menu-selectionBackground,#0078d4);color:var(--vscode-menu-selectionForeground,#ffffff)}
+.canvas-dropdown button[disabled]{opacity:.4;cursor:default}
+.canvas-dropdown .sep{height:1px;margin:4px 6px;background:var(--vscode-menu-separatorBackground,#454545)}
+.canvas-dropdown .kbd{opacity:.7;font-size:12px}
+.canvas-bar{display:flex;flex-wrap:wrap;gap:4px;padding:2px 4px;align-items:center;background:var(--cp-surface);border-bottom:1px solid var(--cp-border)}
+.canvas-tool{display:inline-flex;align-items:center;justify-content:center;min-width:26px;height:26px;padding:0 4px;border:1px solid transparent;border-radius:4px;background:none;cursor:pointer}
+.canvas-tool:hover{background:var(--cp-hover)}
+.canvas-tool[aria-pressed="true"]{background:var(--vscode-inputOption-activeBackground,rgba(36,137,219,.32));border-color:var(--cp-accent)}
+.canvas-tool svg,.canvas-image svg,.canvas-save svg,.canvas-close svg{width:16px;height:16px}
+.canvas-new,.canvas-refresh{height:26px;padding:0 12px;border:0;border-radius:2px;background:var(--cp-btn);color:var(--cp-btn-fg);cursor:pointer}
+.canvas-new:hover,.canvas-refresh:hover{background:var(--cp-btn-hover)}
+.canvas-image,.canvas-save,.canvas-close{display:inline-flex;align-items:center;gap:5px;height:26px;padding:0 8px;border:0;border-radius:4px;background:none;cursor:pointer;font-size:12px}
+.canvas-image:hover,.canvas-save:hover,.canvas-close:hover{background:var(--cp-hover)}
+.canvas-swatches{display:inline-flex;gap:2px;flex-wrap:wrap}
+.canvas-swatch{width:16px;height:16px;border-radius:2px;border:1px solid var(--cp-input-border);padding:0;cursor:pointer}
+.canvas-swatch[aria-pressed="true"]{outline:2px solid var(--cp-accent);outline-offset:1px}
+.canvas-color{width:24px;height:22px;padding:0;border:1px solid var(--cp-input-border);background:var(--cp-input);border-radius:2px}
+.canvas-body{display:flex;flex:1 1 auto;min-height:0;gap:0}
+.canvas-stage{position:relative;flex:1 1 auto;min-height:0;min-width:0;overflow:hidden;display:flex;align-items:center;justify-content:center;background:var(--cp-bg)}
+.canvas-stage-canvas{display:block;touch-action:none;background:#fff;box-shadow:0 2px 8px rgba(0,0,0,.36)}
+.canvas-maximize{margin:3px 0 3px auto;display:inline-flex;align-items:center;gap:6px;height:32px;padding:0 12px;border:0;border-radius:2px;background:var(--cp-btn);cursor:pointer;font-weight:600}
+.canvas-panel button.canvas-maximize{color:var(--cp-btn-fg)}
+.canvas-maximize:hover{background:var(--cp-btn-hover)}
+.canvas-maximize svg{width:20px;height:20px}
+.canvas-text-editor{position:absolute;z-index:6;border:1px dashed var(--cp-accent);background:transparent;outline:none;resize:none;overflow:hidden;white-space:pre;padding:0;margin:0;min-width:40px;min-height:1em}
+.canvas-status{font-size:12px;padding:2px 8px;min-height:18px;opacity:.85;background:var(--cp-surface);border-top:1px solid var(--cp-border)}
+.canvas-status.error{color:var(--vscode-errorForeground,#f85149)}
+.canvas-layers{width:200px;flex:0 0 auto;overflow-y:auto;background:var(--cp-surface);border-left:1px solid var(--cp-border);font-size:13px;padding:0}
+.canvas-layers-title{font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.04em;padding:6px 8px 4px}
+.canvas-layers-empty{padding:4px 8px}
+.canvas-group{padding:0}
+.canvas-group-head{display:flex;align-items:center;gap:4px;font-weight:700;height:22px;padding:0 6px}
+.canvas-group-head:hover,.canvas-layer-row:hover{background:var(--vscode-list-hoverBackground,#2a2d2e)}
+.canvas-group-head .canvas-group-toggle{background:none;border:0;cursor:pointer;padding:0;width:14px}
 .canvas-group-head .canvas-layer-kind{text-transform:none}
-.canvas-layer-row{display:flex;align-items:center;gap:4px;padding:2px 2px 2px 14px;border-radius:4px;cursor:pointer}
-.canvas-layer-row.selected{background:color-mix(in srgb,var(--cp-accent,#f5a524) 28%,transparent)}
+.canvas-layer-row{display:flex;align-items:center;gap:4px;height:22px;padding:0 6px 0 20px;cursor:pointer}
+.canvas-layer-row.selected{background:var(--cp-sel);color:var(--cp-sel-fg)}
 .canvas-layer-kind{flex:1;text-transform:capitalize;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.canvas-layer-who{border-radius:6px;padding:0 4px;font-size:9px;border:1px solid var(--cp-border,#d0d7de)}
-.who-agent{background:color-mix(in srgb,var(--cp-accent,#f5a524) 30%,transparent)}
-.canvas-layer-del{background:none;border:0;cursor:pointer;opacity:.6;padding:0 2px}
-.canvas-picker-bar{display:flex;flex-wrap:wrap;gap:4px;padding:4px 8px;align-items:center}
-.canvas-picker-list{padding:0 8px 8px;overflow-y:auto}
-.canvas-picker-row{display:flex;align-items:center;gap:8px;padding:3px 0;border-bottom:1px solid var(--cp-border,#d0d7de)}
-.canvas-picker-open{background:none;border:0;color:inherit;text-decoration:underline;cursor:pointer;flex:1;text-align:left}
-.canvas-empty{font-size:11px;padding:6px 0;opacity:.7}
+.canvas-layer-who{border-radius:9px;padding:0 6px;font-size:10px;background:var(--vscode-badge-background,#616161);color:var(--vscode-badge-foreground,#f8f8f8)}
+.canvas-layer-del{background:none;border:0;cursor:pointer;opacity:.7;padding:0 2px}
+.canvas-picker-bar{display:flex;flex-wrap:wrap;gap:6px;padding:8px;align-items:center}
+.canvas-picker-list{padding:0;overflow-y:auto}
+.canvas-picker-row{display:flex;align-items:center;gap:8px;height:24px;padding:0 8px}
+.canvas-picker-row:hover{background:var(--vscode-list-hoverBackground,#2a2d2e)}
+.canvas-panel .canvas-picker-open{background:none;border:0;color:var(--vscode-textLink-foreground,#4daafc);cursor:pointer;flex:1;text-align:left}
+.canvas-empty{font-size:12px;padding:6px 8px;opacity:.7}
 .muted{opacity:.7}
 `;
   function ensureStyles(doc) {
@@ -310,6 +347,8 @@
     let activeId = null;        // the layer the style controls read from / the text editor reopens
     let showGrid = false;
     let maximized = false;
+    // A host whose "maximise" only fills its own view (the VS Code side bar) names it accordingly.
+    const [maxLabel, restoreLabel] = opts.maximizeLabels || ["Full screen", "Exit full screen"];
     let menuOpen = null;
     const collapsed = new Set();
     const undoStack = [];       // layer ids this viewer added, newest last
@@ -385,7 +424,7 @@
         { label: "Duplicate selected", kbd: "Ctrl+D", run: duplicateSelected, disabled: !selected.size },
       ] },
       { label: "View", items: () => [
-        { label: maximized ? "Restore panel" : "Maximize panel", run: () => setMaximized(!maximized) },
+        { label: maximized ? restoreLabel : maxLabel, run: () => setMaximized(!maximized) },
         { label: showGrid ? "Hide grid" : "Show grid", run: () => { showGrid = !showGrid; paint(); } },
       ] },
       { label: "Layer", items: () => [
@@ -456,8 +495,11 @@
     toolbar.setAttribute("aria-label", "Canvas tools");
     const toolBtns = {};
     for (const t of TOOLS) {
-      const b = el("button", "canvas-tool", LABEL[t]);
+      const b = el("button", "canvas-tool");
       b.type = "button";
+      b.innerHTML = iconSvg(t);
+      b.title = LABEL[t];
+      b.setAttribute("aria-label", LABEL[t]);
       b.dataset.tool = t;
       b.addEventListener("click", () => setTool(t));
       toolBtns[t] = b;
@@ -523,6 +565,7 @@
     alignSel.addEventListener("change", () => { style.align = alignSel.value; applyTextStyleFromControls(); });
     const imageBtn = el("button", "canvas-image", "Insert image...");
     imageBtn.type = "button";
+    imageBtn.innerHTML = `${iconSvg("image")}<span>Insert image...</span>`;
     const fileInput = el("input", "canvas-file-input");
     fileInput.type = "file";
     fileInput.accept = "image/png,image/jpeg,image/webp";
@@ -530,9 +573,11 @@
     imageBtn.addEventListener("click", () => fileInput.click());
     const saveBtn = el("button", "canvas-save", "Save as image...");
     saveBtn.type = "button";
+    saveBtn.innerHTML = `${iconSvg("save")}<span>Save as image...</span>`;
     saveBtn.addEventListener("click", saveAsPng);
     const closeBtn = el("button", "canvas-close", "Back to list");
     closeBtn.type = "button";
+    closeBtn.innerHTML = `${iconSvg("back")}<span>Back to list</span>`;
     closeBtn.addEventListener("click", () => post({ type: "canvasClose" }));
     toolbar.append(swatches, colorInput, fillLabel, widthSel, dashSel, opacitySel, shadowLabel, fontSel, sizeSel, boldBtn, italicBtn, alignSel, imageBtn, fileInput, saveBtn, closeBtn);
 
@@ -547,10 +592,9 @@
     stage.append(textArea);
     const maximizeBtn = el("button", "canvas-maximize");
     maximizeBtn.type = "button";
-    maximizeBtn.style.position = "absolute";
     function renderMaximizeBtn() {
-      maximizeBtn.innerHTML = iconSvg(maximized ? "minimize" : "maximize");
-      maximizeBtn.title = maximized ? "Restore" : "Maximize";
+      maximizeBtn.innerHTML = `${iconSvg(maximized ? "minimize" : "maximize")}<span>${maximized ? restoreLabel : maxLabel}</span>`;
+      maximizeBtn.title = maximized ? `${restoreLabel} (Esc)` : maxLabel;
       maximizeBtn.setAttribute("aria-label", maximizeBtn.title);
       maximizeBtn.setAttribute("aria-pressed", String(maximized));
     }
@@ -563,7 +607,7 @@
     renderMaximizeBtn();
     maximizeBtn.addEventListener("click", () => setMaximized(!maximized));
     wrap.addEventListener("keydown", (e) => { if (e.key === "Escape" && maximized && !textEdit) { e.preventDefault(); setMaximized(false); } }, true);
-    stage.append(maximizeBtn);
+    menubar.append(maximizeBtn);
 
     const layersPanel = css(el("div", "canvas-layers"), { width: "200px", flex: "0 0 auto", overflowY: "auto" });
     body.append(stage, layersPanel);
@@ -672,6 +716,7 @@
     // ---- layer panel: layers folded by group (an agent turn, a task, or a merge group) -----------------------------------
     function renderLayers() {
       layersPanel.textContent = "";
+      layersPanel.append(el("div", "canvas-layers-title", "Layers"));
       const layers = layersOrEmpty();
       if (!layers.length) { layersPanel.append(el("div", "muted canvas-layers-empty", "No layers yet.")); return; }
       // Newest first, like a paint program's layer stack; consecutive layers sharing a group become one folded entry.

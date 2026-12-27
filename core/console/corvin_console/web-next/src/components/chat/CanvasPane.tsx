@@ -75,15 +75,6 @@ function loadPanelScript(): Promise<void> {
   return panelLoad;
 }
 
-// The panel's own look is defined in canvas-panel.js; these are the console's dark tokens it reads.
-const PANEL_THEME = {
-  "--cp-bg": "#0f1217",
-  "--cp-surface": "#171c23",
-  "--cp-fg": "#e8e6e3",
-  "--cp-border": "#2a3038",
-  "--cp-accent": "#f5a524",
-} as React.CSSProperties;
-
 export function CanvasPane({
   ownerScope,
   ownerRef,
@@ -244,7 +235,9 @@ export function CanvasPane({
         // Open the chat's existing drawing, or start the first one - the same behaviour as before the panel was shared.
         const { canvases } = await listCanvasSet(ownerScope, ownerRef);
         if (cancelled) return;
-        await openCanvas(canvases[0]?.canvas_id);
+        // The one worked on last, not the first ever made: that is where the latest drawing is.
+        const latest = [...canvases].sort((a, b) => b.updated_at - a.updated_at)[0];
+        await openCanvas(latest?.canvas_id);
       } catch (e) {
         if (!cancelled) setError(e instanceof Error ? e.message : String(e));
       }
@@ -269,7 +262,7 @@ export function CanvasPane({
   }
 
   return (
-    <div className="relative flex h-full min-h-0 flex-col bg-card/40" style={PANEL_THEME}>
+    <div className="relative flex h-full min-h-0 flex-col bg-card/40">
       {!ready && (
         <div className="flex flex-1 items-center justify-center">
           <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
