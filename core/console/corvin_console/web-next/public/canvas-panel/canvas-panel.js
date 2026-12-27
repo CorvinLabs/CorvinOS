@@ -21,7 +21,7 @@
 (function (root) {
   "use strict";
 
-  const CW = 960, CH = 600, BG = "#ffffff", MAX_ZOOM = 3, ROUND_RADIUS = 10, GRID = 40;
+  const CW = 960, CH = 600, BG = "#ffffff", MAX_ZOOM = 3, MAX_BTN_ROOM = 42, ROUND_RADIUS = 10, GRID = 40;
   const SHAPES = ["rect", "round-rect", "diamond", "ellipse", "triangle", "star", "hexagon", "line", "arrow"];
   const TOOLS = ["select", "pen", "eraser", ...SHAPES, "text"];
   const LABEL = {
@@ -103,10 +103,10 @@ font-family:var(--vscode-font-family,"Segoe UI",system-ui,sans-serif);font-size:
 .canvas-body{display:flex;flex:1 1 auto;min-height:0;gap:0}
 .canvas-stage{position:relative;flex:1 1 auto;min-height:0;min-width:0;overflow:hidden;display:flex;align-items:center;justify-content:center;background:var(--cp-bg)}
 .canvas-stage-canvas{display:block;touch-action:none;background:#fff;box-shadow:0 2px 8px rgba(0,0,0,.36)}
-.canvas-maximize{margin:3px 0 3px auto;display:inline-flex;align-items:center;gap:6px;height:32px;padding:0 12px;border:0;border-radius:2px;background:var(--cp-btn);cursor:pointer;font-weight:600}
+.canvas-maximize{position:absolute;z-index:5;display:inline-flex;align-items:center;justify-content:center;width:34px;height:34px;padding:0;border:0;border-radius:4px;background:var(--cp-btn);cursor:pointer}
 .canvas-panel button.canvas-maximize{color:var(--cp-btn-fg)}
-.canvas-maximize:hover{background:var(--cp-btn-hover)}
-.canvas-maximize svg{width:20px;height:20px}
+.canvas-panel button.canvas-maximize:hover{background:var(--cp-btn-hover)}
+.canvas-maximize svg{width:22px;height:22px}
 .canvas-text-editor{position:absolute;z-index:6;border:1px dashed var(--cp-accent);background:transparent;outline:none;resize:none;overflow:hidden;white-space:pre;padding:0;margin:0;min-width:40px;min-height:1em}
 .canvas-status{font-size:12px;padding:2px 8px;min-height:18px;opacity:.85;background:var(--cp-surface);border-top:1px solid var(--cp-border)}
 .canvas-status.error{color:var(--vscode-errorForeground,#f85149)}
@@ -135,6 +135,9 @@ font-family:var(--vscode-font-family,"Segoe UI",system-ui,sans-serif);font-size:
     if (!doc || doc.getElementById(STYLE_ID)) return;
     const s = doc.createElement("style");
     s.id = STYLE_ID;
+    // A webview that only allows nonce-carrying styles (the VS Code side chat) silently drops one without it.
+    const nonce = doc.querySelector("style[nonce],script[nonce]")?.nonce;
+    if (nonce) s.setAttribute("nonce", nonce);
     s.textContent = STYLE;
     doc.head.append(s);
   }
@@ -593,7 +596,7 @@ font-family:var(--vscode-font-family,"Segoe UI",system-ui,sans-serif);font-size:
     const maximizeBtn = el("button", "canvas-maximize");
     maximizeBtn.type = "button";
     function renderMaximizeBtn() {
-      maximizeBtn.innerHTML = `${iconSvg(maximized ? "minimize" : "maximize")}<span>${maximized ? restoreLabel : maxLabel}</span>`;
+      maximizeBtn.innerHTML = iconSvg(maximized ? "minimize" : "maximize");
       maximizeBtn.title = maximized ? `${restoreLabel} (Esc)` : maxLabel;
       maximizeBtn.setAttribute("aria-label", maximizeBtn.title);
       maximizeBtn.setAttribute("aria-pressed", String(maximized));
@@ -607,7 +610,7 @@ font-family:var(--vscode-font-family,"Segoe UI",system-ui,sans-serif);font-size:
     renderMaximizeBtn();
     maximizeBtn.addEventListener("click", () => setMaximized(!maximized));
     wrap.addEventListener("keydown", (e) => { if (e.key === "Escape" && maximized && !textEdit) { e.preventDefault(); setMaximized(false); } }, true);
-    menubar.append(maximizeBtn);
+    stage.append(maximizeBtn);
 
     const layersPanel = css(el("div", "canvas-layers"), { width: "200px", flex: "0 0 auto", overflowY: "auto" });
     body.append(stage, layersPanel);
@@ -702,12 +705,13 @@ font-family:var(--vscode-font-family,"Segoe UI",system-ui,sans-serif);font-size:
     function fit() {
       const rw = stage.clientWidth, rh = stage.clientHeight;
       if (!rw || !rh) return;
-      scale = Math.max(0.05, Math.min(rw / CW, rh / CH, MAX_ZOOM));
+      scale = Math.max(0.05, Math.min((rw - 2 * MAX_BTN_ROOM) / CW, rh / CH, MAX_ZOOM));
       const cw = Math.max(1, Math.floor(CW * scale)), ch = Math.max(1, Math.floor(CH * scale));
       const dpr = Math.max(1, Math.min(3, root.devicePixelRatio || 1));
       css(stageCanvas, { width: `${cw}px`, height: `${ch}px` });
       const bw = Math.round(cw * dpr), bh = Math.round(ch * dpr);
       if (stageCanvas.width !== bw || stageCanvas.height !== bh) { stageCanvas.width = bw; stageCanvas.height = bh; }
+      css(maximizeBtn, { left: `${stageCanvas.offsetLeft + cw + 6}px`, top: `${stageCanvas.offsetTop}px` });
       paint();
     }
     const ro = typeof ResizeObserver === "function" ? new ResizeObserver(() => fit()) : null;
