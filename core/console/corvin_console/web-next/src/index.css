@@ -304,3 +304,12 @@
 .react-flow .react-flow__controls-button { background: hsl(var(--card)); color: hsl(var(--foreground)); border-bottom-color: hsl(var(--border)); }
 .react-flow .react-flow__controls-button svg { fill: currentColor; }
 .react-flow .react-flow__controls-button:hover { background: hsl(var(--muted)); }
+
+/* The chat input stays a round pill with round buttons, also where the VS Code look squares every corner
+   (the ide_chat extension restyles the console with !important rules; these selectors outrank them). */
+html body .chat-composer-pill.chat-composer-pill {
+  border-radius: 1.25rem !important;
+}
+html body .chat-composer-pill button {
+  border-radius: 9999px !important;
+}

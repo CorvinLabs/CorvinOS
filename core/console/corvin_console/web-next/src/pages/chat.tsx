@@ -2062,7 +2062,7 @@ export function ChatPane({
               conversation surfaces (session, group, peer) so they share
               one input language (originally matched to the now-deleted
               Agent Hub relay composer). */}
-          <div className="flex items-end gap-2 rounded-2xl border border-border bg-card px-2 py-1.5 shadow-sm transition-colors focus-within:border-accent/50 focus-within:ring-2 focus-within:ring-accent/15">
+          <div className="chat-composer-pill flex items-end gap-2 rounded-2xl border border-border bg-card px-2 py-1.5 shadow-sm transition-colors focus-within:border-accent/50 focus-within:ring-2 focus-within:ring-accent/15">
             <Button
               variant="ghost"
               size="icon"

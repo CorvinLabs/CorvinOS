@@ -15,6 +15,7 @@ import { Loader2, PanelRightClose, PanelRightOpen, Plus } from "lucide-react";
 import { CanvasPane } from "@/components/chat/CanvasPane";
 import { Button } from "@/components/ui/button";
 import { createChatSession, listChatSessions, type ChatSessionSummary } from "@/lib/api";
+import { isEmbedded } from "@/components/layout";
 import { useAuth } from "@/lib/auth";
 import { cn } from "@/lib/utils";
 import { ChatPane } from "@/pages/chat";
@@ -52,7 +53,9 @@ export function PaintPage() {
     <div
       className={cn(
         "flex flex-col overflow-hidden lg:flex-row",
-        full ? "fixed inset-0 z-50 bg-background" : "-mx-6 -my-8 h-[calc(100vh-3.5rem)]",
+        // Embedded in a VS Code window there is no header and another padding: fill that window exactly, or the
+        // console's own offsets overflow it and add scroll bars.
+        full || isEmbedded() ? "fixed inset-0 z-50 bg-background" : "-mx-6 -my-8 h-[calc(100vh-3.5rem)]",
       )}
     >
       <h1 className="sr-only">Paint</h1>
