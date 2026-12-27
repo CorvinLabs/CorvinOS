@@ -870,6 +870,9 @@ _wait_console() {
 }
 
 _start_console() {
+    # A console started by hand or from the IDE (corvinos-serve) holds the port: the service
+    # could not bind and the old code would go on answering.
+    pkill -f 'corvin_console\.standalone.*--port 8765( |$)' 2>/dev/null && sleep 2
     if [ "$USE_SYSTEMD" = "1" ]; then
         # reset-failed first: a unit that hit its start limit refuses `restart`.
         systemctl --user reset-failed corvin-webui.service 2>/dev/null || true

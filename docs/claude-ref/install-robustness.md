@@ -25,6 +25,8 @@ Exit codes of `--check`: `0` healthy (WARN allowed), `1` at least one FAIL, `2` 
 * No network while something must be downloaded: refused up front, nothing changed.
 * Backups of unit files, `tenant.corvin.yaml`, `<CORVIN_HOME>/config`, `~/.config/corvin-voice/*.json|*.env` under `$XDG_STATE_HOME/corvinos/backups/<ts>-<pid>/` (mode 700, newest 5 kept) before `corvin-install` rewrites them.
 
+* A console started by hand or from the IDE (`corvin_console.standalone` on port 8765) is stopped before `install.sh` or `update.sh` restarts the service: it would keep the port, and the old code would go on answering.
+
 ## Never touched
 
 Audit chain (`tenants/*/global/forge/audit.jsonl*`), session ledgers, tenants and all user data. A truncated chain or a tripwire-refused boot is REPORTED (`NEED_MANUAL`); no flag, no env var changes that. Permission repair touches modes/owner only, never content. Foreign processes (port 8765) are never killed.

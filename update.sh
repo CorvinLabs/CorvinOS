@@ -581,6 +581,9 @@ _launchd_start() {
 }
 
 restart_all() {
+    # A console started by hand or from the IDE (corvinos-serve) holds the port: the service
+    # could not bind and the old code would go on answering, although dist/ is already new.
+    pkill -f "corvin_console\.standalone.*--port $PORT( |\$)" 2>/dev/null && sleep 2
     if [ "$SYSTEMD" = 1 ]; then
         systemctl --user daemon-reload >/dev/null 2>&1 || true
         for _u in $(systemctl --user list-unit-files 'corvin-*.service' --no-legend 2>/dev/null | awk '{print $1}'); do
