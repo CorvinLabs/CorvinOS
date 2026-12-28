@@ -90,7 +90,7 @@ plugins:
   - index_id: plugin:buildin-media-slides
     registry_id: slides
     name: Slides
-    min_version: "1.1.0"
+    min_version: "1.1.1"   # 1.1.1: narration is linked as audio (PowerPoint) and shows a speaker
     enable: true
     # First-party (buildin tier, requires_consent: false). After Paint: a slide drawing is a Paint canvas. The
     # page ships in this console's bundle, the agent tool in the forge MCP server, the routes in slides_api; the

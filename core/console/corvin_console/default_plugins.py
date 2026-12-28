@@ -230,11 +230,13 @@ def provision(tenant_id: str, *, entries: Optional[List[Dict[str, Any]]] = None)
 
     with _lock:
         ledger = _read_ledger(tenant_id)
-        pending = [e for e in entries if e["index_id"] not in ledger["offered"]]
-        if pending:
+        # Installed ones too: a raised min_version is how an update (a fix) reaches the downloaded copy.
+        wanted = [e for e in entries if not ledger["offered"].get(e["index_id"], {}).get("skipped")]
+        if wanted:
             try:
-                _resolve._bootstrap.ensure_marketplace_source()
-                _refresh_outdated_source(pending)
+                if any(e["index_id"] not in ledger["offered"] for e in wanted):
+                    _resolve._bootstrap.ensure_marketplace_source()
+                _refresh_outdated_source(wanted)
             except Exception:  # noqa: BLE001 — best-effort; resolve reports the real reason
                 log.warning("marketplace source sync failed", exc_info=True)
         for e in entries:

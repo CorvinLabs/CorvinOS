@@ -62,6 +62,29 @@ class PluginsAppearWhileTheHostRuns(unittest.TestCase):
                 dp._stop.clear()
 
 
+class AnUpdateReachesAnInstalledPlugin(unittest.TestCase):
+    def test_a_raised_min_version_reloads_the_downloaded_source_of_an_installed_plugin(self):
+        from corvin_console import default_plugins as dp
+        from corvin_console.routes import marketplace_resolve
+
+        try:
+            marketplace_resolve.resolve_builtin_dir("plugin:buildin-media-paint")
+        except Exception as exc:  # noqa: BLE001
+            self.skipTest(f"Paint plugin source not reachable: {exc}")
+        entry = [e for e in dp.load_list() if e["registry_id"] == "paint"]
+        newer = [{**entry[0], "min_version": "99.0.0"}]
+        boot = marketplace_resolve._bootstrap
+        with _sandbox(Path(tempfile.mkdtemp(prefix="plugins-update-"))), \
+                mock.patch.object(boot, "marketplace_source_is_managed", lambda: True), \
+                mock.patch.object(boot, "ensure_marketplace_source") as sync:
+            self.assertEqual(dp.provision("_default", entries=entry)[0]["status"], "installed")
+            sync.reset_mock()
+            self.assertEqual(dp.provision("_default", entries=entry)[0]["status"], "already_offered")
+            self.assertEqual(sync.call_count, 0)
+            dp.provision("_default", entries=newer)
+            sync.assert_called_once_with(force=True)
+
+
 class EveryFirstPartyPanelIsAStandardPlugin(unittest.TestCase):
     def test_no_buildin_plugin_with_a_page_is_missing_from_the_list(self):
         import yaml

@@ -62,11 +62,12 @@ def engine(tenant_id: str, module: str = "deck") -> Any:
     if not enabled(tenant_id):
         raise SlidesUnavailable("the Slides plugin is not installed and enabled")
     with _lock:
+        source = plugin_source()
+        if not (source / "deck.py").is_file():
+            raise SlidesUnavailable("the Slides plugin source is not reachable")
+        stamp = (str(source), max(p.stat().st_mtime_ns for p in source.glob("*.py")))
         package = sys.modules.get(_PACKAGE)
-        if package is None or not Path(package.__file__).is_file():
-            source = plugin_source()
-            if not (source / "deck.py").is_file():
-                raise SlidesUnavailable("the Slides plugin source is not reachable")
+        if package is None or package._loaded_stamp != stamp:  # first use, or the plugin was updated
             for name in [n for n in sys.modules if n == _PACKAGE or n.startswith(_PACKAGE + ".")]:
                 del sys.modules[name]
             spec = importlib.util.spec_from_file_location(
@@ -74,6 +75,7 @@ def engine(tenant_id: str, module: str = "deck") -> Any:
             package = importlib.util.module_from_spec(spec)
             sys.modules[_PACKAGE] = package
             spec.loader.exec_module(package)
+            package._loaded_stamp = stamp
         return importlib.import_module(f"{_PACKAGE}.{module}")
 
 
