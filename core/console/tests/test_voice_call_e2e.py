@@ -264,3 +264,53 @@ def test_the_call_uses_the_voice_summary_chain(models, monkeypatch):
     monkeypatch.setattr(route, "_say_cmd", lambda out, text, lang: order.append("say.py") or ["false"])
     assert vc.synthesize("Die Kette fällt bis Piper durch.", "de")[:4] == b"RIFF"
     assert order == [("nova", "de"), "say.py"]
+
+
+def _tone(seconds: float, level: int = 8000) -> bytes:
+    t = np.arange(int(vc.SAMPLE_RATE * seconds)) / vc.SAMPLE_RATE
+    return (np.sin(2 * np.pi * 220 * t) * level).astype("<i2").tobytes()
+
+
+def test_a_short_call_out_ends_sooner_than_a_sentence():
+    quiet = lambda s: b"\x00\x00" * int(vc.SAMPLE_RATE * s)  # noqa: E731
+    for speech, pause, ends in ((0.4, 0.6, True), (2.0, 0.6, False), (2.0, 0.85, True)):
+        kinds = [k for k, _ in vc.Endpointer().feed(quiet(1) + _tone(speech) + quiet(pause))]
+        assert ("utterance" in kinds) is ends, (speech, pause)
+
+
+def test_noise_under_a_loud_voice_does_not_keep_the_turn_open():
+    quiet = b"\x00\x00" * vc.SAMPLE_RATE
+    noise = _tone(1.2, level=500)          # well above the quiet room, far below the voice
+    kinds = [k for k, _ in vc.Endpointer().feed(quiet + _tone(2.0, level=16000) + noise)]
+    assert "utterance" in kinds
+
+
+@pytest.mark.parametrize("text,open_end", [
+    ("Schreib mir eine Funktion und", True), ("Ich möchte, dass,", True), ("Kannst du mir den", True),
+    ("Lies die Datei und starte die Tests.", False), ("Mach das.", False), ("Kommst du mit?", False),
+])
+def test_unfinished(text, open_end):
+    assert vc.unfinished(text) is open_end
+
+
+@pytest.mark.parametrize("heard,sent", [
+    (["Schreib eine Funktion und", "teste sie."], "Schreib eine Funktion und teste sie."),
+    (["Schreib eine Funktion und"], "Schreib eine Funktion und"),
+])
+def test_a_thinking_pause_does_not_split_the_request(call, monkeypatch, heard, sent):
+    seen = []
+
+    def fake_transcribe(pcm, _lang):       # one word group per tone heard so far
+        if pcm.count(b"\x00\x00") == len(pcm) // 2:
+            return ""
+        seen.append(len(pcm))
+        return " ".join(heard[:len(seen)])
+
+    monkeypatch.setattr(vc, "transcribe", fake_transcribe)
+    quiet = b"\x00\x00" * vc.SAMPLE_RATE
+    with call.client.websocket_connect(call.url) as ws:
+        _until(ws, "ready")
+        for _ in heard:
+            _stream(ws, quiet + _tone(1.5) + quiet)
+        delegates = [e for e in _until(ws, "audio") if e["type"] == "delegate"]
+    assert [e["text"] for e in delegates] == [sent]

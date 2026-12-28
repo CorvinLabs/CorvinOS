@@ -26,3 +26,7 @@ Close codes: 4401 not logged in, 4403 foreign origin, 4404 no such chat, 4503 sp
 ## Tests
 `core/console/tests/test_voice_call_e2e.py` (engine, socket with real models, plugin client against a sandbox console),
 `web-next/tests/integration/chat/chat-page-voice-call.test.tsx`, `web-next/scripts/check-voice-capture.mjs <wav>`.
+
+## When a turn ends
+Pause 0.56 s after a short call-out, 0.8 s after a sentence. A sentence ending on a conjunction, article or filler
+waits 1.8 s for its continuation (at most twice). Noise below 8 % of the voice peak counts as silence.

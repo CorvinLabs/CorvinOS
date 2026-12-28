@@ -32,7 +32,9 @@ class Endpointer:
     """Cuts a continuous PCM16 mono 16 kHz stream into utterances (energy based)."""
 
     START_FRAMES = 5       # 100 ms of voice starts an utterance
-    END_FRAMES = 35        # 700 ms of silence ends it
+    END_FRAMES_SHORT = 28  # 560 ms of silence ends a short call-out ("ja", "stopp", "hallo")
+    END_FRAMES = 40        # 800 ms ends a longer sentence: people pause more inside those
+    SHORT_VOICED = 40      # up to 800 ms of voice counts as short
     MIN_VOICED = 12        # less than 240 ms of voice is a click, not speech
     MAX_FRAMES = 30 * 50   # 30 s
     PREROLL = 15           # 300 ms kept from before the start
@@ -49,7 +51,13 @@ class Endpointer:
         self._run = 0
         self._silence = 0
         self._voiced = 0
+        self._peak = 0.0
         self._active = False
+
+    @property
+    def active(self) -> bool:
+        """True while somebody is speaking."""
+        return self._active
 
     def feed(self, pcm: bytes) -> list[tuple[str, bytes]]:
         """Return ``("speech_start", b"")`` and ``("utterance", pcm)`` events."""
@@ -80,12 +88,15 @@ class Endpointer:
                     events.append(("speech_start", b""))
                 continue
             self._frames.append(frame)
-            if voiced:
+            # Going on needs less than starting (soft word endings), but more than the room noise under a loud voice.
+            self._peak = max(self._peak, rms)
+            if rms > max(threshold * 0.7, self._peak * 0.08):
                 self._voiced += 1
                 self._silence = 0
             else:
                 self._silence += 1
-            if self._silence >= self.END_FRAMES or len(self._frames) >= self.MAX_FRAMES:
+            end = self.END_FRAMES_SHORT if self._voiced <= self.SHORT_VOICED else self.END_FRAMES
+            if self._silence >= end or len(self._frames) >= self.MAX_FRAMES:
                 if self._voiced >= self.MIN_VOICED:
                     events.append(("utterance", b"".join(self._frames)))
                 self._preroll.clear()
@@ -100,6 +111,18 @@ _HALLUCINATION = re.compile(
     r"^\W*(untertitel|vielen dank f(ü|ue)rs zu(schauen|h(ö|oe)ren)|thanks for watching|"
     r"subtitles by|amara\.org)", re.I)
 _FILLER = re.compile(r"^(ä+h*m*|h+m+|uh+m*|um+|mhm+)$", re.I)
+
+# A sentence that stops on one of these is not finished: the speaker is thinking.
+_OPEN_END = re.compile(
+    r"(,|\.\.\.|…|-|\b(und|oder|aber|weil|dass|wenn|denn|sowie|sondern|damit|ob|also|den|dem|einen|einem|eine|ein|"
+    r"ä+h+m*|and|or|but|because|that|if|the|a|an|uh+m*)\b[.!]?)\s*$", re.I)
+
+
+def unfinished(text: str) -> bool:
+    """True when the words so far ask for a continuation."""
+    clean = text.strip()
+    return bool(clean) and not clean.endswith("?") and bool(_OPEN_END.search(clean))
+
 
 # Whole-utterance matches only: "danke, und jetzt lösche X" must be delegated.
 _INTENTS: tuple[tuple[str, str, str, str], ...] = (
@@ -154,7 +177,7 @@ def speakable(text: str, lang: str, limit: int = 350) -> str:
     return f"{picked or out[:limit].rsplit(' ', 1)[0]} {more}"
 
 
-ACK = {"de": "Alles klar, ich kümmere mich darum.", "en": "All right, I'm on it."}
+ACK = {"de": "Alles klar.", "en": "All right."}   # short: the plugin cannot listen while it plays
 
 
 def phrase_lang(lang: str) -> str:

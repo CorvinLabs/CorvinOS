@@ -34,6 +34,8 @@ router = APIRouter()
 _MAX_CALLS = 4
 _MAX_FRAME_BYTES = 64 * 1024
 _MAX_ANNOUNCE_CHARS = 20_000
+_HOLD_S = 1.8          # how long an unfinished sentence waits for its continuation
+_MAX_HOLDS = 2
 _active_calls = 0
 
 
@@ -106,13 +108,26 @@ async def voice_call_socket(
         await send({"type": "audio", "kind": kind, "text": text,
                     "wav": base64.b64encode(wav).decode("ascii")})
 
+    held_pcm, held_text, holds, hold_until = b"", "", 0, 0.0
+
     async def handle(kind: str, data: Any) -> None:
+        nonlocal held_pcm, held_text, holds, hold_until
         if kind == "announce":
             spoken = voice_call.speakable(data, lang)
             if spoken:
                 await say(spoken, "answer")
             return
-        text = await asyncio.to_thread(voice_call.transcribe, data, lang)
+        if kind == "flush":
+            text = held_text       # nothing more came: what was said is the request
+        else:
+            data = held_pcm + data
+            text = await asyncio.to_thread(voice_call.transcribe, data, lang)
+            if holds < _MAX_HOLDS and voice_call.unfinished(text):
+                held_pcm, held_text, holds = data, text, holds + 1
+                hold_until = asyncio.get_running_loop().time() + _HOLD_S
+                await send({"type": "listening"})
+                return
+        held_pcm, held_text, holds = b"", "", 0
         intent, payload = voice_call.classify(text, lang)
         if intent == "ignore":
             await send({"type": "listening"})
@@ -141,7 +156,15 @@ async def voice_call_socket(
                 return
             await send({"type": "ready", "lang": lang})
             while True:
-                kind, data = await jobs.get()
+                if held_pcm:
+                    try:
+                        kind, data = await asyncio.wait_for(jobs.get(), 0.2)
+                    except TimeoutError:
+                        if endpointer.active or asyncio.get_running_loop().time() < hold_until:
+                            continue
+                        kind, data = "flush", b""
+                else:
+                    kind, data = await jobs.get()
                 try:
                     await handle(kind, data)
                 except WebSocketDisconnect:
