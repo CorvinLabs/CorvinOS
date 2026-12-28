@@ -144,6 +144,11 @@ def resolve_index_path() -> Path:
 _index_manager = _IndexManager()
 
 
+def refresh_index() -> None:
+    """Forget the cached index, so the next reader loads the current one."""
+    _index_manager._index = None
+
+
 def set_marketplace_index_path(path: Path) -> None:
     """Configure the marketplace index path (call from console app)."""
     _index_manager.set_index_path(path)

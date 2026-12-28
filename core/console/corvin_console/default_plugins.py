@@ -26,7 +26,10 @@ Rules that make this safe to run on every boot:
 * **Never blocks boot.** :func:`start` runs in a daemon thread (the source may have to be
   downloaded from GitHub); every failure is logged and recorded as a per-entry outcome.
 * **Retried until it sticks.** A failed entry (e.g. offline first boot) is NOT written to
-  the ledger, so the next boot tries it again.
+  the ledger; the running host tries it again (60 s, doubling to 10 min) and so does the next boot.
+* **No restart for a new entry.** The running host watches the list file and installs what
+  was added within seconds (the marketplace index is re-read then). A plugin that needs new
+  CorvinOS code (routes, a page) still needs the restart that loads that code.
 """
 from __future__ import annotations
 
@@ -38,6 +41,7 @@ import re
 import shutil
 import tempfile
 import threading
+import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -308,8 +312,57 @@ def provision(tenant_id: str, *, entries: Optional[List[Dict[str, Any]]] = None)
     return results
 
 
+#: How often a running host looks for a changed list, and the retry wait for entries that did not install.
+WATCH_S = 5.0
+RETRY_FIRST_S, RETRY_CAP_S = 60.0, 600.0
+_stop = threading.Event()
+
+
+def _list_stamp() -> tuple:
+    try:
+        st = LIST_PATH.stat()
+        return (st.st_mtime_ns, st.st_size)
+    except OSError:
+        return ()
+
+
+def _provision_and_log(tenant_id: str) -> bool:
+    """One pass. True when an entry is still outstanding (failed, or the published listing is too old)."""
+    try:
+        results = provision(tenant_id)
+    except Exception:  # noqa: BLE001 — never blocks or kills the host
+        log.warning("default plugin provisioning crashed", exc_info=True)
+        return True
+    for r in results:
+        if r["status"] != "already_offered":
+            log.info("default plugin %s: %s %s", r["index_id"], r["status"], r.get("error", ""))
+    ledger = _read_ledger(tenant_id)["offered"]
+    return any(r["index_id"] not in ledger for r in results)
+
+
+def _watch(tenant_id: str) -> None:
+    """Install at boot, then keep the running host in step with the list: a plugin added to it (an update of
+    this installation) is installed and in the sidebar without a restart. Each entry is still offered once, so
+    an uninstalled plugin stays uninstalled."""
+    from .routes import marketplace as _marketplace
+
+    stamp = _list_stamp()
+    outstanding = _provision_and_log(tenant_id)
+    wait = RETRY_FIRST_S
+    due = time.monotonic() + wait
+    while not _stop.wait(WATCH_S):
+        changed = _list_stamp() != stamp
+        if not changed and not (outstanding and time.monotonic() >= due):
+            continue
+        stamp = _list_stamp()
+        _marketplace.refresh_index()  # the index read at boot does not know a plugin published since
+        outstanding = _provision_and_log(tenant_id)
+        wait = RETRY_FIRST_S if changed else min(wait * 2, RETRY_CAP_S)
+        due = time.monotonic() + wait
+
+
 def start(tenant_id: Optional[str] = None) -> bool:
-    """Provision the standard plugins in a daemon thread, once per process and tenant."""
+    """Provision the standard plugins in a daemon thread, once per process and tenant, and keep watching."""
     if os.environ.get("PYTEST_CURRENT_TEST") and not os.environ.get("CORVIN_DEFAULT_PLUGINS_IN_TESTS"):
         return False
     if tenant_id is None:
@@ -320,12 +373,5 @@ def start(tenant_id: Optional[str] = None) -> bool:
         return False
     _started.add(tenant_id)
 
-    def _run() -> None:
-        try:
-            for r in provision(tenant_id):
-                log.info("default plugin %s: %s %s", r["index_id"], r["status"], r.get("error", ""))
-        except Exception:  # noqa: BLE001 — never blocks or kills the host
-            log.warning("default plugin provisioning crashed", exc_info=True)
-
-    threading.Thread(target=_run, name="default-plugins", daemon=True).start()
+    threading.Thread(target=_watch, args=(tenant_id,), name="default-plugins", daemon=True).start()
     return True

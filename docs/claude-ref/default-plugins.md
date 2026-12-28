@@ -39,7 +39,12 @@ file is refused as a whole (`DefaultPluginsError`) — it never installs a subse
 3. **Once per tenant per entry.** `<tenant>/plugins/default_plugins.json` (mode 0600) records every
    entry that was offered. A plugin the operator uninstalls is not brought back by the next boot.
 4. **Failures are retried.** A failed or skipped entry (offline first boot, marketplace too old) is not
-   written to the ledger, so the next boot tries again.
+   written to the ledger; the running host tries again (60 s, doubling to 10 min), and so does the next boot.
+5. **New entries need no restart.** The running host checks the list file every 5 s; an entry added by an
+   update is installed (the marketplace index is re-read) and the sidebar, which polls every 5 s, shows it.
+   A plugin that brings new CorvinOS code (routes, a page) still needs the restart that loads that code.
+   Every first-party plugin with a sidebar page must be on the list
+   (`core/console/tests/test_default_plugins_live_e2e.py`).
 5. **Consent is never granted on the operator's behalf** (no auto-admit). A consent-gated plugin is
    installed and left disabled.
 
