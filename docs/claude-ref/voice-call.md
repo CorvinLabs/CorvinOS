@@ -12,6 +12,7 @@ language (Voice page), for this call and for every voice summary.
 | Socket `WS /v1/console/chat/sessions/{sid}/voice-call`, `GET /v1/console/voice/call/status` | `core/console/corvin_console/routes/voice_call.py` |
 | Console client | `web-next/src/lib/useVoiceCall.ts`, `components/chat/VoiceCallControls.tsx`, `public/voice-capture-worklet.js` |
 | VS Code client | Corvin-Marketplace `ide_chat/vscode/src/voiceCall.js` |
+| JetBrains client | Corvin-Marketplace `ide_chat/jetbrains/.../VoiceCall.java` (javax.sound, every edition) |
 
 ## Protocol
 Client to server: binary PCM16 mono 16 kHz; `{"type":"playing","on":bool}`; `{"type":"announce","text":...}`.

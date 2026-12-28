@@ -5,7 +5,14 @@ No speech model is mocked. Skipped where the local models are not installed.
 from __future__ import annotations
 
 import base64
+import contextlib
 import io
+import os
+import shutil
+import socket
+import subprocess
+import threading
+import time
 import sys
 import wave
 from pathlib import Path
@@ -178,34 +185,28 @@ def test_route_is_mounted_in_the_console_app():
 _PLUGIN = Path.home() / "projects" / "Corvin-Marketplace" / "plugins" / "buildin" / "integration" / "ide_chat" / "vscode"
 
 
-@pytest.mark.parametrize("said,expected", [("Welche Aufgaben sind noch offen?", "delegate"), ("Hallo!", "smalltalk")])
-def test_vscode_plugin_call_against_a_sandbox_console(models, tmp_path, monkeypatch, said, expected):
-    """The plugin's own VoiceCall (node) over a real server socket: login, chat, audio in, audio out."""
-    import os  # noqa: PLC0415
-    import shutil  # noqa: PLC0415
-    import socket  # noqa: PLC0415
-    import subprocess  # noqa: PLC0415
-    import threading  # noqa: PLC0415
-    import time  # noqa: PLC0415
-
-    import uvicorn  # noqa: PLC0415
-    from fastapi import FastAPI  # noqa: PLC0415
-    from corvin_console import app as console_app  # noqa: PLC0415
-    from corvin_console.routes import voice_call as route  # noqa: PLC0415
-
-    script = _PLUGIN / "test" / "voiceCall.live.mjs"
-    if not script.exists() or not shutil.which("node"):
-        pytest.skip("ide_chat plugin checkout or node not available")
+def _wav_file(tmp_path: Path, said: str) -> Path:
     wav = tmp_path / "mic.wav"
     with wave.open(str(wav), "wb") as w:
         w.setnchannels(1)
         w.setsampwidth(2)
         w.setframerate(vc.SAMPLE_RATE)
         w.writeframes(_speech(said))
+    return wav
+
+
+@contextlib.contextmanager
+def _sandbox_console(monkeypatch):
+    """The real console router on a free local port; never the live one."""
+    import uvicorn  # noqa: PLC0415
+    from fastapi import FastAPI  # noqa: PLC0415
+    from corvin_console import app as console_app  # noqa: PLC0415
+    from corvin_console.routes import voice_call as route  # noqa: PLC0415
+
     monkeypatch.setattr(route, "_lang", lambda: "de")
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        port = s.getsockname()[1]
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
     app = FastAPI()
     app.include_router(console_app.router, prefix="/v1/console")
     server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
@@ -216,11 +217,22 @@ def test_vscode_plugin_call_against_a_sandbox_console(models, tmp_path, monkeypa
         while not server.started:
             assert time.monotonic() < deadline, "sandbox console did not start"
             time.sleep(0.05)
-        run = subprocess.run(["node", str(script), str(wav), expected], capture_output=True, text=True,
-                             timeout=90, env={**os.environ, "CORVIN_URL": f"http://127.0.0.1:{port}"})
+        yield f"http://127.0.0.1:{port}"
     finally:
         server.should_exit = True
         thread.join(10)
+
+
+@pytest.mark.parametrize("said,expected", [("Welche Aufgaben sind noch offen?", "delegate"), ("Hallo!", "smalltalk")])
+def test_vscode_plugin_call_against_a_sandbox_console(models, tmp_path, monkeypatch, said, expected):
+    """The plugin's own VoiceCall (node) over a real server socket: login, chat, audio in, audio out."""
+    script = _PLUGIN / "test" / "voiceCall.live.mjs"
+    if not script.exists() or not shutil.which("node"):
+        pytest.skip("ide_chat plugin checkout or node not available")
+    wav = _wav_file(tmp_path, said)
+    with _sandbox_console(monkeypatch) as url:
+        run = subprocess.run(["node", str(script), str(wav), expected], capture_output=True, text=True,
+                             timeout=90, env={**os.environ, "CORVIN_URL": url})
     assert run.returncode == 0, run.stdout + run.stderr
 
 
@@ -314,3 +326,28 @@ def test_a_thinking_pause_does_not_split_the_request(call, monkeypatch, heard, s
             _stream(ws, quiet + _tone(1.5) + quiet)
         delegates = [e for e in _until(ws, "audio") if e["type"] == "delegate"]
     assert [e["text"] for e in delegates] == [sent]
+
+
+_JETBRAINS = Path(os.environ.get("CORVIN_JETBRAINS_DIR") or _PLUGIN.parent / "jetbrains")
+_JBR = Path("/snap/pycharm-professional/current")
+
+
+@pytest.mark.parametrize("said,expected", [("Welche Aufgaben sind noch offen?", "delegate"), ("Hallo!", "smalltalk")])
+def test_jetbrains_plugin_call_against_a_sandbox_console(models, tmp_path, monkeypatch, said, expected):
+    """The JetBrains plugin's VoiceCall (Java) over a real server socket."""
+    javac, gson = _JBR / "jbr" / "bin" / "javac", _JBR / "lib" / "intellij.libraries.gson.jar"
+    if not (_JETBRAINS / "src" / "test" / "java").is_dir() or not javac.exists():
+        pytest.skip("JetBrains plugin checkout or JDK not available")
+    src = f"{_JETBRAINS}/src/main/java:{_JETBRAINS}/src/test/java"
+    main = _JETBRAINS / "src" / "test" / "java" / "com" / "corvinlabs" / "corvinos" / "chat" / "VoiceCallE2E.java"
+    if not main.exists():
+        pytest.skip("this checkout of the JetBrains plugin has no voice call")
+    out = tmp_path / "classes"
+    subprocess.run([str(javac), "--release", "21", "-encoding", "UTF-8", "-cp", str(gson), "-sourcepath", src,
+                    "-d", str(out), str(main)], check=True, capture_output=True, timeout=120)
+    wav = _wav_file(tmp_path, said)
+    with _sandbox_console(monkeypatch) as url:
+        run = subprocess.run([str(javac.parent / "java"), "-cp", f"{out}:{gson}",
+                              "com.corvinlabs.corvinos.chat.VoiceCallE2E", url, str(wav), expected],
+                             capture_output=True, text=True, timeout=90)
+    assert run.returncode == 0, run.stdout + run.stderr
