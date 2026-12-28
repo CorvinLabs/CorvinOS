@@ -186,6 +186,28 @@ def _ensure_plugin_requirements(iid: str, plugin_dir: Path) -> None:
         log.warning("default plugin %s: could not install %s", iid, req, exc_info=True)
 
 
+def _refresh_outdated_source(pending: List[Dict[str, Any]]) -> None:
+    """Load the plugin source again when the downloaded copy cannot serve a standard plugin.
+
+    An installation over an earlier one keeps that one's copy, which counts as current for six hours:
+    a plugin added to the list since (Paint) was then missing from the sidebar. Only the copy this
+    process downloaded itself is replaced, never an operator's checkout."""
+    from .routes import marketplace_resolve as _resolve
+
+    boot = _resolve._bootstrap
+    if not boot.marketplace_source_is_managed():
+        return
+    for e in pending:
+        try:
+            _, manifest = _resolve.load_manifest(e["index_id"])
+            if _vtuple(str(manifest.get("version", "0.0.0"))) >= _vtuple(e["min_version"]):
+                continue
+        except Exception:  # noqa: BLE001 — missing or unreadable: a newer copy may have it
+            pass
+        boot.ensure_marketplace_source(force=True)
+        return
+
+
 def provision(tenant_id: str, *, entries: Optional[List[Dict[str, Any]]] = None) -> List[Dict[str, Any]]:
     """Install every not-yet-offered entry for *tenant_id*. Returns one outcome dict per entry:
     ``status`` is ``installed`` | ``already_offered`` | ``failed`` | ``skipped``."""
@@ -208,6 +230,7 @@ def provision(tenant_id: str, *, entries: Optional[List[Dict[str, Any]]] = None)
         if pending:
             try:
                 _resolve._bootstrap.ensure_marketplace_source()
+                _refresh_outdated_source(pending)
             except Exception:  # noqa: BLE001 — best-effort; resolve reports the real reason
                 log.warning("marketplace source sync failed", exc_info=True)
         for e in entries:

@@ -164,4 +164,4 @@ live state per entry: `offered`, `installed`, `enabled`, `installed_version`.
 
 The installer reads **`plugin.yaml`**, not `plugin.json`. Bump `version` in `plugin.yaml` (and `provider.py`)
 together with `plugin.json`, `setup.py` and the four index blocks — CorvinTV (then Video Producer) 1.2.0 shipped with
-`plugin.yaml` still at 1.0.0 and a fresh install recorded 1.0.0. `min_version` here is checked against `plugin.yaml`.
+`plugin.yaml` still at 1.0.0 and a fresh install recorded 1.0.0. `min_version` here is checked against `plugin.yaml`.\n\nAn installation over an earlier one keeps that one's downloaded Marketplace copy. When it cannot serve a pending standard\nplugin (missing, or below `min_version`), boot downloads it again instead of waiting out the six-hour cache; an\noperator's own checkout is never replaced.\n
