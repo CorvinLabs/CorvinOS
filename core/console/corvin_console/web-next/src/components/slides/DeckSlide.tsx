@@ -229,16 +229,11 @@ export function DeckSlide({ deckId, slide, theme = "light", selected, onSelect, 
         );
       })}
       {slide.narration && (
-        // the audio player of the exported file (bottom right); playing in the panel is the control below the slide
-        <g data-testid="slide-player" fontSize={16} textAnchor="middle">
-          <rect x={770} y={476} width={48} height={48} fill={AMBER} />
-          <text x={794} y={506} fill="#ffffff" fontSize={22}>♪</text>
-          {["►", "II", "■"].map((label, i) => (
-            <g key={label}>
-              <rect x={824 + i * 42} y={482} width={36} height={36} rx={6} fill="#1c1f2a" stroke={AMBER} strokeWidth={1.5} />
-              <text x={842 + i * 42} y={506} fill="#ffffff">{label}</text>
-            </g>
-          ))}
+        // the start/stop button of the exported file (bottom right); playing in the panel is the control below the slide
+        <g data-testid="slide-player" fill="#ffffff" fontSize={20}>
+          <rect x={684} y={460} width={260} height={44} fill={AMBER} />
+          <text x={722} y={489}>► II</text>
+          <text x={900} y={489}>♪</text>
         </g>
       )}
     </svg>
