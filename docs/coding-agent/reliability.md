@@ -4,6 +4,28 @@ CorvinOS runs on your computer, so there is no hosted service with an uptime fig
 
 ## When a request fails
 
+What happens depends on where you use CorvinOS.
+
+### VS Code, PyCharm and the web console
+
+The chat runs on Claude Code, and Claude Code handles provider errors itself. CorvinOS adds recovery after a restart.
+
+| Failure | What happens | Handled by |
+|---|---|---|
+| Temporary rate limit (429), overload or server error | Retried with growing pauses, up to 10 times by default | Claude Code |
+| Connection drops before the answer starts | The request is sent again | Claude Code |
+| Connection drops after text or a tool call has completed | The partial result is kept. The request is not repeated, so no command runs twice | Claude Code |
+| Conversation too long | Claude Code shortens the output limit or compacts the conversation | Claude Code |
+| CorvinOS restarts during a turn | The request runs again after the start, at most twice | CorvinOS |
+| Restart after the agent has already sent something, such as a message or a push | It is not repeated automatically. You decide | CorvinOS |
+| Claude Code ends with an error and no answer | You see the error. CorvinOS does not try again by itself | CorvinOS |
+
+The number of retries is set with `CLAUDE_CODE_MAX_RETRIES`. See the [Claude Code error reference](https://code.claude.com/docs/en/errors). CorvinOS does not set or read this variable itself; it is Claude Code's own behavior.
+
+### Chat apps
+
+For Discord, Slack, Microsoft Teams, Telegram, WhatsApp, Signal and email, CorvinOS adds its own layer:
+
 | Failure | What CorvinOS does |
 |---|---|
 | Rate limit (429) | Waits as long as the provider asks, between 5 and 120 seconds (8 by default), then retries once and keeps the session |
@@ -11,10 +33,9 @@ CorvinOS runs on your computer, so there is no hosted service with an uptime fig
 | Broken session (400) | Starts a fresh session and retries once |
 | No output for 300 seconds | Stops the process, resets the session and retries once |
 | Context too long | Retries once with a larger model |
-| Restart during a turn | Runs an interrupted turn again after the restart and records the result |
 | Second failure | Shows you the error |
 
-**Known limit:** a retry runs the whole request again. A command that finished before the connection was lost can therefore run twice.
+**Known limit:** in chat apps, a retry runs the whole request again. A command that finished before the connection was lost can therefore run twice.
 
 ## When a result is not good enough
 
@@ -64,7 +85,7 @@ cd CorvinOS
 scripts/repro/verify_reproducible_build.sh
 ```
 
-**Pinned dependencies.** On Linux and macOS, the installer and the updater take the Python versions from `uv.lock`. If the lock file cannot be read, they say so and install the newest matching versions. On Windows, the installer does not use the lock file yet.
+**Pinned dependencies.** On Linux, macOS and Windows, the installer and the updater take the Python versions from `uv.lock`. If the lock file cannot be read, they say so and install the newest matching versions. A real Windows install on a clean GitHub Actions runner checks that every installed package pinned in `uv.lock` has the pinned version (`tests/e2e/verify_windows_uv_lock.ps1`, run by the `Tier-3/4 Real Windows Install` CI job on every push to `main`). [See the current runs](https://github.com/CorvinLabs/CorvinOS/actions).
 
 ## Consistent results
 

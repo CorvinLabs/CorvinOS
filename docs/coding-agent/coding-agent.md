@@ -56,6 +56,16 @@ Set a token limit before you start a long run.
 
 Every chat turn is saved outside the model's context window. After a reset or a compaction, the agent starts again from that history. Decisions, plans and tasks live in the project's knowledge base, and you can open them from the code they affect.
 
+## Questions and answers
+
+**Is CorvinOS a replacement for Claude Code?** No. Claude Code does the coding work. CorvinOS runs it and adds memory, model routing, guardrails and an audit log. You use your existing Claude Code sign-in.
+
+**Does my code leave my computer?** CorvinOS runs on your computer. The parts of your code that a request needs go to the model provider you choose, as with any agent that uses a hosted model.
+
+**Can the agent change files without asking?** A project is read-only for the agent until you give it write access. After that it edits without asking each time, and you review the diffs. See [Permissions and safety](permissions-and-safety.md).
+
+**What does it cost?** The Community edition is free and open source under Apache-2.0. You pay your model provider separately.
+
 ## Next
 
 - [Permissions and safety](permissions-and-safety.md)
