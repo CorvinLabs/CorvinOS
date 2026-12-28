@@ -131,15 +131,29 @@ def test_every_supported_language_is_spoken_in_its_own_voice(spoken, code):
     assert _base(_output_language(calls)) == code     # the spoken summary is written in that language, too
 
 
-def test_the_voice_follows_the_answer_not_the_ui_language_or_the_profile_pin(spoken, monkeypatch):
+def test_the_language_set_under_voice_wins_over_the_answer_and_the_ui(spoken, monkeypatch):
     client, calls = spoken
-    # An operator pin to English must not turn a German answer into an English summary / voice.
     from corvin_console import voice_language as vl
-    monkeypatch.setattr(vl, "_profile_languages", lambda _p: ("en", "en"))
-    r = _post(client, ANSWERS["de"], lang_hint="en")
-    assert _base(r.headers["x-corvin-lang"]) == "de"
-    assert _base(_say_lang(calls)) == "de" and _base(_output_language(calls)) == "de"
-    assert r.headers.get("x-corvin-lang-source") == "answer_text"
+    monkeypatch.setattr(vl, "_profile_languages", lambda _p: ("de", "de"))
+    record = V.subprocess.run
+
+    def translating_run(cmd, **kwargs):
+        done = record(cmd, **kwargs)
+        if Path(cmd[1]).name == "summarize.py":      # the real one writes in --output-language
+            return subprocess.CompletedProcess(cmd, 0, stdout=ANSWERS["de"], stderr="")
+        return done
+
+    monkeypatch.setattr(V.subprocess, "run", translating_run)
+    r = _post(client, ANSWERS["en"], lang_hint="en")
+    assert _base(r.headers["x-corvin-lang"]) == "de" and _base(_say_lang(calls)) == "de"
+    assert _base(_output_language(calls)) == "de"      # the summary is WRITTEN in the set language
+    assert r.headers.get("x-corvin-lang-source") == "operator_pin"
+
+
+def test_the_summarize_route_uses_the_set_language_over_the_request(monkeypatch):
+    from corvin_console import voice_language as vl
+    monkeypatch.setattr(vl, "_profile_languages", lambda _p: ("de", "de"))
+    assert V._summarize_lang("en", ANSWERS["en"]) == "de"
 
 
 def test_code_blocks_do_not_decide_the_language(spoken):

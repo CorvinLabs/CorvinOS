@@ -1,8 +1,8 @@
 """Local voice-call engine: endpointing, speech recognition, instant replies, speech output.
 
-Speech is recognised on this host (whisper.cpp). Replies are spoken with Microsoft's free
-Edge voices, which sends the spoken TEXT to Microsoft; ``CORVIN_TTS_LOCAL_ONLY=1`` or a
-``piper`` pin keeps that local too. Work is never done here: an utterance that is not small talk
+Speech is recognised on this host (whisper.cpp). Replies are spoken by the same chain as the voice
+summary (OpenAI, Edge, Piper): the first two send the spoken TEXT to that provider;
+``CORVIN_TTS_LOCAL_ONLY=1`` or a ``piper`` pin keeps it local. Work is never done here: an utterance that is not small talk
 is handed back to the client, which sends it as an ordinary chat message through
 the chat's own gates.
 """
@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import io
 import logging
-import os
 import re
 import shutil
 import subprocess
@@ -158,11 +157,16 @@ def speakable(text: str, lang: str, limit: int = 350) -> str:
 ACK = {"de": "Alles klar, ich kümmere mich darum.", "en": "All right, I'm on it."}
 
 
+def phrase_lang(lang: str) -> str:
+    """The fixed phrases exist in German and English; any other language hears the English ones."""
+    return "de" if lang == "de" else "en"
+
+
 # ── Local models ─────────────────────────────────────────────────────────────
 
 _tts_lock = threading.Lock()
 _voices: dict[str, object] = {}
-_cache: dict[tuple[str, str, bool], bytes] = {}
+_cache: dict[tuple[str, str, str], bytes] = {}
 
 
 def _voice_model(lang: str) -> Path | None:
@@ -188,12 +192,6 @@ def availability(lang: str) -> str | None:
     return None
 
 
-def _cloud_voice_allowed() -> bool:
-    if os.environ.get("CORVIN_TTS_LOCAL_ONLY", "").strip().lower() in ("1", "true", "yes", "on"):
-        return False
-    return os.environ.get("CORVIN_TTS_PROVIDER", "").strip().lower() not in ("piper", "local")
-
-
 def _ffmpeg() -> str:
     found = shutil.which("ffmpeg")
     if found:
@@ -205,37 +203,50 @@ def _ffmpeg() -> str:
         return ""
 
 
-def _edge(text: str, lang: str) -> bytes | None:
-    """The Edge voice as WAV (every client plays WAV), or None so that Piper speaks."""
+def _to_wav(audio: bytes) -> bytes | None:
+    """Every client of the call plays WAV."""
     ffmpeg = _ffmpeg()
     if not ffmpeg:
         return None
-    try:
-        import say  # noqa: PLC0415 - voice scripts on sys.path; brings TLS trust, voice table and retries
+    with tempfile.TemporaryDirectory(prefix="corvin_call_tts_") as tmp:
+        src, wav = Path(tmp) / "speech.bin", Path(tmp) / "speech.wav"
+        src.write_bytes(audio)
+        subprocess.run([ffmpeg, "-loglevel", "error", "-y", "-i", str(src), "-ac", "1", str(wav)],
+                       check=True, capture_output=True, timeout=20)
+        return wav.read_bytes()
 
-        with tempfile.TemporaryDirectory(prefix="corvin_call_tts_") as tmp:
-            mp3, wav = Path(tmp) / "say.mp3", Path(tmp) / "say.wav"
-            if not say._try_edge(mp3, text, lang, timeout_s=8):
+
+def _summary_chain(text: str, lang: str, tenant_id: str) -> bytes | None:
+    """The voice summary's own provider chain (OpenAI, then say.py: Edge, Piper) with its pins,
+    profile voice and local-only rule; None so that the in-process Piper voice speaks."""
+    try:
+        from .routes import voice as route  # noqa: PLC0415
+
+        provider = route._resolve_tts_provider()
+        if provider in (None, "openai"):
+            audio = route._try_openai_tts(text, lang, route._resolve_tts_voice(lang), tenant_id)
+            if audio is not None:
+                return _to_wav(audio)
+        with tempfile.TemporaryDirectory(prefix="corvin_call_say_") as tmp:
+            out = Path(tmp) / "say.opus"
+            proc = subprocess.run(route._say_cmd(out, text, lang), capture_output=True, text=True,
+                                  encoding="utf-8", errors="replace", env=route._say_env(), timeout=30)
+            if proc.returncode != 0 or not out.is_file() or not out.stat().st_size:
                 return None
-            subprocess.run([ffmpeg, "-loglevel", "error", "-y", "-i", str(mp3), "-ac", "1", str(wav)],
-                           check=True, capture_output=True, timeout=20)
-            return wav.read_bytes()
+            return _to_wav(out.read_bytes())
     except Exception as exc:  # noqa: BLE001 - type only: a message could quote the spoken text
-        _log.warning("voice call: edge voice failed (%s), using the local voice", type(exc).__name__)
+        _log.warning("voice call: voice chain failed (%s), using the local voice", type(exc).__name__)
         return None
 
 
-def synthesize(text: str, lang: str) -> bytes:
+def synthesize(text: str, lang: str, tenant_id: str = "_default") -> bytes:
     """WAV bytes. Short fixed phrases are cached so they play without delay."""
-    cloud = _cloud_voice_allowed()
-    key = (lang, text, cloud)
+    key = (lang, text, tenant_id)
     if key in _cache:
         return _cache[key]
-    data = _edge(text, lang) if cloud else None
+    data = _summary_chain(text, lang, tenant_id)
     if data is None:
-        data = _piper(text, lang)
-        if cloud:
-            return data  # not cached: Edge is tried again next time
+        return _piper(text, lang)  # not cached: the chain is tried again next time
     if len(text) <= 60 and len(_cache) < 64:
         _cache[key] = data
     return data
@@ -301,7 +312,7 @@ def transcribe(pcm: bytes, lang: str) -> str:
         return LocalWhisperProvider().transcribe(path, lang=lang, timeout_s=60).text.strip()
 
 
-def warm_up(lang: str) -> None:
-    """Load both models before the caller says the first word."""
-    synthesize(ACK[lang], lang)
+def warm_up(lang: str, tenant_id: str = "_default") -> None:
+    """Load the model before the caller says the first word."""
+    synthesize(ACK[phrase_lang(lang)], phrase_lang(lang), tenant_id)
     transcribe(b"\x00\x00" * SAMPLE_RATE, lang)

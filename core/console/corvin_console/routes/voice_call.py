@@ -38,7 +38,8 @@ _active_calls = 0
 
 
 def _lang() -> str:
-    return "de" if (_display_language() or "").lower().startswith("de") else "en"
+    """The language set under Voice (profile display language); English when none is set."""
+    return (_display_language() or "").lower().split("-")[0] or "en"
 
 
 @router.get("/voice/call/status")
@@ -100,8 +101,8 @@ async def voice_call_socket(
         async with send_lock:
             await websocket.send_json(payload)
 
-    async def say(text: str, kind: str) -> None:
-        wav = await asyncio.to_thread(voice_call.synthesize, text, lang)
+    async def say(text: str, kind: str, spoken_lang: str = lang) -> None:
+        wav = await asyncio.to_thread(voice_call.synthesize, text, spoken_lang, rec.tenant_id)
         await send({"type": "audio", "kind": kind, "text": text,
                     "wav": base64.b64encode(wav).decode("ascii")})
 
@@ -120,18 +121,19 @@ async def voice_call_socket(
         await _audit(rec, sid, "voice.call.utterance", intent)
         if intent == "delegate":
             await send({"type": "delegate", "text": payload})
-            await say(voice_call.ACK[lang], "ack")
+            fixed = voice_call.phrase_lang(lang)
+            await say(voice_call.ACK[fixed], "ack", fixed)
             return
         # Answered here: record it so the chat does not forget the exchange (ADR-2102).
         await asyncio.to_thread(chat_runtime.record_side_turn, sess, text, payload)
-        await say(payload, intent)
+        await say(payload, intent, voice_call.phrase_lang(lang))
         if intent == "hangup":
             await send({"type": "hangup"})
 
     async def worker() -> None:
         try:
             try:
-                await asyncio.to_thread(voice_call.warm_up, lang)
+                await asyncio.to_thread(voice_call.warm_up, lang, rec.tenant_id)
             except Exception:  # noqa: BLE001 - never leave the caller on "connecting"
                 _log.error("voice call: the speech models could not be loaded", exc_info=True)
                 await send({"type": "error", "message": "The local speech models could not be loaded."})

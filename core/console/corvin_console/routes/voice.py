@@ -2248,10 +2248,13 @@ def _voice_tts_language(body: TtsRequest, rec: session_auth.SessionRecord):
         pin_default = _vl._profile_languages(profile)
         return _vl.resolve(answer_text=body.text, caller_hint=hint,
                            configured_default=pin_default[1] or pin_default[0])
+    pinned = _vl.normalise(_vl._profile_languages(profile)[0])
+    if pinned:
+        # The language set under Voice always wins: the summary is written and spoken in it.
+        return _vl.VoiceLanguageDecision(pinned, "operator_pin", "")
     if body.lang.lower() == _AUTO_LANG:
-        # lang="auto" (IDE plugins): the voice speaks the language of the ANSWER. Not the
-        # operator's pin, not the user's own words, not the IDE's UI language (that is only
-        # the fallback when the answer names none): the text that is actually spoken decides.
+        # lang="auto" (IDE plugins), no language set: the voice speaks the language of the
+        # ANSWER, not the IDE's UI language (only the fallback when the answer names none).
         found = _answer_language(body.text, body.lang_hint)
         if found:
             return _vl.VoiceLanguageDecision(_vl.normalise(found), "answer_text", "voice_detector")
@@ -3445,6 +3448,10 @@ def _summarize_lang(requested: str | None, text: str) -> str:
     otherwise the text's own language through the shared resolver (operator pin →
     confident de/en detection → the installer's seed → system locale), ``en`` for
     anything that is not German — never a hardcoded German default."""
+    from .. import voice_language as _vl  # noqa: PLC0415
+    pinned = _vl.normalise(_vl._profile_languages(_profile_module if _PROFILE_OK else None)[0])
+    if pinned:
+        return _vl.summarizer_pivot(pinned)
     req = (requested or "").strip().lower()
     if req in ("de", "en"):
         return req

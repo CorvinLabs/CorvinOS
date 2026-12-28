@@ -1,8 +1,9 @@
 # Voice call (chat and side chat)
 
-A phone button starts a spoken conversation, free of charge. Recognition is local (whisper.cpp). Speech output uses
-Microsoft Edge voices, so the spoken text leaves the host; `CORVIN_TTS_LOCAL_ONLY=1` or `CORVIN_TTS_PROVIDER=piper`
-keeps it local (Piper), which also takes over when Edge is unreachable.
+A phone button starts a spoken conversation. Recognition is local (whisper.cpp). Speech output is the voice
+summary's chain: OpenAI, then Edge, then Piper, with the same pins and profile voice. OpenAI (paid) and Edge receive
+the spoken text; `CORVIN_TTS_LOCAL_ONLY=1` or a `piper` pin keeps it local. Language: the profile's display
+language (Voice page), for this call and for every voice summary.
 
 ## Parts
 | Part | File |

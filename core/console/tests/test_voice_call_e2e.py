@@ -139,12 +139,12 @@ def test_work_is_handed_to_the_chat_and_its_answer_is_spoken(call):
 def test_small_talk_is_answered_locally_and_recorded(call):
     with call.client.websocket_connect(call.url) as ws:
         _until(ws, "ready")
-        _stream(ws, _speech("Hallo, hörst du mich?"))
+        _stream(ws, _speech("Hallo, wie geht es dir?"))
         events = _until(ws, "audio")
         assert not any(e["type"] == "delegate" for e in events), events
         assert events[-1]["kind"] == "smalltalk"
     turns = call.rt._turns_path(call.sess.tenant_id, call.sess.sid).read_text(encoding="utf-8")
-    assert "Ja, ich höre dich gut." in turns
+    assert "Bestens, danke." in turns
 
 
 def test_foreign_origin_and_missing_session_are_closed(call):
@@ -253,15 +253,14 @@ def test_a_quiet_microphone_still_reaches_the_chat(call):
     assert "Aufgaben" in delegate["text"]
 
 
-def test_the_edge_voice_speaks_and_piper_takes_over_when_it_fails(models, monkeypatch):
-    import say  # noqa: PLC0415
+def test_the_call_uses_the_voice_summary_chain(models, monkeypatch):
+    from corvin_console.routes import voice as route  # noqa: PLC0415
 
     monkeypatch.delenv("CORVIN_TTS_LOCAL_ONLY")
-    monkeypatch.delenv("CORVIN_TTS_PROVIDER", raising=False)
-    calls = []
-    monkeypatch.setattr(say, "_try_edge", lambda out, text, lang, **kw: calls.append(text) or False)
-    assert vc.synthesize("Edge ist gerade weg.", "de")[:4] == b"RIFF"
-    assert calls == ["Edge ist gerade weg."]
-    monkeypatch.setenv("CORVIN_TTS_LOCAL_ONLY", "1")
-    vc.synthesize("Nur lokal bitte.", "de")
-    assert len(calls) == 1
+    order = []
+    monkeypatch.setattr(route, "_resolve_tts_provider", lambda: "openai")
+    monkeypatch.setattr(route, "_resolve_tts_voice", lambda lang: "nova")
+    monkeypatch.setattr(route, "_try_openai_tts", lambda text, lang, voice, tenant: order.append((voice, lang)) or None)
+    monkeypatch.setattr(route, "_say_cmd", lambda out, text, lang: order.append("say.py") or ["false"])
+    assert vc.synthesize("Die Kette fällt bis Piper durch.", "de")[:4] == b"RIFF"
+    assert order == [("nova", "de"), "say.py"]
