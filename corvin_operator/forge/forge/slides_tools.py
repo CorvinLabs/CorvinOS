@@ -23,7 +23,8 @@ DESCRIPTORS = [{
         "update_element {element_id,fields}, remove_element {element_id}. element: {type,x,y,w,h,...}: "
         "text(text,size,bullets,bold,color), shape(shape: rect|round-rect|diamond|ellipse|triangle|star|hexagon|"
         "line|arrow; text,fill), image|audio|video(file: a path inside your workspace), drawing(file: a Paint "
-        "scene.json). All ops apply or none. Changing what the person made needs the current base_version."
+        "scene.json). All ops apply or none. Changing what the person made needs the current base_version. "
+        "A slide with narration gets an audio player bottom right: keep the area x>770, y>470 free."
     ),
     "inputSchema": {
         "type": "object",

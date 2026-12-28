@@ -228,7 +228,19 @@ export function DeckSlide({ deckId, slide, theme = "light", selected, onSelect, 
           </g>
         );
       })}
-      {slide.narration && <text x={SLIDE_W - 48} y={SLIDE_H - 30} textAnchor="middle" fontSize={36} fill={AMBER}>♪</text>}
+      {slide.narration && (
+        // the audio player of the exported file (bottom right); playing in the panel is the control below the slide
+        <g data-testid="slide-player" fontSize={16} textAnchor="middle">
+          <rect x={770} y={476} width={48} height={48} fill={AMBER} />
+          <text x={794} y={506} fill="#ffffff" fontSize={22}>♪</text>
+          {["►", "II", "■"].map((label, i) => (
+            <g key={label}>
+              <rect x={824 + i * 42} y={482} width={36} height={36} rx={6} fill="#1c1f2a" stroke={AMBER} strokeWidth={1.5} />
+              <text x={842 + i * 42} y={506} fill="#ffffff">{label}</text>
+            </g>
+          ))}
+        </g>
+      )}
     </svg>
     </LookContext.Provider>
   );
