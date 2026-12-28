@@ -93,6 +93,52 @@ test("a fresh install has Slides; a person builds a deck and downloads it", asyn
   expect(readFileSync((await file.path())!).subarray(0, 2).toString()).toBe("PK");
   await file.saveAs("test-results/slides-panel.pptx");
 
+  // presenting, full screen: nothing speaks until Enter; the arrows move; B blanks
+  await page.getByRole("button", { name: "Present", exact: true }).click();
+  const show = page.getByTestId("presentation");
+  const narration = page.getByTestId("present-narration");
+  await expect(show.getByTestId("present-counter")).toHaveText("1 / 1");
+  await page.waitForTimeout(800);
+  expect(await narration.evaluate((a: HTMLAudioElement) => a.paused)).toBe(true);
+  await page.keyboard.press("Enter");
+  await expect.poll(() => narration.evaluate((a: HTMLAudioElement) => !a.paused && a.currentTime > 0)).toBe(true);
+  await page.keyboard.press("Enter");
+  await expect.poll(() => narration.evaluate((a: HTMLAudioElement) => a.paused)).toBe(true);
+  const slider = (await show.getByLabel("Narration position").boundingBox())!;
+  await page.mouse.click(slider.x + slider.width * 0.6, slider.y + slider.height / 2); // seek with the mouse
+  await expect.poll(() => narration.evaluate((a: HTMLAudioElement) => a.currentTime / a.duration)).toBeGreaterThan(0.45);
+  await page.keyboard.press("b");
+  await expect(show.getByTestId("present-blank")).toBeVisible();
+  await page.keyboard.press("b");
+  await page.screenshot({ path: "test-results/slides-present.png" });
+  await page.keyboard.press("Escape");
+  await expect(show).toHaveCount(0);
+
+  // presenter view with its audience window: the window follows, and its keys drive the presenter
+  await page.getByRole("tab", { name: "Home" }).click();
+  await page.getByRole("button", { name: "New slide" }).click();
+  await expect(page.getByRole("button", { name: /^Slide 2:/ })).toBeVisible();
+  await page.getByRole("button", { name: /^Slide 1:/ }).click();
+  await page.getByRole("button", { name: "Presenter view" }).click();
+  await expect(page.getByTestId("present-notes")).toHaveText("This is a test of the narration.");
+  const popup = page.waitForEvent("popup");
+  await page.getByRole("button", { name: "Open audience window" }).click();
+  const audience = await popup;
+  await expect(audience.getByTestId("audience").getByText("Ship on Friday")).toBeVisible({ timeout: 30_000 });
+  await audience.getByTestId("audience").click({ position: { x: 5, y: 5 } }); // full screen
+  await audience.keyboard.press("PageDown"); // a clicker in front of the audience window
+  await expect(page.getByTestId("present-counter")).toHaveText("2 / 2");
+  await expect(audience.getByTestId("audience").getByText("New slide")).toBeVisible();
+  await page.keyboard.press("ArrowLeft");
+  await expect(audience.getByTestId("audience").getByText("Ship on Friday")).toBeVisible();
+  await audience.keyboard.press("Enter");
+  await expect.poll(() => narration.evaluate((a: HTMLAudioElement) => !a.paused)).toBe(true);
+  await page.screenshot({ path: "test-results/slides-presenter.png" });
+  await page.keyboard.press("Escape");
+  await expect.poll(() => audience.isClosed()).toBe(true);
+  await page.getByRole("button", { name: "Undo" }).click();
+  await expect(page.getByRole("button", { name: /^Slide 2:/ })).toHaveCount(0);
+
   // a theme, visible in the preview
   await page.getByRole("tab", { name: "Design" }).click();
   await page.getByLabel("Theme", { exact: true }).selectOption("dark");

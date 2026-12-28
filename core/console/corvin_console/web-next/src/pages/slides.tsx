@@ -7,7 +7,7 @@
  */
 import * as React from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Copy, Download, Loader2, Plus, Trash2, Undo2, Volume2 } from "lucide-react";
+import { Copy, Download, Loader2, MonitorPlay, Play, Plus, Trash2, Undo2, Volume2 } from "lucide-react";
 import { CanvasPane } from "@/components/chat/CanvasPane";
 import { PanelChat, readPref, storePref } from "@/components/chat/PanelChat";
 import { isEmbedded } from "@/components/layout";
@@ -17,6 +17,7 @@ import { getOpenCanvasContext, setOpenSlidesContext } from "@/lib/canvas-context
 import * as sl from "@/lib/api/slides";
 import { cn } from "@/lib/utils";
 import { DeckSlide, SLIDE_H, SLIDE_W } from "@/components/slides/DeckSlide";
+import { Audience, Presentation } from "@/components/slides/Presentation";
 
 const DECK_KEY = "corvin.slides.deck";
 const SID_KEY = "corvin.slides.chatSid";
@@ -53,12 +54,29 @@ async function posterOf(video: Blob): Promise<Blob | null> {
   }
 }
 
+/** The editor, or the presentation in its place: while presenting, the editor and its chat (which listens for
+ *  Enter and Space) are not mounted. `?audience=<deck>` is the window the second screen shows. */
 export function SlidesPage() {
+  const [show, setShow] = React.useState<{ deckId: string; slideId: string | null; presenter: boolean } | null>(null);
+  const [back, setBack] = React.useState<string | null>(null);
+  const audience = new URLSearchParams(window.location.search).get("audience");
+  if (audience) return <Audience deckId={audience} />;
+  if (show) {
+    return <Presentation deckId={show.deckId} startSlideId={show.slideId} presenter={show.presenter}
+      onExit={(slideId) => { setBack(slideId); setShow(null); }} />;
+  }
+  return <SlidesEditor startSlideId={back} onPresent={setShow} />;
+}
+
+function SlidesEditor({ startSlideId, onPresent }: {
+  startSlideId: string | null;
+  onPresent: (show: { deckId: string; slideId: string | null; presenter: boolean }) => void;
+}) {
   const { session } = useAuth();
   const csrf = session?.csrf_token ?? "";
   const qc = useQueryClient();
   const [deckId, setDeckId] = React.useState<string | null>(() => readPref(DECK_KEY));
-  const [slideId, setSlideId] = React.useState<string | null>(null);
+  const [slideId, setSlideId] = React.useState<string | null>(startSlideId);
   const [selected, setSelected] = React.useState<string | null>(null);
   const [tab, setTab] = React.useState<(typeof TABS)[number]>("Home");
   const [busy, setBusy] = React.useState<string | null>(null);
@@ -155,6 +173,20 @@ export function SlidesPage() {
     if (next) setDrawing(false);
   };
 
+  const present = (presenter: boolean) => {
+    if (deck?.slides.length) onPresent({ deckId: deck.deck_id, slideId: slide?.slide_id ?? null, presenter });
+  };
+  React.useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "F5" && deck?.slides.length) { // as in PowerPoint: F5 from the start, Shift+F5 from here
+        e.preventDefault();
+        onPresent({ deckId: deck.deck_id, slideId: e.shiftKey ? slide?.slide_id ?? null : deck.slides[0].slide_id, presenter: false });
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [deck, slide?.slide_id, onPresent]);
+
   const index = deck && slide ? deck.slides.indexOf(slide) : 0;
   const pick = (label: string, accept: string, kind: "image" | "video" | "audio") => (
     <label className={cn(field, "cursor-pointer hover:border-accent")}>
@@ -203,6 +235,14 @@ export function SlidesPage() {
           {busy &&<span className="flex items-center gap-1 text-xs text-muted-foreground"><Loader2 className="h-3.5 w-3.5 animate-spin" />{busy}</span>}
           {deck && (
             <>
+              <Button size="sm" variant="accent" className="h-7 px-2 text-xs" disabled={!deck.slides.length}
+                title="Full screen from the current slide (F5: from the start)" onClick={() => present(false)}>
+                <Play className="mr-1 h-3.5 w-3.5" />Present
+              </Button>
+              <Button size="sm" variant="ghost" className="h-7 px-2 text-xs" disabled={!deck.slides.length}
+                title="Notes and clock here, the slide in a window for the beamer" onClick={() => present(true)}>
+                <MonitorPlay className="mr-1 h-3.5 w-3.5" />Presenter view
+              </Button>
               <Button size="sm" variant="ghost" className="h-7 px-2 text-xs" disabled={!deck.can_undo}
                 onClick={() => void run("Undoing", () => sl.undoDeck(deck.deck_id, csrf))}>
                 <Undo2 className="mr-1 h-3.5 w-3.5" />Undo

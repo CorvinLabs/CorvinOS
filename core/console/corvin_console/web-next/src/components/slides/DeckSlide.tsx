@@ -11,6 +11,8 @@ export const SLIDE_H = 540;
 const INK = "#1c1f2a";
 type Look = (typeof THEMES)[Theme];
 const LookContext = React.createContext<Look>(THEMES.light);
+/** Presenting: video and audio are real players, and the export's button is not drawn. */
+const PresentingContext = React.createContext(false);
 const AMBER = "#e89b2c";
 
 type Box = { x: number; y: number; w: number; h: number };
@@ -119,7 +121,20 @@ function Drawing({ deckId, element }: { deckId: string; element: SlideElement })
   );
 }
 
+const clips = new Map<string, HTMLAudioElement>();
+/** Start or stop a slide's audio element (presentation only). */
+function toggleClip(url: string): void {
+  const clip = clips.get(url) ?? new Audio(url);
+  clips.set(url, clip);
+  if (clip.paused) void clip.play();
+  else clip.pause();
+}
+export function stopClips(): void {
+  clips.forEach((clip) => clip.pause());
+}
+
 function Content({ deckId, element: e }: { deckId: string; element: SlideElement }) {
+  const presenting = React.useContext(PresentingContext);
   const look = React.useContext(LookContext);
   const box = { x: e.x, y: e.y, w: e.w, h: e.h };
   if (e.type === "text") {
@@ -151,6 +166,14 @@ function Content({ deckId, element: e }: { deckId: string; element: SlideElement
     return <image href={assetUrl(deckId, e.asset)} x={e.x} y={e.y} width={e.w} height={e.h} preserveAspectRatio="none" />;
   }
   if (e.type === "drawing") return <Drawing deckId={deckId} element={e} />;
+  if (presenting && e.asset && e.type === "video") {
+    return (
+      <foreignObject x={e.x} y={e.y} width={e.w} height={e.h} data-media="true">
+        <video data-slide-video controls playsInline preload="auto" className="h-full w-full bg-black"
+          src={assetUrl(deckId, e.asset)} poster={e.poster ? assetUrl(deckId, e.poster) : undefined} />
+      </foreignObject>
+    );
+  }
   const video = e.type === "video";
   return (
     <>
@@ -163,10 +186,11 @@ function Content({ deckId, element: e }: { deckId: string; element: SlideElement
   );
 }
 
-export function DeckSlide({ deckId, slide, theme = "light", selected, onSelect, onMove }: {
+export function DeckSlide({ deckId, slide, theme = "light", presenting = false, selected, onSelect, onMove }: {
   deckId: string;
   slide: Slide;
   theme?: Theme;
+  presenting?: boolean;
   selected?: string | null;
   onSelect?: (id: string | null) => void;
   onMove?: (id: string, box: Box) => void;
@@ -206,6 +230,7 @@ export function DeckSlide({ deckId, slide, theme = "light", selected, onSelect, 
   };
 
   return (
+    <PresentingContext.Provider value={presenting}>
     <LookContext.Provider value={look}>
     <svg ref={svg} viewBox={`0 0 ${SLIDE_W} ${SLIDE_H}`} className="block h-full w-full" style={{ touchAction: "none" }}
       onPointerDown={() => onSelect?.(null)} onPointerMove={move} onPointerUp={end} onPointerCancel={() => setDrag(null)}>
@@ -215,6 +240,8 @@ export function DeckSlide({ deckId, slide, theme = "light", selected, onSelect, 
         const e = drag?.id === stored.element_id ? { ...stored, ...drag.now } : stored;
         return (
           <g key={e.element_id} data-testid={`element-${e.type}`} style={{ cursor: onSelect ? "move" : undefined }}
+            data-media={presenting && (e.type === "video" || e.type === "audio") ? "true" : undefined}
+            onClick={presenting && e.type === "audio" && e.asset ? () => toggleClip(assetUrl(deckId, e.asset!)) : undefined}
             onPointerDown={(ev) => start(ev, stored, false)}>
             <Content deckId={deckId} element={e} />
             {onSelect && selected === e.element_id && (
@@ -228,7 +255,7 @@ export function DeckSlide({ deckId, slide, theme = "light", selected, onSelect, 
           </g>
         );
       })}
-      {slide.narration && (
+      {slide.narration && !presenting && (
         // the start/stop button of the exported file (bottom right); playing in the panel is the control below the slide
         <g data-testid="slide-player" fill="#ffffff" fontSize={20}>
           <rect x={684} y={460} width={260} height={44} fill={AMBER} />
@@ -238,5 +265,6 @@ export function DeckSlide({ deckId, slide, theme = "light", selected, onSelect, 
       )}
     </svg>
     </LookContext.Provider>
+    </PresentingContext.Provider>
   );
 }
