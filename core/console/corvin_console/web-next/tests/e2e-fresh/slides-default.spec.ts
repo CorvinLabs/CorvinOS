@@ -25,6 +25,14 @@ test("a fresh install has Slides; a person builds a deck and downloads it", asyn
   await expect.poll(async () => (await page.request.get(`${API}/slides/decks`)).status(),
     { timeout: 100_000, intervals: [2_000] }).toBe(200);
 
+  // preinstalled like Paint and CorvinTV, and listed in the marketplace
+  const standard = (await (await page.request.get(`${API}/api/v1/marketplace/default-plugins`)).json()).plugins as any[];
+  for (const id of ["plugin:buildin-media-corvintv", "plugin:buildin-media-paint", "plugin:buildin-media-slides"]) {
+    expect(standard.find((p) => p.index_id === id), id).toMatchObject({ offered: true, installed: true, enabled: true });
+  }
+  const listed = await (await page.request.get(`${API}/api/v1/marketplace/plugins?limit=200`)).json();
+  expect(JSON.stringify(listed)).toContain("plugin:buildin-media-slides");
+
   await page.goto("/console/app/slides", { waitUntil: "domcontentloaded" });
   await expect(page.getByRole("link", { name: "Slides" })).toBeVisible({ timeout: 45_000 });
 

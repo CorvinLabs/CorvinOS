@@ -24,7 +24,7 @@ DESCRIPTORS = [{
         "text(text,size,bullets,bold,color), shape(shape: rect|round-rect|diamond|ellipse|triangle|star|hexagon|"
         "line|arrow; text,fill), image|audio|video(file: a path inside your workspace), drawing(file: a Paint "
         "scene.json). All ops apply or none. Changing what the person made needs the current base_version. "
-        "A slide with narration gets a start/stop button bottom right: keep the area x>684, y>444 free."
+        "A slide with narration gets a speaker symbol bottom right: keep the area x>896, y>456 free."
     ),
     "inputSchema": {
         "type": "object",

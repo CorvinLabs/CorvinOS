@@ -256,11 +256,11 @@ export function DeckSlide({ deckId, slide, theme = "light", presenting = false, 
         );
       })}
       {slide.narration && !presenting && (
-        // the start/stop button of the exported file (bottom right); playing in the panel is the control below the slide
-        <g data-testid="slide-player" fill="#ffffff" fontSize={20}>
-          <rect x={684} y={460} width={260} height={44} fill={AMBER} />
-          <text x={722} y={489}>► II</text>
-          <text x={900} y={489}>♪</text>
+        // the speaker symbol of the exported file (bottom right); playing in the panel is the control below the slide
+        <g data-testid="slide-player">
+          <rect x={896} y={456} width={48} height={48} fill={AMBER} />
+          <path d="M906 473h7l9-8v30l-9-8h-7z" fill="#ffffff" />
+          <path d="M927 473q6 7 0 14M932 468q11 12 0 24" fill="none" stroke="#ffffff" strokeWidth={3} />
         </g>
       )}
     </svg>
