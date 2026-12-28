@@ -90,6 +90,31 @@ async def get_deck(deck_id: str, rec: Read) -> dict:
     return await _call(host.get, rec.tenant_id, deck_id)
 
 
+@router.post("/slides/import")
+async def import_deck(rec: Write, file: UploadFile) -> dict:
+    title = Path(file.filename or "").stem[:200] or "Imported presentation"
+    with tempfile.TemporaryDirectory() as tmp:
+        source = Path(tmp) / "source.pptx"
+        await _save_upload(file, source)
+        return await _call(host.import_file, rec.tenant_id, source, title, "user")
+
+
+@router.post("/slides/decks/{deck_id}/template")
+async def set_template(deck_id: str, rec: Write, file: UploadFile) -> dict:
+    await _call(host.deck_path, rec.tenant_id, deck_id)
+    with tempfile.TemporaryDirectory() as tmp:
+        source = Path(tmp) / "template.pptx"
+        await _save_upload(file, source)
+        # refuse now what the export would refuse later
+        await _call(_check_template, rec.tenant_id, source)
+        return await _call(host.apply, rec.tenant_id, deck_id,
+                           [{"op": "set_template", "file": str(source)}], "user")
+
+
+def _check_template(tenant_id: str, source: Path) -> None:
+    host.engine(tenant_id, "export")._from_template(source)
+
+
 @router.delete("/slides/decks/{deck_id}")
 async def delete_deck(deck_id: str, rec: Write) -> dict:
     await _call(host.delete, rec.tenant_id, deck_id, "user")

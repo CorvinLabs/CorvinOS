@@ -55,7 +55,31 @@ export interface Deck {
   slides: Slide[];
   warnings: string[];
   can_undo: boolean;
+  theme?: Theme;
+  /** Set when a company .pptx/.potx supplies the design of the export. */
+  template?: string;
+  /** Only on the answer of an import: what could not be taken over. */
+  report?: string[];
 }
+export type Theme = "light" | "dark" | "paper";
+/** Mirrors `THEMES` of the plugin's deck model, for the preview. */
+export const THEMES: Record<Theme, { label: string; bg: string; ink: string; accent: string; font: string }> = {
+  light: { label: "Light", bg: "#ffffff", ink: "#1c1f2a", accent: "#e89b2c", font: "Calibri, Carlito, sans-serif" },
+  dark: { label: "Dark", bg: "#14182a", ink: "#f4f5f8", accent: "#e89b2c", font: "Calibri, Carlito, sans-serif" },
+  paper: { label: "Paper", bg: "#f7f1e3", ink: "#2b2a27", accent: "#b4552d", font: "Georgia, serif" },
+};
+
+async function postFile(path: string, file: Blob, name: string, csrf: string): Promise<Deck> {
+  const form = new FormData();
+  form.set("file", file, name);
+  const res = await fetch(`${BASE}${path}`, {
+    method: "POST", credentials: "include", headers: { "X-CSRF-Token": csrf }, body: form,
+  });
+  return res.ok ? ((await res.json()) as Deck) : fail(res);
+}
+export const importDeck = (file: File, csrf: string) => postFile("/slides/import", file, file.name, csrf);
+export const setTemplate = (id: string, file: File, csrf: string) =>
+  postFile(`${deckPath(id)}/template`, file, file.name, csrf);
 export interface DeckSummary {
   deck_id: string;
   title: string;

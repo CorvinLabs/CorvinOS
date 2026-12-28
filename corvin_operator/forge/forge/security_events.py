@@ -165,6 +165,7 @@ EVENT_SEVERITY: dict[str, str] = {
     # ── Slides (Marketplace plugin `slides`, core/slides) — metadata only ───
     "slides.deck_created": "INFO",
     "slides.deck_deleted": "INFO",
+    "slides.deck_imported": "INFO",
     "slides.ops_applied": "INFO",
     "slides.op_refused": "WARNING",
     "slides.undone": "INFO",
@@ -3918,6 +3919,7 @@ _EVENT_ALLOWLIST: dict[str, frozenset[str]] = {
     # ── Slides (core/slides/audit.py): ids, counts, versions and hashes, never titles, text or paths ──
     "slides.deck_created": frozenset({"tenant_id", "deck_id", "added_by"}),
     "slides.deck_deleted": frozenset({"tenant_id", "deck_id", "added_by"}),
+    "slides.deck_imported": frozenset({"tenant_id", "deck_id", "added_by"}),
     "slides.ops_applied": frozenset({"tenant_id", "deck_id", "added_by", "version", "op_count"}),
     "slides.op_refused": frozenset({"tenant_id", "deck_id", "added_by"}),
     "slides.undone": frozenset({"tenant_id", "deck_id", "added_by", "version"}),

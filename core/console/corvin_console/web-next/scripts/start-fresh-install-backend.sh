@@ -67,7 +67,8 @@ if [ -n "${CORVIN_FRESH_MARKETPLACE_REF:-}" ]; then
   echo "fresh backend: plugin source from Corvin-Marketplace@$CORVIN_FRESH_MARKETPLACE_REF (pre-push mode)" >&2
 fi
 export CORVIN_HOME="$ROOT/home"
-export HOME="$ROOT/user"
+export HOME="${CORVIN_FRESH_USER_HOME:-$ROOT/user}"   # override only for specs that need a signed-in claude CLI
+unset CORVIN_KB_REPO CORVIN_PRIVATE_PLUGIN_ROOTS          # a fresh install has neither; never touch the operator's
 export XDG_DATA_HOME="$ROOT/user/.local/share"
 export XDG_STATE_HOME="$ROOT/user/.local/state"
 export XDG_CACHE_HOME="$ROOT/user/.cache"

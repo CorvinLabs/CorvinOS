@@ -12,6 +12,7 @@ _BASE = {"tenant_id", "deck_id", "added_by"}
 ALLOWED_FIELDS: dict[str, frozenset[str]] = {
     "slides.deck_created": frozenset(_BASE),
     "slides.deck_deleted": frozenset(_BASE),
+    "slides.deck_imported": frozenset(_BASE),
     "slides.ops_applied": frozenset(_BASE | {"version", "op_count"}),
     "slides.op_refused": frozenset(_BASE),
     "slides.undone": frozenset(_BASE | {"version"}),

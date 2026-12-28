@@ -126,6 +126,24 @@ def create(tenant_id: str, title: str, actor: str) -> dict:
     return get(tenant_id, deck["deck_id"])
 
 
+def import_file(tenant_id: str, source: Path, title: str, actor: str) -> dict:
+    """A new deck from an existing .pptx/.potx; ``report`` lists what could not be taken over."""
+    importer = engine(tenant_id, "importer")
+    model = engine(tenant_id)
+    deck_id = model.new_deck(title[:200])["deck_id"]
+    audit.emit("slides.deck_imported", tenant_id=tenant_id, deck_id=deck_id, added_by=actor)
+    folder = decks_root(tenant_id) / deck_id
+    folder.mkdir(parents=True, mode=0o700)
+    try:
+        deck, report = importer.import_pptx(source, folder / "deck.json", title)
+        deck["deck_id"] = deck_id
+        model.save(folder / "deck.json", deck)
+    except BaseException:
+        shutil.rmtree(folder, ignore_errors=True)
+        raise
+    return {**get(tenant_id, deck_id), "report": report}
+
+
 def delete(tenant_id: str, deck_id: str, actor: str) -> None:
     engine(tenant_id)
     folder = deck_path(tenant_id, deck_id).parent

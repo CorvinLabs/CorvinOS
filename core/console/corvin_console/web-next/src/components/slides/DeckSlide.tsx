@@ -4,11 +4,13 @@
  * A preview, not a pixel copy: PowerPoint breaks text with its own fonts.
  */
 import * as React from "react";
-import { assetUrl, type Slide, type SlideElement } from "@/lib/api/slides";
+import { assetUrl, THEMES, type Slide, type SlideElement, type Theme } from "@/lib/api/slides";
 
 export const SLIDE_W = 960;
 export const SLIDE_H = 540;
 const INK = "#1c1f2a";
+type Look = (typeof THEMES)[Theme];
+const LookContext = React.createContext<Look>(THEMES.light);
 const AMBER = "#e89b2c";
 
 type Box = { x: number; y: number; w: number; h: number };
@@ -56,7 +58,7 @@ function Lines({ x, y, width, height, text, size, color, bold, bullets, center }
   return (
     <foreignObject x={x} y={y} width={Math.max(width, 1)} height={Math.max(height, size * 1.4)}>
       <div style={{ fontSize: size, lineHeight: 1.2, color, fontWeight: bold ? 700 : 400, whiteSpace: "pre-wrap",
-        fontFamily: "Calibri, Carlito, sans-serif", height: "100%", display: "flex", flexDirection: "column",
+        fontFamily: React.useContext(LookContext).font, height: "100%", display: "flex", flexDirection: "column",
         justifyContent: center ? "center" : "flex-start", textAlign: center ? "center" : "left", userSelect: "none" }}>
         {text.split("\n").map((line, i) => <div key={i}>{bullets && line ? `• ${line}` : line || " "}</div>)}
       </div>
@@ -118,13 +120,14 @@ function Drawing({ deckId, element }: { deckId: string; element: SlideElement })
 }
 
 function Content({ deckId, element: e }: { deckId: string; element: SlideElement }) {
+  const look = React.useContext(LookContext);
   const box = { x: e.x, y: e.y, w: e.w, h: e.h };
   if (e.type === "text") {
     return (
       <>
         <rect {...{ x: e.x, y: e.y, width: e.w, height: e.h }} fill="transparent" />
         <Lines x={e.x} y={e.y} width={e.w} height={e.h} text={e.text ?? ""} size={e.size ?? 24}
-          color={e.color ?? INK} bold={e.bold} bullets={e.bullets} />
+          color={e.color ?? look.ink} bold={e.bold} bullets={e.bullets} />
       </>
     );
   }
@@ -132,14 +135,14 @@ function Content({ deckId, element: e }: { deckId: string; element: SlideElement
     return (
       <>
         <line x1={e.x} y1={e.y} x2={e.x + e.w} y2={e.y + e.h} stroke="transparent" strokeWidth={14} />
-        <Line x1={e.x} y1={e.y} x2={e.x + e.w} y2={e.y + e.h} arrow={e.shape === "arrow"} stroke={e.color ?? INK} width={2} />
+        <Line x1={e.x} y1={e.y} x2={e.x + e.w} y2={e.y + e.h} arrow={e.shape === "arrow"} stroke={e.color ?? look.ink} width={2} />
       </>
     );
   }
   if (e.type === "shape") {
     return (
       <>
-        <Shape shape={e.shape ?? "rect"} box={box} fill={e.fill ?? AMBER} stroke={INK} width={1.5} />
+        <Shape shape={e.shape ?? "rect"} box={box} fill={e.fill ?? look.accent} stroke={look.ink} width={1.5} />
         {e.text && <Lines x={e.x} y={e.y} width={e.w} height={e.h} text={e.text} size={e.size ?? 20} color={e.color ?? INK} center />}
       </>
     );
@@ -160,13 +163,15 @@ function Content({ deckId, element: e }: { deckId: string; element: SlideElement
   );
 }
 
-export function DeckSlide({ deckId, slide, selected, onSelect, onMove }: {
+export function DeckSlide({ deckId, slide, theme = "light", selected, onSelect, onMove }: {
   deckId: string;
   slide: Slide;
+  theme?: Theme;
   selected?: string | null;
   onSelect?: (id: string | null) => void;
   onMove?: (id: string, box: Box) => void;
 }) {
+  const look = THEMES[theme];
   const svg = React.useRef<SVGSVGElement>(null);
   const [drag, setDrag] = React.useState<{ id: string; resize: boolean; from: { x: number; y: number }; box: Box; now: Box } | null>(null);
 
@@ -201,10 +206,11 @@ export function DeckSlide({ deckId, slide, selected, onSelect, onMove }: {
   };
 
   return (
+    <LookContext.Provider value={look}>
     <svg ref={svg} viewBox={`0 0 ${SLIDE_W} ${SLIDE_H}`} className="block h-full w-full" style={{ touchAction: "none" }}
       onPointerDown={() => onSelect?.(null)} onPointerMove={move} onPointerUp={end} onPointerCancel={() => setDrag(null)}>
-      <rect width={SLIDE_W} height={SLIDE_H} fill="#ffffff" />
-      {slide.title && <Lines x={48} y={24} width={864} height={72} text={slide.title} size={32} color={INK} bold center />}
+      <rect width={SLIDE_W} height={SLIDE_H} fill={look.bg} />
+      {slide.title && <Lines x={48} y={24} width={864} height={72} text={slide.title} size={32} color={look.ink} bold center />}
       {slide.elements.map((stored) => {
         const e = drag?.id === stored.element_id ? { ...stored, ...drag.now } : stored;
         return (
@@ -224,5 +230,6 @@ export function DeckSlide({ deckId, slide, selected, onSelect, onMove }: {
       })}
       {slide.narration && <text x={SLIDE_W - 48} y={SLIDE_H - 30} textAnchor="middle" fontSize={36} fill={AMBER}>♪</text>}
     </svg>
+    </LookContext.Provider>
   );
 }

@@ -21,7 +21,7 @@ import { DeckSlide, SLIDE_H, SLIDE_W } from "@/components/slides/DeckSlide";
 const DECK_KEY = "corvin.slides.deck";
 const SID_KEY = "corvin.slides.chatSid";
 const OPEN_KEY = "corvin.slides.historyOpen";
-const TABS = ["Home", "Insert", "Show"] as const;
+const TABS = ["Home", "Insert", "Design", "Show"] as const;
 const SHAPES: [string, string][] = [
   ["rect", "Rectangle"], ["round-rect", "Rounded"], ["ellipse", "Ellipse"], ["diamond", "Diamond"],
   ["triangle", "Triangle"], ["star", "Star"], ["hexagon", "Hexagon"], ["line", "Line"], ["arrow", "Arrow"],
@@ -65,6 +65,7 @@ export function SlidesPage() {
   const [error, setError] = React.useState<string | null>(null);
   const [drawing, setDrawing] = React.useState(false);
   const [newTitle, setNewTitle] = React.useState("");
+  const [report, setReport] = React.useState<string[] | null>(null);
   const [lang, setLang] = React.useState(() => readPref("corvin.slides.lang") ?? "en");
   const [chatOpen, setChatOpen] = React.useState(() => readPref(OPEN_KEY) !== "0");
   const [composerSlot, setComposerSlot] = React.useState<HTMLDivElement | null>(null);
@@ -182,8 +183,24 @@ export function SlidesPage() {
               value={newTitle} maxLength={200} onChange={(e) => setNewTitle(e.target.value)} />
             <Button type="submit" size="sm" variant="accent" className="h-7 px-2 text-xs">Create</Button>
           </form>
+          <label className={cn(field, "cursor-pointer hover:border-accent")}>
+            Open .pptx
+            <input type="file" accept=".pptx,.potx" className="sr-only" aria-label="Open presentation file"
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                e.target.value = "";
+                if (file) {
+                  void run("Opening", () => sl.importDeck(file, csrf)).then((next) => {
+                    if (next) {
+                      openDeck(next.deck_id);
+                      setReport(next.report ?? []);
+                    }
+                  });
+                }
+              }} />
+          </label>
           <span className="flex-1" />
-          {busy && <span className="flex items-center gap-1 text-xs text-muted-foreground"><Loader2 className="h-3.5 w-3.5 animate-spin" />{busy}</span>}
+          {busy &&<span className="flex items-center gap-1 text-xs text-muted-foreground"><Loader2 className="h-3.5 w-3.5 animate-spin" />{busy}</span>}
           {deck && (
             <>
               <Button size="sm" variant="ghost" className="h-7 px-2 text-xs" disabled={!deck.can_undo}
@@ -208,6 +225,15 @@ export function SlidesPage() {
           </p>
         )}
         {decks.error && <p role="alert" className="px-3 py-2 text-xs text-destructive">{(decks.error as Error).message}</p>}
+        {report && (
+          <div role="status" className="flex items-start gap-2 border-b border-border px-3 py-1 text-xs">
+            <span className="flex-1">
+              {report.length ? `Opened. Not taken over: ${report.join(", ")}.` : "Opened. Everything was taken over."}
+              {" "}Animations are never taken over.
+            </span>
+            <button className={field} onClick={() => setReport(null)}>Dismiss</button>
+          </div>
+        )}
 
         {!deck ? (
           <p className="m-auto max-w-sm p-6 text-center text-sm text-muted-foreground">
@@ -260,6 +286,32 @@ export function SlidesPage() {
                   })} />
                 </>
               )}
+              {tab === "Design" && (
+                <>
+                  <label className="text-xs">Theme{" "}
+                    <select aria-label="Theme" className={field} value={deck.template ? "" : deck.theme ?? "light"}
+                      onChange={(e) => void apply({ op: "set_theme", theme: e.target.value })}>
+                      {deck.template && <option value="">From template</option>}
+                      {Object.entries(sl.THEMES).map(([v, t]) => <option key={v} value={v}>{t.label}</option>)}
+                    </select>
+                  </label>
+                  <label className={cn(field, "cursor-pointer hover:border-accent")}>
+                    Use a design template (.pptx/.potx)
+                    <input type="file" accept=".pptx,.potx" className="sr-only" aria-label="Upload design template"
+                      onChange={(e) => {
+                        const file = e.target.files?.[0];
+                        e.target.value = "";
+                        if (file) void run("Reading template", () => sl.setTemplate(deck.deck_id, file, csrf));
+                      }} />
+                  </label>
+                  {deck.template && (
+                    <>
+                      <button className={field} onClick={() => void apply({ op: "remove_template" })}>Remove template</button>
+                      <span className="text-xs text-muted-foreground">The downloaded file uses the template’s design; this preview does not show it.</span>
+                    </>
+                  )}
+                </>
+              )}
               {tab === "Show" && (
                 <>
                   <button className={field} disabled={index === 0} onClick={() => setSlideId(deck.slides[index - 1].slide_id)}>Previous</button>
@@ -288,7 +340,7 @@ export function SlidesPage() {
                     onClick={() => { setSlideId(s.slide_id); setSelected(null); }}>
                     <span>{i + 1}</span>
                     <span className={cn("block flex-1 overflow-hidden rounded border-2", s === slide ? "border-accent" : "border-border")}>
-                      <DeckSlide deckId={deck.deck_id} slide={s} />
+                      <DeckSlide deckId={deck.deck_id} slide={s} theme={deck.theme} />
                     </span>
                   </button>
                 ))}
@@ -302,7 +354,7 @@ export function SlidesPage() {
                       onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()} />
                     <div className="min-h-0 flex-1" tabIndex={0} aria-label="Slide canvas"
                       onKeyDown={(e) => (e.key === "Delete" || e.key === "Backspace") && remove()}>
-                      <DeckSlide deckId={deck.deck_id} slide={slide} selected={selected} onSelect={setSelected}
+                      <DeckSlide deckId={deck.deck_id} slide={slide} theme={deck.theme} selected={selected} onSelect={setSelected}
                         onMove={(id, fields) => void apply({ op: "update_element", element_id: id, fields })} />
                     </div>
                     <textarea key={`n:${slide.slide_id}:${slide.notes}`} aria-label="Speaker notes" rows={3} maxLength={5000}

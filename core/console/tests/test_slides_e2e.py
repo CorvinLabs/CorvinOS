@@ -115,11 +115,29 @@ class SlidesEndToEnd(unittest.TestCase):
             self.assertIn('prst="star5"', xml)
             self.assertIn("<p:pic>", xml)
 
+            # the exported file opens again as a new deck, and can be its own design template
+            opened = client.post("/v1/console/slides/import", headers=headers, files={
+                "file": ("Q3 again.pptx", exported.content, "application/octet-stream")})
+            self.assertEqual(opened.status_code, 200, opened.text)
+            self.assertEqual((opened.json()["title"], opened.json()["slides"][0]["title"]), ("Q3 again", "Hello"))
+            self.assertIsInstance(opened.json()["report"], list)
+            themed = ops([{"op": "set_theme", "theme": "dark"}], deck["version"])
+            self.assertEqual(themed.json()["theme"], "dark", themed.text)
+            templated = client.post(f"{url}/template", headers=headers, files={
+                "file": ("corp.pptx", exported.content, "application/octet-stream")})
+            self.assertEqual(templated.status_code, 200, templated.text)
+            self.assertTrue(templated.json()["template"].endswith(".pptx"))
+            self.assertEqual(client.get(f"{url}/export").status_code, 200)
+            broken = client.post("/v1/console/slides/import", headers=headers,
+                                 files={"file": ("x.pptx", b"nope", "application/octet-stream")})
+            self.assertEqual(broken.status_code, 400, broken.text)
+            self.assertEqual(len(client.get(_BASE).json()["decks"]), 2)
+
             chain = home / "tenants" / "_default" / "global" / "forge" / "audit.jsonl"
             events = [json.loads(line) for line in chain.read_text().splitlines()]
             names = {e["event_type"] for e in events}
             self.assertLessEqual({"slides.deck_created", "slides.ops_applied", "slides.op_refused",
-                                  "slides.undone", "slides.exported"}, names)
+                                  "slides.undone", "slides.exported", "slides.deck_imported"}, names)
             self.assertNotIn("Q3 Review", json.dumps([e for e in events if e["event_type"].startswith("slides.")]))
 
             self.assertEqual(client.delete(url, headers=headers).status_code, 200)

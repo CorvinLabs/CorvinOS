@@ -33,6 +33,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import sqlite3
 import sys
 import contextlib
@@ -2188,6 +2189,44 @@ class VibeCheckpointHandler:
 
 
 @dataclass
+class SlidesDeckHandler:
+    """GDPR Art. 17 erasure for slide decks (Marketplace plugin ``slides``, core/slides).
+
+    ``<tenant>/slides/<deck_id>/`` holds a deck, its undo history and its media. A deck whose text,
+    notes or history mentions the subject is removed as a whole: the media and the older states belong
+    to it and cannot be attributed one by one.
+    """
+    tenant_id: str = "_default"
+    layer_id: str = "L-slides"
+
+    def purge(self, subject_id: str, request_id: str) -> ErasureLayerResult:
+        t0 = time.time()
+        root = _tenant_home(self.tenant_id) / "slides"
+        if not root.is_dir():
+            return _result(self.layer_id, t0, 0, absent=True, absent_reason="slide deck store absent",
+                           empty_reason="", applied_reason="")
+        removed = 0
+        # A deck has no identity fields, so the id is looked for as a whole word in everything written.
+        named = re.compile(rf"(?<![\w.-]){re.escape(subject_id)}(?![\w-]|\.\w)")
+        try:
+            for deck in sorted(p for p in root.iterdir() if p.is_dir()):
+                for document in deck.rglob("*.json"):
+                    if subject_id and named.search(document.read_text(encoding="utf-8", errors="replace")):
+                        shutil.rmtree(deck)
+                        removed += 1
+                        break
+            removed += _purge_path(root, subject_id)  # records that carry an identity key or are named after them
+        except Exception as exc:  # noqa: BLE001
+            return ErasureLayerResult(
+                layer_id=self.layer_id, status=LayerStatus.FAILED, count=removed,
+                reason=f"slides purge error: {type(exc).__name__}: {str(exc)[:200]}",
+                code=ReasonCode.STORE_ERROR.value, duration_ms=int((time.time() - t0) * 1000))
+        return _result(self.layer_id, t0, removed, absent=False, absent_reason="",
+                       empty_reason="no slide deck mentioned the subject",
+                       applied_reason="removed {n} slide deck(s) for subject")
+
+
+@dataclass
 class DatasourceConnectionHandler:
     """GDPR Art. 17 erasure for DSI connection manifests (R2-A7).
 
@@ -3135,6 +3174,7 @@ COVERED_DIRS: dict[str, frozenset[str]] = {
     "L-browser":                 frozenset({"browser"}),
     "L-vibe-checkpoints":        frozenset({"vibe"}),
     "L-datasource-connections":  frozenset({"datasource_connections"}),
+    "L-slides":                  frozenset({"slides"}),
     # R4-F4 — were claimed by permanent no-op stubs; now real purges.
     "L7-skill-forge":        frozenset({"skill-forge", "skills", "_shared", "skills_packages",
                                         "global/skill-forge", "global/skills"}),
@@ -3636,6 +3676,7 @@ def real_handler_chain(tenant_id: str = "_default") -> list:
         BrowserSessionHandler(tenant_id=tenant_id),         # browser/sessions/<id>/
         VibeCheckpointHandler(tenant_id=tenant_id),         # vibe/checkpoints/*.json
         DatasourceConnectionHandler(tenant_id=tenant_id),   # datasource_connections/
+        SlidesDeckHandler(tenant_id=tenant_id),             # slides/<deck_id>/
         L7SkillForgeHandler(tenant_id=tenant_id),          # R4-F4: was a no-op stub
         L24DataSnapshotHandler(tenant_id=tenant_id),        # R4-F4: was a no-op stub
         # R4-F1: stores the round-2 guard's writer list could not see.

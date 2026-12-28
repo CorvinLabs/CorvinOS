@@ -92,5 +92,25 @@ test("a fresh install has Slides; a person builds a deck and downloads it", asyn
   expect(file.suggestedFilename()).toBe("Launch plan.pptx");
   expect(readFileSync((await file.path())!).subarray(0, 2).toString()).toBe("PK");
   await file.saveAs("test-results/slides-panel.pptx");
+
+  // a theme, visible in the preview
+  await page.getByRole("tab", { name: "Design" }).click();
+  await page.getByLabel("Theme", { exact: true }).selectOption("dark");
+  await expect(canvas.locator('rect[fill="#14182a"]').first()).toBeVisible();
+
+  // the downloaded file opens again, with a note on what was not taken over
+  await page.getByLabel("Open presentation file").setInputFiles("test-results/slides-panel.pptx");
+  await expect(page.getByRole("status")).toContainText("Opened", { timeout: 30_000 });
+  await expect(canvas.getByText("Ship on Friday")).toBeVisible();
+
+  // a real agent turn in the panel chat (needs a signed-in claude CLI: CLAUDE_CONFIG_DIR, costs a few cents)
+  if (process.env.CORVIN_SLIDES_AGENT === "1") {
+    const composer = page.getByPlaceholder(/Message Corvin/);
+    await composer.fill("Add one slide with the title Ravens and three short bullet points about ravens to this deck.");
+    await composer.press("Enter");
+    await expect(page.getByRole("button", { name: /^Slide \d+: .*Ravens/i })).toBeVisible({ timeout: 180_000 });
+    await page.getByRole("button", { name: /^Slide \d+: .*Ravens/i }).click();
+    await page.screenshot({ path: "test-results/slides-agent.png" });
+  }
   expect(errors).toEqual([]);
 });
