@@ -1,0 +1,5 @@
+{
+  "missing-tests-01-parse-version": "def parse_version(s):\n    parts = s.split('.')\n    nums = [int(p) for p in parts]\n    return tuple(nums)  # BUG: no padding, '1.2' -> (1, 2) not (1, 2, 0)\n",
+  "missing-tests-02-is-palindrome": "def is_palindrome(s):\n    return s == s[::-1]  # BUG: case- and punctuation-sensitive\n",
+  "missing-tests-03-chunk-list": "def chunk_list(items, size):\n    # BUG: drops the final partial chunk instead of keeping it\n    n = (len(items) // size) * size\n    return [items[i:i + size] for i in range(0, n, size)]\n"
+}
