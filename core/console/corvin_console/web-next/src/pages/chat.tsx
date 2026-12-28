@@ -1942,7 +1942,7 @@ export function ChatPane({
             />
           )}
           {messages.length === 0 && (detached
-            ? <p className="text-center text-xs text-muted-foreground">No messages yet. Write below the drawing.</p>
+            ? <p className="text-center text-xs text-muted-foreground">No messages yet. Write in the box below.</p>
             : <EmptyChat onTry={(t) => setInput(t)} />)}
           {capStart > 0 && hiddenCount === 0 && (
             <p className="text-center text-xs text-muted-foreground py-1" data-testid="history-cap-note">

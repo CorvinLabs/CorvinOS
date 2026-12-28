@@ -1,0 +1,96 @@
+/**
+ * Slides on a FRESH install: boot alone installs and enables the plugin, and a person builds a deck in the
+ * browser and downloads it as .pptx. Nothing in this file installs anything.
+ *
+ * Run (built SPA):  npx playwright test -c playwright.fresh-install.config.ts slides-default
+ * Before the plugin is published:  CORVIN_FRESH_MARKETPLACE_REF=<marketplace ref>
+ */
+import { readFileSync } from "node:fs";
+import { expect, test, type Page } from "@playwright/test";
+
+const API = "/v1/console";
+const PNG = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC", "base64");
+
+async function login(page: Page): Promise<void> {
+  const r = await page.request.get(`${API}/auth/local-login`, { maxRedirects: 0 });
+  expect([200, 302]).toContain(r.status());
+  await expect.poll(async () => (await page.request.get(`${API}/auth/whoami`)).status(), { timeout: 20_000 }).toBe(200);
+}
+
+test("a fresh install has Slides; a person builds a deck and downloads it", async ({ page }) => {
+  const errors: string[] = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  await login(page);
+  await expect.poll(async () => (await page.request.get(`${API}/slides/decks`)).status(),
+    { timeout: 100_000, intervals: [2_000] }).toBe(200);
+
+  await page.goto("/console/app/slides", { waitUntil: "domcontentloaded" });
+  await expect(page.getByRole("link", { name: "Slides" })).toBeVisible({ timeout: 45_000 });
+
+  await page.getByLabel("New presentation title").fill("Launch plan");
+  await page.getByRole("button", { name: "Create" }).click();
+  const canvas = page.getByLabel("Slide canvas");
+  await expect(page.getByLabel("Slide title", { exact: true })).toHaveValue("Launch plan");
+
+  // a text box, edited through the properties bar
+  await page.getByRole("tab", { name: "Insert" }).click();
+  await page.getByRole("button", { name: "Text box" }).click();
+  const text = canvas.getByTestId("element-text");
+  await expect(text).toBeVisible();
+  await text.click();
+  await page.getByLabel("Element text").fill("Ship on Friday");
+  await page.getByLabel("Speaker notes").click();
+  await expect(canvas.getByText("Ship on Friday")).toBeVisible();
+
+  // a shape, moved with the mouse: the new place is stored
+  await page.getByLabel("Insert shape").selectOption("star");
+  const star = canvas.getByTestId("element-shape");
+  await expect(star).toBeVisible();
+  const before = (await star.boundingBox())!;
+  await page.mouse.move(before.x + before.width / 2, before.y + before.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(before.x + before.width / 2 + 90, before.y + before.height / 2 + 30, { steps: 5 });
+  await page.mouse.up();
+  await expect.poll(async () => (await star.boundingBox())!.x).toBeGreaterThan(before.x + 50);
+
+  await page.getByLabel("Upload image").setInputFiles({ name: "dot.png", mimeType: "image/png", buffer: PNG });
+  await expect(canvas.getByTestId("element-image")).toBeVisible();
+
+  // a drawing made with Paint, on this slide
+  await page.getByRole("button", { name: "Drawing (Paint)" }).click();
+  const dialog = page.getByRole("dialog", { name: "Drawing" });
+  const surface = dialog.locator("canvas").first();
+  await expect(surface).toBeVisible();
+  await page.waitForTimeout(800);
+  const box = (await surface.boundingBox())!;
+  await page.mouse.move(box.x + box.width * 0.3, box.y + box.height * 0.4);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width * 0.5, box.y + box.height * 0.6, { steps: 8 });
+  await page.mouse.up();
+  await page.waitForTimeout(800);
+  await dialog.getByRole("button", { name: "Insert into slide" }).click();
+  await expect(canvas.getByTestId("element-drawing")).toBeVisible();
+
+  // second slide, undo
+  await page.getByRole("tab", { name: "Home" }).click();
+  await page.getByRole("button", { name: "New slide" }).click();
+  await expect(page.getByRole("button", { name: /^Slide 2:/ })).toBeVisible();
+  await page.getByRole("button", { name: "Undo" }).click();
+  await expect(page.getByRole("button", { name: /^Slide 2:/ })).toHaveCount(0);
+
+  // the notes are read aloud through the voice chain and the audio lands on the slide
+  await page.getByLabel("Speaker notes").fill("This is a test of the narration.");
+  await page.getByLabel("Slide title", { exact: true }).click();
+  await page.getByRole("button", { name: "Speak", exact: true }).click();
+  await expect(page.getByLabel("Narration")).toBeVisible({ timeout: 90_000 });
+
+  await page.screenshot({ path: "test-results/slides-panel.png" });
+  const download = page.waitForEvent("download");
+  await page.getByRole("button", { name: "Download .pptx" }).click();
+  const file = await download;
+  expect(file.suggestedFilename()).toBe("Launch plan.pptx");
+  expect(readFileSync((await file.path())!).subarray(0, 2).toString()).toBe("PK");
+  await file.saveAs("test-results/slides-panel.pptx");
+  expect(errors).toEqual([]);
+});

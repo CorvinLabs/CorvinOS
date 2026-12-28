@@ -162,6 +162,15 @@ def _unlock_chain(fh) -> None:
 
 
 EVENT_SEVERITY: dict[str, str] = {
+    # ── Slides (Marketplace plugin `slides`, core/slides) — metadata only ───
+    "slides.deck_created": "INFO",
+    "slides.deck_deleted": "INFO",
+    "slides.ops_applied": "INFO",
+    "slides.op_refused": "WARNING",
+    "slides.undone": "INFO",
+    "slides.exported": "INFO",
+    "slides.narration_requested": "INFO",
+    "slides.narration_refused": "WARNING",
     # ADR-2092 — L5 routing loop (delegation_policy.route_and_record + monitoring/)
     "routing.phase2_decision":   "INFO",
     "routing.phase2_refused":    "INFO",
@@ -3906,6 +3915,15 @@ _A2A_USAGE_FIELDS: frozenset[str] = frozenset({
 })
 
 _EVENT_ALLOWLIST: dict[str, frozenset[str]] = {
+    # ── Slides (core/slides/audit.py): ids, counts, versions and hashes, never titles, text or paths ──
+    "slides.deck_created": frozenset({"tenant_id", "deck_id", "added_by"}),
+    "slides.deck_deleted": frozenset({"tenant_id", "deck_id", "added_by"}),
+    "slides.ops_applied": frozenset({"tenant_id", "deck_id", "added_by", "version", "op_count"}),
+    "slides.op_refused": frozenset({"tenant_id", "deck_id", "added_by"}),
+    "slides.undone": frozenset({"tenant_id", "deck_id", "added_by", "version"}),
+    "slides.exported": frozenset({"tenant_id", "deck_id", "added_by", "sha256", "bytes", "slide_count"}),
+    "slides.narration_requested": frozenset({"tenant_id", "deck_id", "added_by", "slide_count"}),
+    "slides.narration_refused": frozenset({"tenant_id", "deck_id", "added_by"}),
     # ADR-2092 — L5 routing loop. Engines/surfaces/reasons are closed enums,
     # counts and rates are numbers, turn_id is an opaque random id. NEVER text.
     "routing.phase2_decision": frozenset({

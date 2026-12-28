@@ -304,3 +304,8 @@ export const LayerForgeAnalyticsPage = React.lazy(() =>
 export const PaintPage = React.lazy(() =>
   import("@/pages/paint").then((m) => ({ default: m.PaintPage }))
 );
+
+// Sidebar page of the Marketplace plugin `slides`.
+export const SlidesPage = React.lazy(() =>
+  import("@/pages/slides").then((m) => ({ default: m.SlidesPage }))
+);

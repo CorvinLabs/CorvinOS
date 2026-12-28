@@ -22,13 +22,35 @@ export function setOpenCanvasContext(ctx: OpenCanvasContext | null): void {
   current = ctx;
 }
 
+/** The deck the Slides panel shows, so the agent works on the one the person is looking at. */
+export interface OpenSlidesContext {
+  deckId: string;
+  version: number;
+  slideId: string | null;
+}
+
+let slides: OpenSlidesContext | null = null;
+
+export function setOpenSlidesContext(ctx: OpenSlidesContext | null): void {
+  slides = ctx;
+}
+
+function slidesHintSuffix(): string {
+  if (!slides) return "";
+  return (
+    `\n\n[Slides open: deck_id=${slides.deckId}, base_version=${slides.version}, ` +
+    `current_slide_id=${slides.slideId ?? "none"}. Use assistant.slides_deck to read (show) and change (apply) ` +
+    `this deck; the person sees each change at once.]`
+  );
+}
+
 export function getOpenCanvasContext(): OpenCanvasContext | null {
   return current;
 }
 
-/** Appended to an outgoing message while a canvas is open; empty string otherwise. */
+/** Appended to an outgoing message while a canvas or a deck is open; empty string otherwise. */
 export function canvasHintSuffix(): string {
-  if (!current || !current.agentInboxPath) return "";
+  if (!current || !current.agentInboxPath) return slidesHintSuffix();
   return (
     `\n\n[Canvas open: inbox_path=${current.agentInboxPath}, base_version=${current.version}, ` +
     `owner_scope=${current.ownerScope ?? "chat"}, owner_ref=${current.ownerRef}, canvas_id=${current.canvasId}. ` +
@@ -41,5 +63,5 @@ export function canvasHintSuffix(): string {
 
 /** The hint is for the agent: the chat shows only what the person wrote (also for reloaded history). */
 export function stripCanvasHint(text: string): string {
-  return text.replace(/\n\n\[Canvas open: inbox_path=[^\n]*\]\s*$/, "");
+  return text.replace(/\n\n\[(?:Canvas open: inbox_path=|Slides open: deck_id=)[^\n]*\]\s*$/, "");
 }

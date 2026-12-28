@@ -270,6 +270,16 @@ CAPABILITIES: tuple[Capability, ...] = (
         service_fn="operator.forge.forge.canvas_tools.call",
     ),
     Capability(
+        id="slides.deck",
+        domain="Slides (PowerPoint)",
+        status="wired",
+        one_liner="Build and edit a real PowerPoint deck together with the user (Slides panel; the panel exports .pptx). Needs the Slides plugin enabled.",
+        persona_flag="forge_enabled",
+        mcp_server="forge.mcp_server",
+        tool_names=("mcp__forge__assistant.slides_deck",),
+        service_fn="operator.forge.forge.slides_tools.call",
+    ),
+    Capability(
         id="a2a.peers",
         domain="A2A (instance-to-instance)",
         status="planned",
