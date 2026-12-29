@@ -172,6 +172,15 @@ EVENT_SEVERITY: dict[str, str] = {
     "slides.exported": "INFO",
     "slides.narration_requested": "INFO",
     "slides.narration_refused": "WARNING",
+    # ── Documents (Marketplace plugin `documents`, core/documents) — metadata only ──
+    "documents.document_created": "INFO",
+    "documents.document_deleted": "INFO",
+    "documents.document_imported": "INFO",
+    "documents.ops_applied": "INFO",
+    "documents.op_refused": "WARNING",
+    "documents.undone": "INFO",
+    "documents.redone": "INFO",
+    "documents.exported": "INFO",
     # ADR-2092 — L5 routing loop (delegation_policy.route_and_record + monitoring/)
     "routing.phase2_decision":   "INFO",
     "routing.phase2_refused":    "INFO",
@@ -3926,6 +3935,16 @@ _EVENT_ALLOWLIST: dict[str, frozenset[str]] = {
     "slides.exported": frozenset({"tenant_id", "deck_id", "added_by", "sha256", "bytes", "slide_count"}),
     "slides.narration_requested": frozenset({"tenant_id", "deck_id", "added_by", "slide_count"}),
     "slides.narration_refused": frozenset({"tenant_id", "deck_id", "added_by"}),
+    # ── Documents (core/documents/audit.py): ids, counts, versions and hashes, never titles, text or paths ──
+    "documents.document_created": frozenset({"tenant_id", "doc_id", "added_by"}),
+    "documents.document_deleted": frozenset({"tenant_id", "doc_id", "added_by"}),
+    "documents.document_imported": frozenset({"tenant_id", "doc_id", "added_by"}),
+    "documents.ops_applied": frozenset({"tenant_id", "doc_id", "added_by", "version", "op_count"}),
+    "documents.op_refused": frozenset({"tenant_id", "doc_id", "added_by"}),
+    "documents.undone": frozenset({"tenant_id", "doc_id", "added_by", "version"}),
+    "documents.redone": frozenset({"tenant_id", "doc_id", "added_by", "version"}),
+    "documents.exported": frozenset({"tenant_id", "doc_id", "added_by", "format", "sha256", "bytes",
+                                     "block_count"}),
     # ADR-2092 — L5 routing loop. Engines/surfaces/reasons are closed enums,
     # counts and rates are numbers, turn_id is an opaque random id. NEVER text.
     "routing.phase2_decision": frozenset({
