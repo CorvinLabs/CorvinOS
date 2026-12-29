@@ -1101,6 +1101,7 @@ operator switches auto-update off meanwhile. The scan is stat-only, bounded
 the operator's own call. Incident 2026-12-29: a Playwright test console with an empty
 `CORVIN_HOME` auto-updated the real checkout mid-session, stopped 13 console processes and
 left a session's edits in an unapplied stash. Tests: `core/console/tests/test_update_session_guard.py`.
+Full description: [update-session-guard.md](update-session-guard.md).
 
 ---
 
