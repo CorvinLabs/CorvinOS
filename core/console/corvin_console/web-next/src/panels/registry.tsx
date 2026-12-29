@@ -23,7 +23,7 @@ import {
   MarketplacePage,
   GitHubPage, SyncMonitorPage,
   QualityGatesPage, CorvinKnowledgePage, VideoProducerPage, TradingAgentPage, DailyStartPage,
-  DaddyReadyPage, MyDailyStartPage, PaintPage, SlidesPage, DocumentsPage,
+  DaddyReadyPage, MyDailyStartPage, PaintPage, SlidesPage, DocumentsPage, SheetsPage, StoragePage,
   DataHubUnifiedPage,
   OTELTelemetryPage, VibeEngineeringPage, InitiativesPage, ProjectsPage, ModelsPage,
   ControlIntentRouterPage, ControlPlanePluginsPage, ControlSubsystemsPage, ControlOverridesPage, ControlSnapshotsPage,
@@ -77,6 +77,7 @@ const COMPONENTS_BY_NAME: Record<string, ComponentType> = {
   PaintPage, // Marketplace plugin paint
   SlidesPage, // Marketplace plugin slides
   DocumentsPage, // Marketplace plugin documents
+  SheetsPage, // Marketplace plugin sheets
   DataHubUnifiedPage,
   OTELTelemetryPage,
   ModelsPage,
@@ -119,6 +120,8 @@ export const PANELS: ConsolePanel[] = [
   // Projects: folders the user owns, indexed per tenant (routes/projects.py). Registered here AND in
   // NAV_GROUPS (layout.tsx) - tests/unit/panel-nav-wiring.test.ts fails on only one of the two.
   rc("projects", "Projects", ProjectsPage, { nav: { label: "Projects", icon: "FolderKanban", group: "primary" } }),
+  // The shared storage of the office suite (core/office). Registered here AND in NAV_GROUPS.
+  rc("storage", "Storage", StoragePage, { nav: { label: "Storage", icon: "HardDrive", group: "primary" } }),
   rc("dashboard", "Dashboard", DashboardPage, { nav: { label: "Dashboard", icon: "LayoutDashboard", group: "primary" } }),
   rc("settings", "Settings", SettingsPage, { nav: { label: "Settings", icon: "Settings", group: "system" } }),
   rc("compute", "Compute", ComputePage, { nav: { label: "Compute", icon: "Gauge", group: "build" } }),

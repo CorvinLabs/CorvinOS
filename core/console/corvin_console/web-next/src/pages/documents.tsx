@@ -14,6 +14,8 @@ import {
 import { CanvasPane } from "@/components/chat/CanvasPane";
 import { PanelChat, readPref, storePref } from "@/components/chat/PanelChat";
 import { BlockView, Editor, TableEditor, textStyle } from "@/components/documents/BlockView";
+import { FilePicker, type Picked } from "@/components/office/FilePicker";
+import * as office from "@/lib/api/office";
 import { isEmbedded } from "@/components/layout";
 import { Button } from "@/components/ui/button";
 import { useAuth } from "@/lib/auth";
@@ -45,7 +47,7 @@ export function DocumentsPage() {
   const { session } = useAuth();
   const csrf = session?.csrf_token ?? "";
   const qc = useQueryClient();
-  const [docId, setDocId] = React.useState<string | null>(() => readPref(DOC_KEY));
+  const [docId, setDocId] = React.useState<string | null>(() => new URLSearchParams(window.location.search).get("doc") ?? readPref(DOC_KEY));
   const [selected, setSelected] = React.useState<string | null>(null);
   const [draft, setDraft] = React.useState<Draft | null>(null);
   const [busy, setBusy] = React.useState<string | null>(null);
@@ -62,6 +64,7 @@ export function DocumentsPage() {
   const [chatOpen, setChatOpen] = React.useState(() => readPref(OPEN_KEY) !== "0");
   const [composerSlot, setComposerSlot] = React.useState<HTMLDivElement | null>(null);
   const editor = React.useRef<HTMLTextAreaElement>(null);
+  const [picking, setPicking] = React.useState<"insert" | "open" | null>(null);
 
   const list = useQuery({ queryKey: ["documents", "list"], queryFn: docs.listDocuments, refetchInterval: 5000 });
   const query = useQuery({
@@ -238,6 +241,32 @@ export function DocumentsPage() {
     }
   };
 
+  const fromStorage = (p: Picked) => {
+    const mode = picking;
+    setPicking(null);
+    commit();
+    void run(mode === "open" ? "Opening" : "Inserting", async () => {
+      await queue.current;
+      if (mode === "open") {
+        const made = await office.openIn(p.item.id, "documents", csrf);
+        openDoc(made.id);
+        setReport(made.report ?? null);
+        return;
+      }
+      await office.insert({
+        source: p.item.id, target: `doc:${doc!.doc_id}`, sheet: p.sheet, range: p.range, chart_id: p.chartId,
+        as_picture: p.asPicture, after: block?.block_id,
+      }, csrf);
+      return docs.getDocument(doc!.doc_id);
+    });
+  };
+  const linked = doc?.blocks.some((b) => !!b.source) ?? false;
+  const refreshLinks = () => void run("Reading the linked ranges", async () => {
+    await queue.current;
+    await office.refreshDocument(doc!.doc_id, csrf);
+    return docs.getDocument(doc!.doc_id);
+  });
+
   const togglePreview = () => {
     commit();
     if (preview) return setPreview(null);
@@ -306,8 +335,9 @@ export function DocumentsPage() {
                 }
               }} />
           </label>
+          <button className={cn(field, "hover:border-accent")} onClick={() => setPicking("open")}>Open from Storage…</button>
           <span className="flex-1" />
-          {busy && <span className="flex items-center gap-1 text-xs text-muted-foreground"><Loader2 className="h-3.5 w-3.5 animate-spin" />{busy}</span>}
+          {busy &&<span className="flex items-center gap-1 text-xs text-muted-foreground"><Loader2 className="h-3.5 w-3.5 animate-spin" />{busy}</span>}
           {doc && (
             <>
               <Button size="sm" variant="ghost" className="h-7 px-2 text-xs" disabled={!doc.pdf_available}
@@ -405,6 +435,12 @@ export function DocumentsPage() {
                     if (file) void run("Adding picture", () => docs.uploadImage(doc.doc_id, file, block?.block_id ?? null, csrf));
                   }} />
               </label>
+              <button className={cn(field, "hover:border-accent")} title="Spreadsheet ranges and charts, drawings and pictures"
+                onClick={() => { commit(); setPicking("insert"); }}>From Storage…</button>
+              {linked && (
+                <button className={cn(field, "hover:border-accent")} title="Read the linked tables again from their spreadsheets"
+                  onClick={refreshLinks}>Refresh linked tables</button>
+              )}
               <button className={cn(field, panel === "layout" && "border-accent")} onClick={() => setPanel(panel === "layout" ? null : "layout")}>Page setup</button>
               <button className={cn(field, panel === "find" && "border-accent")} onClick={() => setPanel(panel === "find" ? null : "find")}>Find & replace</button>
               {block && (
@@ -515,6 +551,13 @@ export function DocumentsPage() {
           </>
         )}
 
+        {picking && (
+          <FilePicker title={picking === "open" ? "Open from Storage" : "Insert from Storage"} ranges={picking === "insert"}
+            onClose={() => setPicking(null)} onPick={fromStorage}
+            accept={(i) => picking === "open"
+              ? (i.kind === "doc" || (i.kind === "file" && office.appsFor(i).includes("documents")))
+              : (i.kind === "wb" || i.kind === "drawing" || (i.kind === "file" && ["png", "jpg", "jpeg"].includes(i.extension)))} />
+        )}
         {drawing && session && (
           <div role="dialog" aria-label="Drawing" className="absolute inset-0 z-40 flex flex-col bg-background">
             <div className="flex items-center gap-2 border-b border-border px-3 py-2 text-xs">

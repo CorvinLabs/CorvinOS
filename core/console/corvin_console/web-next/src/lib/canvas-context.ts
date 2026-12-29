@@ -70,9 +70,32 @@ function documentHintSuffix(): string {
   );
 }
 
-/** Appended to an outgoing message while a canvas, a deck or a document is open; empty string otherwise. */
+/** The workbook the Sheets panel shows. */
+export interface OpenSheetContext {
+  wbId: string;
+  version: number;
+  sheet: string;
+  selection: string;
+}
+
+let openSheet: OpenSheetContext | null = null;
+
+export function setOpenSheetContext(ctx: OpenSheetContext | null): void {
+  openSheet = ctx;
+}
+
+function sheetHintSuffix(): string {
+  if (!openSheet) return "";
+  return (
+    `\n\n[Sheet open: wb_id=${openSheet.wbId}, base_version=${openSheet.version}, sheet=${openSheet.sheet.replace(/[\]\n]/g, " ")}, ` +
+    `selection=${openSheet.selection}. Use assistant.sheet to read (show) and change (apply) this spreadsheet, and ` +
+    `assistant.files for other files of the storage; the person sees each change at once.]`
+  );
+}
+
+/** Appended to an outgoing message while an office file or a canvas is open; empty string otherwise. */
 export function canvasHintSuffix(): string {
-  return slidesHintSuffix() + documentHintSuffix() + canvasOnlySuffix();
+  return slidesHintSuffix() + documentHintSuffix() + sheetHintSuffix() + canvasOnlySuffix();
 }
 
 function canvasOnlySuffix(): string {
@@ -89,5 +112,5 @@ function canvasOnlySuffix(): string {
 
 /** The hint is for the agent: the chat shows only what the person wrote (also for reloaded history). */
 export function stripCanvasHint(text: string): string {
-  return text.replace(/(?:\n\n\[(?:Canvas open: inbox_path=|Slides open: deck_id=|Document open: doc_id=)[^\n]*\])+\s*$/, "");
+  return text.replace(/(?:\n\n\[(?:Canvas open: inbox_path=|Slides open: deck_id=|Document open: doc_id=|Sheet open: wb_id=)[^\n]*\])+\s*$/, "");
 }

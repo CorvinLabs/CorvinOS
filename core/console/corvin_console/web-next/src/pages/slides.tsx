@@ -15,6 +15,8 @@ import { Button } from "@/components/ui/button";
 import { useAuth } from "@/lib/auth";
 import { getOpenCanvasContext, setOpenSlidesContext } from "@/lib/canvas-context";
 import * as sl from "@/lib/api/slides";
+import * as office from "@/lib/api/office";
+import { FilePicker, type Picked } from "@/components/office/FilePicker";
 import { cn } from "@/lib/utils";
 import { DeckSlide, SLIDE_H, SLIDE_W } from "@/components/slides/DeckSlide";
 import { Audience, Presentation } from "@/components/slides/Presentation";
@@ -75,7 +77,7 @@ function SlidesEditor({ startSlideId, onPresent }: {
   const { session } = useAuth();
   const csrf = session?.csrf_token ?? "";
   const qc = useQueryClient();
-  const [deckId, setDeckId] = React.useState<string | null>(() => readPref(DECK_KEY));
+  const [deckId, setDeckId] = React.useState<string | null>(() => new URLSearchParams(window.location.search).get("deck") ?? readPref(DECK_KEY));
   const [slideId, setSlideId] = React.useState<string | null>(startSlideId);
   const [selected, setSelected] = React.useState<string | null>(null);
   const [tab, setTab] = React.useState<(typeof TABS)[number]>("Home");
@@ -171,6 +173,19 @@ function SlidesEditor({ startSlideId, onPresent }: {
     }
     const next = await run("Inserting drawing", () => sl.addDrawing(deck!.deck_id, slide.slide_id, canvas.canvasId, csrf));
     if (next) setDrawing(false);
+  };
+
+  const [picking, setPicking] = React.useState(false);
+  const fromStorage = (p: Picked) => {
+    setPicking(false);
+    if (!deck || !slide) return;
+    void run("Inserting", async () => {
+      await office.insert({
+        source: p.item.id, target: `deck:${deck.deck_id}`, sheet: p.sheet, range: p.range, chart_id: p.chartId,
+        slide_id: slide.slide_id,
+      }, csrf);
+      return sl.getDeck(deck.deck_id);
+    });
   };
 
   const present = (presenter: boolean) => {
@@ -317,6 +332,8 @@ function SlidesEditor({ startSlideId, onPresent }: {
                     {SHAPES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
                   </select>
                   <button className={field} onClick={() => setDrawing(true)}>Drawing (Paint)</button>
+                  <button className={field} title="Spreadsheet ranges and charts, drawings and pictures"
+                    onClick={() => setPicking(true)}>From Storage…</button>
                   {pick("Image", "image/png,image/jpeg", "image")}
                   {pick("Video", "video/mp4", "video")}
                   {pick("Audio", "audio/mpeg,audio/wav", "audio")}
@@ -436,6 +453,10 @@ function SlidesEditor({ startSlideId, onPresent }: {
         )}
       </section>
 
+      {picking && (
+        <FilePicker title="Insert from Storage" ranges onClose={() => setPicking(false)} onPick={fromStorage}
+          accept={(i) => i.kind === "wb" || i.kind === "drawing" || (i.kind === "file" && ["png", "jpg", "jpeg"].includes(i.extension))} />
+      )}
       {drawing && deck && (
         <div role="dialog" aria-label="Drawing" className="fixed inset-6 z-50 flex flex-col rounded-lg border border-border bg-background shadow-2xl">
           <div className="flex items-center gap-2 border-b border-border px-3 py-2">

@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+### Added — office suite: Sheets and one shared Storage (2026-12-29)
+- New standard plugin `sheets` (formulas, charts, `.xlsx`, CSV; agent tool `assistant.sheet`), installed and enabled on every installation. New "Storage" page: every document, spreadsheet, presentation, drawing and file, with folders, search and trash. Documents, Sheets, Slides and Paint use the content of each other. Details: `docs/claude-ref/office-suite.md`.
+
 ### Added — Documents: write Word files together with the agent (2026-12-29)
 - New standard plugin `documents` with its own panel: headings, lists, tables, pictures, drawings (also made by the agent, editable in Paint), templates, page setup, `.docx` import, export as `.docx`, PDF or Markdown. Agent tool `assistant.document`. Installed and enabled on every installation, also the one the VS Code plugin sets up.
 

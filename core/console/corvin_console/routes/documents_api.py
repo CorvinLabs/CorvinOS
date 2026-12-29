@@ -22,6 +22,7 @@ from core.canvas import storage as canvas_storage
 from core.canvas.models import Layer
 from core.canvas.paths import tenant_canvas_dir
 from core.documents import audit, host
+from core.office import service as office
 
 from .. import auth as session_auth
 from ..deps import require_csrf, require_session
@@ -47,7 +48,7 @@ async def _call(fn, *args, **kwargs) -> Any:
         return await asyncio.to_thread(fn, *args, **kwargs)
     except host.DocumentsUnavailable as exc:
         raise HTTPException(404, str(exc)) from None
-    except (host.DocumentNotFound, canvas_storage.CanvasNotFound):
+    except (host.DocumentNotFound, canvas_storage.CanvasNotFound, office.ItemNotFound):
         raise HTTPException(404, "not found") from None
     except audit.DocumentsAuditError:
         raise HTTPException(503, "the change could not be recorded, so it was not made") from None
@@ -111,8 +112,9 @@ async def get_document(doc_id: str, rec: Read) -> dict:
 
 @router.delete("/documents/{doc_id}")
 async def delete_document(doc_id: str, rec: Write) -> dict:
-    await _call(host.delete, rec.tenant_id, doc_id, "user")
-    return {"deleted": doc_id}
+    """Into the Storage trash; deleting for good is a second step there."""
+    await _call(office.trash, rec.tenant_id, f"doc:{doc_id}", "user")
+    return {"trashed": doc_id}
 
 
 @router.post("/documents/{doc_id}/ops")

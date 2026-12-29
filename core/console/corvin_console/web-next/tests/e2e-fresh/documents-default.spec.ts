@@ -25,6 +25,10 @@ test("a fresh install has Documents; a person writes a document and downloads it
   await expect.poll(async () => (await page.request.get(`${API}/documents`)).status(),
     { timeout: 150_000, intervals: [2_000] }).toBe(200);
 
+  // the catalogue the VS Code plugin builds its console windows from
+  const manifest = await (await page.request.get(`${API}/capabilities/manifest`)).json();
+  expect(manifest.panels_catalog.panels.map((p: { route: string }) => p.route)).toContain("/app/documents");
+
   await page.goto("/console/app/documents", { waitUntil: "domcontentloaded" });
   await expect(page.getByRole("link", { name: "Documents" })).toBeVisible({ timeout: 45_000 });
 
