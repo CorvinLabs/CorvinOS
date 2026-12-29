@@ -68,6 +68,8 @@ interface RequestOptions {
   method?: "GET" | "POST" | "PUT" | "DELETE" | "PATCH";
   body?: unknown;
   csrf?: string;
+  /** Extra request headers (e.g. the Child Safety parent token). Never overrides Accept/Content-Type/CSRF. */
+  headers?: Record<string, string>;
   signal?: AbortSignal;
   /** Override the default request timeout (ms). Pass 0 to disable. */
   timeoutMs?: number;
@@ -158,6 +160,7 @@ function withTimeout(
 
 export async function api<T = unknown>(path: string, opts: RequestOptions = {}): Promise<T> {
   const headers: Record<string, string> = {
+    ...opts.headers,
     Accept: "application/json",
   };
   if (opts.body !== undefined) {

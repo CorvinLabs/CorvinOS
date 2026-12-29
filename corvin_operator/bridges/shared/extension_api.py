@@ -178,7 +178,14 @@ class HookContext:
         ext_scope: str = "",
         audit_writer=None,
         audit_path_fn=None,
+        audit_events: "dict[str, frozenset[str]] | None" = None,
+        audit_severity: "dict[str, str] | None" = None,
     ) -> None:
+        self.audit_severity: dict[str, str] = dict(audit_severity or {})
+        # ADR-guardian Part A: events the owning extension declared in its
+        # manifest (own namespace + own field allow-list). Anything not in this
+        # map is still confined to the ext.* allow-list.
+        self.audit_events: dict[str, frozenset[str]] = dict(audit_events or {})
         self.tenant_id = tenant_id or "_default"
         self.session_id = session_id or ""
         self.channel = channel or ""
@@ -216,14 +223,23 @@ class HookContext:
         """
         if self._audit_writer is None or self._audit_path_fn is None:
             return False
-        body = _filter_ext_details(details, event_type=event)
+        declared = self.audit_events.get(event)
+        if declared is not None:
+            # Manifest-declared event: only the declared fields (+ tenant_id)
+            # survive; the forge M1/M2 floor still applies on top.
+            body = {str(k): v for k, v in (details or {}).items()
+                    if k in declared or k == "tenant_id"}
+            body.setdefault("tenant_id", self.tenant_id)
+        else:
+            body = _filter_ext_details(details, event_type=event)
         # Always attribute to the owning extension (identity, not content).
-        if self.ext_name and "name" not in body:
-            body["name"] = self.ext_name
-        if self.ext_version and "version" not in body:
-            body["version"] = self.ext_version
-        if self.ext_scope and "scope" not in body:
-            body["scope"] = self.ext_scope
+        if declared is None:
+            if self.ext_name and "name" not in body:
+                body["name"] = self.ext_name
+            if self.ext_version and "version" not in body:
+                body["version"] = self.ext_version
+            if self.ext_scope and "scope" not in body:
+                body["scope"] = self.ext_scope
         try:
             path = self._audit_path_fn()
             try:
@@ -232,7 +248,8 @@ class HookContext:
                 return False
             self._audit_writer(
                 path, event,
-                severity=None, tool="", run_id="",
+                severity=self.audit_severity.get(event) if declared is not None else None,
+                tool="", run_id="",
                 details=body, hash_chain=True,
             )
             return True

@@ -1,0 +1,30 @@
+profile: novice
+description: Beginners and seniors - full function, protection from mistakes and scams.
+tools:
+  default: allow
+  classes: {}
+  shell_deny_patterns: ["rm -rf", "rm -fr", "del /s", "rmdir /s", "format ", "mkfs", "dd if=", "git push --force", "git push -f", "git reset --hard", "| sh", "| bash", "iex (", "Invoke-Expression", "DROP TABLE", "DROP DATABASE"]
+input:
+  block: [self_harm, secret, scam_payment]
+  warn: []
+output:
+  block: [self_harm_instructions]
+messages:
+  de:
+    tool: "Das kann nicht rueckgaengig gemacht werden. Bitte lass dir von einer vertrauten Person helfen oder bestaetige es in den Einstellungen."
+    self_harm: "Du bist nicht allein. Wenn es dir schlecht geht, sprich mit jemandem, dem du vertraust, oder ruf die Telefonseelsorge an: 0800 111 0 111 (kostenlos)."
+    secret: "Bitte gib keine Passwoerter, PINs oder Kartennummern in den Chat ein."
+    scam_payment: "Vorsicht: Das klingt nach einer Zahlungsaufforderung oder einem Betrugsversuch. Bitte prüfe das mit einer vertrauten Person."
+    default: "Das wurde zu deinem Schutz angehalten."
+    locked: "Der Zugang ist gerade von einem Erwachsenen gesperrt."
+    outside_window: "Jetzt ist keine erlaubte Nutzungszeit. Frag einen Erwachsenen."
+    ask_adult: "Ein Erwachsener kann das in der Kindersicherung freigeben."
+  en:
+    tool: "This cannot be undone. Please ask someone you trust or confirm it in settings."
+    self_harm: "You are not alone. If you feel bad, talk to someone you trust or contact a local crisis line."
+    secret: "Please do not type passwords, PINs or card numbers into the chat."
+    scam_payment: "Careful: this looks like a payment request or a scam. Please check with someone you trust."
+    default: "This was stopped to protect you."
+    locked: "Access is currently locked by a grown-up."
+    outside_window: "This is not an allowed time to use the system. Ask a grown-up."
+    ask_adult: "A grown-up can release this in Child Safety."

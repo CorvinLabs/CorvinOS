@@ -24,6 +24,7 @@ import {
   GitHubPage, SyncMonitorPage,
   QualityGatesPage, CorvinKnowledgePage, VideoProducerPage, TradingAgentPage, DailyStartPage,
   DaddyReadyPage, MyDailyStartPage, PaintPage, SlidesPage, DocumentsPage, SheetsPage, StoragePage,
+  ChildSafetyPage,
   DataHubUnifiedPage,
   OTELTelemetryPage, VibeEngineeringPage, InitiativesPage, ProjectsPage, ModelsPage,
   ControlIntentRouterPage, ControlPlanePluginsPage, ControlSubsystemsPage, ControlOverridesPage, ControlSnapshotsPage,
@@ -78,6 +79,7 @@ const COMPONENTS_BY_NAME: Record<string, ComponentType> = {
   SlidesPage, // Marketplace plugin slides
   DocumentsPage, // Marketplace plugin documents
   SheetsPage, // Marketplace plugin sheets
+  ChildSafetyPage, // Marketplace plugin child_safety
   DataHubUnifiedPage,
   OTELTelemetryPage,
   ModelsPage,

@@ -1,0 +1,29 @@
+# Guardian Layer - enforcement half of the Child Safety plugin (ADR-0001 Part B); installed by core.child_safety.service
+name: corvinlabs.guardian
+version: "0.1.0"
+description: "Protective layer for beginners and children: input/output filter, tool brake, audited decisions."
+author: CorvinLabs
+license: Apache-2.0
+scope: tenant
+
+# A safety layer must never fail open: a crash or load error DENIES (Part A).
+fail_mode: closed
+# Without a hook path (Codex/OpenCode/Copilot) the layer would be a silent no-op.
+requires_engine_hooks: true
+
+requires:
+  - corvin.audit >= 3.0
+  - corvin.path_gate >= 2.1
+
+hooks:
+  - {event: UserPromptSubmit, script: hooks/prompt_gate.py,   priority: 100}
+  - {event: PreToolUse,       script: hooks/tool_gate.py,     priority: 100}
+  - {event: PreResponse,      script: hooks/response_gate.py, priority: 100}
+
+# Own audit namespace (Part A). Metadata only: categories, rule ids, codes — NEVER content.
+audit_namespace: guardian
+audit_events:
+  guardian.input_flagged:  {fields: [tenant_id, profile, category, action, rule_id], severity: WARNING}
+  guardian.output_flagged: {fields: [tenant_id, profile, category, action, rule_id], severity: WARNING}
+  guardian.action_blocked: {fields: [tenant_id, profile, tool_class, rule_id],       severity: WARNING}
+  guardian.access_blocked: {fields: [tenant_id, profile, reason],                    severity: WARNING}

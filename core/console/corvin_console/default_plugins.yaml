@@ -122,3 +122,15 @@ plugins:
     reason: >-
       Spreadsheets built together with the agent: formulas and charts, .xlsx and CSV, connected to Documents,
       Slides, Paint and the shared office storage.
+  - index_id: plugin:buildin-security_compliance-child_safety
+    registry_id: child_safety
+    name: Child Safety
+    min_version: "1.0.0"
+    enable: true
+    # First-party (buildin tier, requires_consent: false, network_egress: none), so boot installs AND enables it:
+    # the Child Safety page is in the sidebar on the first start. Enabling the PLUGIN protects nobody - a parent
+    # sets a password and a profile on that page, which installs the Guardian layer (fail-closed). The page ships
+    # in this console's bundle, the routes in child_safety_api, the logic in core/child_safety.
+    reason: >-
+      Parental controls: a parent password, weekly usage windows, temporary lock and unlock, release of blocked
+      items, and the Guardian protection layer for children and beginners on the audit chain (metadata only).
