@@ -188,6 +188,13 @@ export const NAV_GROUPS: NavGroup[] = [
       // this list makes it reachable. tests/unit/panel-nav-wiring.test.ts verifies
       // the two stay in sync.
       { to: "/app/vibe-engineering", label: "Learnings", icon: Brain },
+    ],
+  },
+  // The work itself, under the same name as in VS Code (operator request 2026-12-29).
+  {
+    id: "workspace",
+    label: "Workspace",
+    items: [
       // "Tasks": the Task-Tracking SSOT (routes/task_tracking.py) + runtime activity — directly below Learnings. Sidebar label per operator request 2026-09-22; the route stays /app/initiatives for existing links.
       { to: "/app/initiatives", label: "Tasks", icon: ListChecks },
       // Projects (ADR-2315): the tenant's project folders. Also a PANELS entry (registry.tsx).

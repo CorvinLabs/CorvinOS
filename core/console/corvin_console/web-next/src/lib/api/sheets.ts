@@ -7,13 +7,17 @@ export interface CellStyle {
   color?: string;
   fill?: string;
   align?: "left" | "center" | "right";
-  format?: "general" | "number" | "integer" | "currency" | "percent" | "date";
+  format?: "general" | "number" | "integer" | "currency" | "percent" | "date" | "datetime" | "time";
+  symbol?: "€" | "$" | "£";
 }
 export interface Cell {
   v?: string | number | boolean;
   f?: string;
   text?: string;
-  number?: boolean;
+  /** The value of a cell that shows a number; `text` may round it. */
+  number?: number;
+  /** What to edit, where the stored value reads badly (a date is stored as a day number). */
+  input?: string;
   error?: boolean;
   style?: CellStyle;
   by?: "user" | "agent";
@@ -78,4 +82,4 @@ export function splitCell(name: string): [number, number] {
 }
 /** What the formula bar shows for a cell: the formula, or the value as typed. */
 export const inputOf = (cell: Cell | undefined): string =>
-  cell?.f !== undefined ? `=${cell.f}` : cell?.v === undefined ? "" : typeof cell.v === "boolean" ? String(cell.v).toUpperCase() : String(cell.v);
+  cell?.f !== undefined ? `=${cell.f}` : cell?.input !== undefined ? cell.input : cell?.v === undefined ? "" : typeof cell.v === "boolean" ? String(cell.v).toUpperCase() : String(cell.v);

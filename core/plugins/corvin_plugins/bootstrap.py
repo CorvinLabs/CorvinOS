@@ -1269,7 +1269,14 @@ def bootstrap_builtin(
         # cache dir). Network/extraction failures are swallowed inside
         # ensure_marketplace_source itself and never raise here; this call only
         # decides whether the attempt happens at boot, not whether it is safe.
-        ensure_marketplace_source()
+        #
+        # Only a boot that has NO source waits for the network: without one there is
+        # nothing to load. With an earlier copy, however old, the boot loads that copy
+        # and the host refreshes it after start-up (corvin_console.default_plugins) -
+        # an expired copy on a slow or offline host otherwise held the console back for
+        # up to two minutes of download timeouts.
+        if not _marketplace_root().is_dir():
+            ensure_marketplace_source()
         marketplace_root = _marketplace_root()
         marketplace_dirs = _builtin_plugin_dirs(marketplace_root)
         if not marketplace_dirs and not marketplace_root.is_dir():

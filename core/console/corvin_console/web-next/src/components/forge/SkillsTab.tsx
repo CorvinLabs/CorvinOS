@@ -20,6 +20,7 @@ import {
   importBundle,
   isValidZipFile,
 } from '@/lib/forge-bundles';
+import { askConfirm } from "@/lib/dialogs";
 
 /**
  * SkillForge promotion gates per CLAUDE.md § Layer 7:
@@ -364,9 +365,7 @@ export default function SkillsTab({
                       disabled={deleteMutation.isPending}
                       onClick={(e) => {
                         e.stopPropagation();
-                        if (window.confirm(`Delete skill "${skill.name}"? This cannot be undone.`)) {
-                          deleteMutation.mutate(skill.name);
-                        }
+                        void askConfirm(`Delete skill "${skill.name}"? This cannot be undone.`, { ok: "Delete" }).then((yes) => yes && deleteMutation.mutate(skill.name));
                       }}
                     >
                       <Trash2 className="w-4 h-4" />

@@ -69,6 +69,7 @@ _TENANT_DIRS = (
     "sessions", "packages", "forge", "skill-forge", "session_ledger",
     "learning", "knowledge", "projects", "workflows", "skills", "compute",
     "office",  # documents, spreadsheets, presentations and files (core/office)
+    "canvases",  # drawings (Paint, a chat's canvas), which the office storage lists
 )
 
 # The live hash chain is excluded via _excluded_relpaths() below (resolved
@@ -255,6 +256,8 @@ def _do_restore(tenant_id: str, cfg: dict[str, Any], *, mode: str, ref: str) -> 
 
     dirs_restored: list[str] = []
     for name in _TENANT_DIRS:
+        if not (cache / name).exists():
+            continue  # a backup from before this directory was saved says nothing about it: keep what is here
         _mirror_tree(cache, tenant_root, Path(name), excluded, delete=(mode == "full"))
         dirs_restored.append(name)
 

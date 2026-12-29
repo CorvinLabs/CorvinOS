@@ -11832,7 +11832,6 @@ def _try_piper_tts(text: str, lang: str = "de") -> Path | None:
 # test_tts_provider_pin.py.
 _TTS_AUTO_CHAIN: tuple[str, ...] = ("openai", "edge", "piper")
 _TTS_PROVIDERS: frozenset[str] = frozenset(_TTS_AUTO_CHAIN)
-_TTS_LOCAL_PROVIDER = "piper"
 _tts_pin_warned: set[str] = set()
 
 
@@ -11871,17 +11870,12 @@ def _resolve_tts_provider() -> str | None:
 def _tts_chain_for(pin: str | None) -> tuple[str, ...]:
     """Provider attempt order for a pin.
 
-    Variant A (operator decision 2026-09-18): a pinned CLOUD provider falls
-    back to the LOCAL provider only — never to the other cloud. Pinning
-    ``openai`` therefore means "OpenAI, else local Piper, else text-only";
-    edge-tts (Microsoft) is never attempted. Pinning ``piper`` is local-only.
-    No pin keeps the historical auto-chain.
+    The order is OpenAI, Edge, Piper on every surface (operator decision 2026-12-29;
+    it replaces the 2026-09-18 rule under which an ``openai`` pin skipped Edge). A pin
+    names where to start and the chain goes on from there, so ``openai`` is the whole
+    chain. ``piper`` is local only, and CORVIN_TTS_LOCAL_ONLY=1 keeps every tier local.
     """
-    if pin is None:
-        return _TTS_AUTO_CHAIN
-    if pin == _TTS_LOCAL_PROVIDER:
-        return (_TTS_LOCAL_PROVIDER,)
-    return (pin, _TTS_LOCAL_PROVIDER)
+    return _TTS_AUTO_CHAIN if pin is None else _TTS_AUTO_CHAIN[_TTS_AUTO_CHAIN.index(pin):]
 
 
 def _run_tts_provider(name: str, text: str, lang: str, voice: str | None) -> Path | None:
@@ -11907,7 +11901,7 @@ def synthesize_voice_note(
 
     Attempt order (see ``_resolve_tts_provider`` / ``_tts_chain_for``):
       no pin  → OpenAI → edge-tts → Piper → text-only
-      openai  → OpenAI → Piper → text-only        (edge never attempted)
+      openai  → OpenAI → edge-tts → Piper → text-only
       edge    → edge-tts → Piper → text-only
       piper   → Piper → text-only
     Every tier is skipped silently on its own preconditions (no key / quota
@@ -11928,8 +11922,7 @@ def synthesize_voice_note(
         path = _run_tts_provider(name, text, lang, voice)
         if path is not None:
             if pin is not None and idx > 0:
-                log(f"synth: pinned provider '{pin}' failed — spoke via local "
-                    f"'{name}' (pin skips {', '.join(sorted(_TTS_PROVIDERS - set(chain)))})")
+                log(f"synth: pinned provider '{pin}' failed — spoke via '{name}'")
             # CONTENT-FREE provenance line: which tier produced the audio.
             # Until 2026-09-18 a successful tier logged nothing, so "which
             # voice is this?" could only be answered by listening.
@@ -11944,9 +11937,8 @@ def synthesize_voice_note(
     if pin is not None:
         reason = (
             f"Voice note unavailable — TTS provider is pinned to '{pin}' "
-            f"and it failed; local Piper could not speak either. "
-            "Set tts_provider to 'auto' in the voice profile (or "
-            "CORVIN_TTS_PROVIDER=auto) to allow the full fallback chain."
+            f"and neither it nor the providers after it could speak "
+            f"({', '.join(chain)})."
         )
     elif in_backoff:
         reason = (

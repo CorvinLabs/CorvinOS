@@ -164,9 +164,9 @@ async def download(item_id: str, rec: Read, format: str = "") -> FileResponse:
 
 @router.post("/office/insert")
 async def insert(body: InsertBody, rec: Write) -> dict:
-    await call(service.insert, rec.tenant_id, body.source, body.target, "user", sheet=body.sheet, area=body.range,
+    done = await call(service.insert, rec.tenant_id, body.source, body.target, "user", sheet=body.sheet, area=body.range,
                chart_id=body.chart_id, after=body.after, slide_id=body.slide_id, as_picture=body.as_picture)
-    return {"ok": True}
+    return {"ok": True, "note": done.get("note")}
 
 
 @router.post("/office/documents/{doc_id}/refresh")

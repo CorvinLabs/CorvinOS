@@ -2188,103 +2188,171 @@ class VibeCheckpointHandler:
                        applied_reason="removed {n} vibe checkpoint(s) for subject")
 
 
+def _json_words(value: Any) -> str:
+    """Every key and text of a JSON value, one per line - as written, not as escaped (``\\n`` before a name)."""
+    out, todo = [], [value]
+    while todo:
+        at = todo.pop()
+        if isinstance(at, dict):
+            out.extend(map(str, at))
+            todo.extend(at.values())
+        elif isinstance(at, list):
+            todo.extend(at)
+        elif isinstance(at, str):
+            out.append(at)
+    return "\n".join(out)
+
+
+class _Unsearchable(Exception):
+    """The file's text cannot be read here (a PDF, an encrypted or damaged office file)."""
+
+
+_MEDIA_HEADS = (b"\x89PNG", b"\xff\xd8\xff", b"GIF8", b"ID3", b"\xff\xfb", b"RIFF", b"OggS")
+
+
+def _file_text(path: Path) -> str:
+    """What a stored file says: JSON as its texts, plain text, or the text inside an office file."""
+    with path.open("rb") as handle:
+        head = handle.read(8)
+    if head.startswith(_MEDIA_HEADS) or head[4:8] == b"ftyp":
+        return ""  # a picture, sound or film: no text
+    if head.startswith((b"%PDF", b"\xd0\xcf\x11\xe0")):
+        raise _Unsearchable
+    if head.startswith(b"PK\x03\x04"):
+        import html
+        import zipfile
+
+        out, budget = [], 200_000_000
+        try:
+            with zipfile.ZipFile(path) as archive:
+                for info in archive.infolist():
+                    if not info.filename.endswith((".xml", ".rels", ".vml")):
+                        continue
+                    budget -= info.file_size
+                    if budget < 0:
+                        raise _Unsearchable
+                    raw = archive.read(info).decode("utf-8", errors="replace")
+                    # Word splits a name over several runs: also without the tags
+                    joined = re.sub(r"<[^>]*>", "", re.sub(r"</(?:w:p|a:p|si|c)>", "\n", raw))
+                    out += [html.unescape(raw), html.unescape(joined)]
+        except (zipfile.BadZipFile, RuntimeError, NotImplementedError, OSError, ValueError) as exc:
+            raise _Unsearchable from exc
+        return "\n".join(out)
+    data = path.read_bytes()
+    if data[:2] in (b"\xff\xfe", b"\xfe\xff"):
+        return data.decode("utf-16", errors="replace")
+    said = data.decode("utf-8", errors="replace")
+    if "\ufffd" in said:
+        said += "\n" + data.decode("cp1252", errors="replace")
+    if path.suffix == ".json":
+        try:
+            return _json_words(json.loads(said))
+        except ValueError:
+            pass  # damaged: search it as it is
+    return said
+
+
+def _purge_office_store(root: Path, subject_id: str, after=lambda folder: None) -> tuple[int, int, list[str]]:
+    """``(removed, unsearchable, errors)``. One folder is one item; an item that mentions the subject anywhere -
+    content, undo history, exports - goes as a whole. One unreadable item never keeps the others from being erased."""
+    removed, unread, errors = 0, 0, []
+    named = re.compile(rf"(?<![\w.-]){re.escape(subject_id)}(?![\w-]|\.\w)")
+    if not subject_id or not root.is_dir():
+        return 0, 0, []
+    for folder in sorted(p for p in root.iterdir() if p.is_dir()):
+        try:
+            hit = blind = False
+            for stored in sorted(p for p in folder.rglob("*") if p.is_file() and not p.is_symlink()):
+                try:
+                    hit = bool(named.search(stored.name) or named.search(_file_text(stored)))
+                except _Unsearchable:
+                    blind = blind or "exports" not in stored.parts  # an export says what its item says
+                if hit:
+                    break
+            if hit:
+                shutil.rmtree(folder)
+                after(folder)
+                removed += 1
+            elif blind:
+                unread += 1
+        except OSError as exc:
+            errors.append(f"{folder.name}: {type(exc).__name__}")
+    try:
+        removed += _purge_path(root, subject_id)  # records with an identity key, or named after the subject
+    except Exception as exc:  # noqa: BLE001
+        errors.append(type(exc).__name__)
+    return removed, unread, errors
+
+
+def _office_result(layer_id: str, t0: float, what: str, removed: int, unread: int, errors: list[str]) -> ErasureLayerResult:
+    left = f"; {unread} file(s) cannot be searched here (PDF, encrypted or damaged): check them by hand" if unread else ""
+    ms = int((time.time() - t0) * 1000)
+    if errors:
+        return ErasureLayerResult(
+            layer_id=layer_id, status=LayerStatus.FAILED, count=removed,
+            reason=f"{what} purge error in {len(errors)} item(s): {'; '.join(errors)[:300]}{left}",
+            code=ReasonCode.STORE_ERROR.value, duration_ms=ms)
+    if unread and not removed:
+        return ErasureLayerResult(layer_id=layer_id, status=LayerStatus.SKIPPED, count=0,
+                                  reason=f"no {what} mentioned the subject{left}",
+                                  code=ReasonCode.NOT_ERASABLE.value, duration_ms=ms)
+    return _result(layer_id, t0, removed, absent=False, absent_reason="", empty_reason=f"no {what} mentioned the subject",
+                   applied_reason="removed {n} " + what + "(s) for subject" + left)
+
+
+def _remove_canvas_sets(home: Path, pattern: str) -> None:
+    for canvases in (home / "canvases" / "project").glob(pattern):
+        shutil.rmtree(canvases)
+
+
 @dataclass
 class SlidesDeckHandler:
     """GDPR Art. 17 erasure for slide decks (Marketplace plugin ``slides``, core/slides).
 
-    ``<tenant>/slides/<deck_id>/`` holds a deck, its undo history and its media. A deck whose text,
-    notes or history mentions the subject is removed as a whole: the media and the older states belong
-    to it and cannot be attributed one by one.
+    A deck whose text, notes or history mentions the subject is removed as a whole, with the Paint canvases its
+    drawings were made on: the media and the older states belong to it and cannot be attributed one by one.
     """
     tenant_id: str = "_default"
     layer_id: str = "L-slides"
 
     def purge(self, subject_id: str, request_id: str) -> ErasureLayerResult:
-        t0 = time.time()
-        home = _tenant_home(self.tenant_id)
-        roots = [r for r in (home / "office" / "slides", home / "slides") if r.is_dir()]
-        if not roots:
-            return _result(self.layer_id, t0, 0, absent=True, absent_reason="slide deck store absent",
-                           empty_reason="", applied_reason="")
-        removed = 0
-        # A deck has no identity fields, so the id is looked for as a whole word in everything written.
-        named = re.compile(rf"(?<![\w.-]){re.escape(subject_id)}(?![\w-]|\.\w)")
-        try:
-            for root in roots:
-                for deck in sorted(p for p in root.iterdir() if p.is_dir()):
-                    for document in deck.rglob("*.json"):
-                        if subject_id and named.search(document.read_text(encoding="utf-8", errors="replace")):
-                            shutil.rmtree(deck)
-                            removed += 1
-                            break
-                removed += _purge_path(root, subject_id)  # records with an identity key or named after them
-        except Exception as exc:  # noqa: BLE001
-            return ErasureLayerResult(
-                layer_id=self.layer_id, status=LayerStatus.FAILED, count=removed,
-                reason=f"slides purge error: {type(exc).__name__}: {str(exc)[:200]}",
-                code=ReasonCode.STORE_ERROR.value, duration_ms=int((time.time() - t0) * 1000))
-        return _result(self.layer_id, t0, removed, absent=False, absent_reason="",
-                       empty_reason="no slide deck mentioned the subject",
-                       applied_reason="removed {n} slide deck(s) for subject")
+        return _purge_two_homes(self, subject_id, "slides", "slide deck")
 
 
 @dataclass
 class DocumentsHandler:
-    """GDPR Art. 17 erasure for Word documents (Marketplace plugin ``documents``, core/documents).
-
-    ``<tenant>/documents/<doc_id>/`` holds a document, its undo history, pictures and exports. A document
-    whose content or history mentions the subject is removed as a whole, like a slide deck.
-    """
+    """GDPR Art. 17 erasure for Word documents (Marketplace plugin ``documents``, core/documents), like slide decks."""
     tenant_id: str = "_default"
     layer_id: str = "L-documents"
 
     def purge(self, subject_id: str, request_id: str) -> ErasureLayerResult:
-        t0 = time.time()
-        home = _tenant_home(self.tenant_id)
-        roots = [r for r in (home / "office" / "documents", home / "documents") if r.is_dir()]
-        if not roots:
-            return _result(self.layer_id, t0, 0, absent=True, absent_reason="document store absent",
-                           empty_reason="", applied_reason="")
-        removed = 0
-        named = re.compile(rf"(?<![\w.-]){re.escape(subject_id)}(?![\w-]|\.\w)")
-        try:
-            for root in roots:
-                for folder in sorted(p for p in root.iterdir() if p.is_dir()):
-                    for stored in folder.rglob("*.json"):
-                        if subject_id and named.search(stored.read_text(encoding="utf-8", errors="replace")):
-                            shutil.rmtree(folder)
-                            removed += 1
-                            sets = home / "canvases" / "project"  # the drawings' Paint canvases
-                            for canvases in sets.glob(f"documents-{folder.name}*"):
-                                shutil.rmtree(canvases)
-                            break
-                removed += _purge_path(root, subject_id)
-        except Exception as exc:  # noqa: BLE001
-            return ErasureLayerResult(
-                layer_id=self.layer_id, status=LayerStatus.FAILED, count=removed,
-                reason=f"documents purge error: {type(exc).__name__}: {str(exc)[:200]}",
-                code=ReasonCode.STORE_ERROR.value, duration_ms=int((time.time() - t0) * 1000))
-        return _result(self.layer_id, t0, removed, absent=False, absent_reason="",
-                       empty_reason="no document mentioned the subject",
-                       applied_reason="removed {n} document(s) for subject")
+        return _purge_two_homes(self, subject_id, "documents", "document")
 
 
-def _file_text(path: Path) -> str:
-    """What an uploaded file says, as far as it can be read: plain text, or the XML inside an office file."""
-    with path.open("rb") as handle:
-        head = handle.read(4)
-    if head == b"PK\x03\x04":
-        import zipfile
+def _purge_two_homes(handler: Any, subject_id: str, store: str, what: str) -> ErasureLayerResult:
+    """``<tenant>/office/<store>`` and where older installs kept it, ``<tenant>/<store>``."""
+    t0 = time.time()
+    home = _tenant_home(handler.tenant_id)
+    roots = [r for r in (home / "office" / store, home / store) if r.is_dir()]
+    if not roots:
+        return _result(handler.layer_id, t0, 0, absent=True, absent_reason=f"{what} store absent",
+                       empty_reason="", applied_reason="")
+    removed, unread, errors = 0, 0, []
+    for root in roots:
+        done = _purge_office_store(root, subject_id, lambda f: _remove_canvas_sets(home, f"{store}-{f.name}*"))
+        removed, unread, errors = removed + done[0], unread + done[1], errors + done[2]
+    return _office_result(handler.layer_id, t0, what, removed, unread, errors)
 
-        out, budget = [], 50_000_000
-        with zipfile.ZipFile(path) as archive:
-            for info in archive.infolist():
-                if info.filename.endswith(".xml") and info.file_size < budget:
-                    budget -= info.file_size
-                    out.append(archive.read(info).decode("utf-8", errors="replace"))
-        return "\n".join(out)
-    with path.open("rb") as handle:
-        return handle.read(20_000_000).decode("utf-8", errors="replace")
+
+@contextlib.contextmanager
+def _office_index_lock(office: Path):
+    """The lock core/office/index.py writes under."""
+    with open(office / ".index.lock", "a+") as handle:
+        if os.name != "nt":
+            import fcntl  # noqa: PLC0415
+
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+        yield
 
 
 @dataclass
@@ -2303,35 +2371,50 @@ class OfficeStorageHandler:
         if not office.is_dir():
             return _result(self.layer_id, t0, 0, absent=True, absent_reason="office storage absent",
                            empty_reason="", applied_reason="")
-        removed = 0
-        named = re.compile(rf"(?<![\w.-]){re.escape(subject_id)}(?![\w-]|\.\w)")
+        removed, unread, errors = 0, 0, []
+        for store in ("sheets", "files"):
+            done = _purge_office_store(office / store, subject_id)
+            removed, unread, errors = removed + done[0], unread + done[1], errors + done[2]
         try:
-            for store in ("sheets", "files"):
-                if not (office / store).is_dir():
-                    continue
-                for folder in sorted(p for p in (office / store).iterdir() if p.is_dir()):
-                    stored = [p for p in folder.rglob("*") if p.is_file() and (p.suffix == ".json" or p.name == "blob")]
-                    if subject_id and any(named.search(_file_text(p)) for p in stored):
-                        shutil.rmtree(folder)
-                        removed += 1
+            removed += self._index(office, subject_id)
+            removed += _purge_path(office, subject_id)  # a loose file named after the subject
+        except Exception as exc:  # noqa: BLE001
+            errors.append(f"index: {type(exc).__name__}")
+        return _office_result(self.layer_id, t0, "office item", removed, unread, errors)
+
+    @staticmethod
+    def _index(office: Path, subject_id: str) -> int:
+        """Folder names, in the index and in kept copies of a damaged one."""
+        import tempfile
+
+        if not subject_id:
+            return 0
+        named = re.compile(rf"(?<![\w.-]){re.escape(subject_id)}(?![\w-]|\.\w)")
+        removed = 0
+        with _office_index_lock(office):
+            for copy in office.glob("index.damaged-*.json"):
+                if named.search(_file_text(copy)):
+                    copy.unlink()
+                    removed += 1
             index = office / "index.json"
-            if subject_id and index.is_file():
+            if not index.is_file():
+                return removed
+            try:
                 data = json.loads(index.read_text(encoding="utf-8"))
-                renamed = [f for f in data.get("folders", {}).values() if named.search(f.get("name", ""))]
+                renamed = [f for f in data["folders"].values() if named.search(f.get("name", ""))]
+            except (ValueError, KeyError, TypeError, AttributeError):
+                if named.search(index.read_text(encoding="utf-8", errors="replace")):
+                    index.unlink()
+                    removed += 1
+                return removed
+            if renamed:
                 for entry in renamed:
                     entry["name"] = "removed"
-                if renamed:
-                    index.write_text(json.dumps(data), encoding="utf-8")
-                    removed += len(renamed)
-            removed += _purge_path(office, subject_id)  # records with an identity key or named after the subject
-        except Exception as exc:  # noqa: BLE001
-            return ErasureLayerResult(
-                layer_id=self.layer_id, status=LayerStatus.FAILED, count=removed,
-                reason=f"office purge error: {type(exc).__name__}: {str(exc)[:200]}",
-                code=ReasonCode.STORE_ERROR.value, duration_ms=int((time.time() - t0) * 1000))
-        return _result(self.layer_id, t0, removed, absent=False, absent_reason="",
-                       empty_reason="nothing in the office storage mentioned the subject",
-                       applied_reason="removed {n} office item(s) for subject")
+                fd, tmp = tempfile.mkstemp(dir=office, suffix=".tmp")
+                with os.fdopen(fd, "w", encoding="utf-8") as out:
+                    json.dump(data, out, ensure_ascii=False, indent=1)
+                os.replace(tmp, index)
+        return removed + len(renamed)
 
 
 @dataclass
@@ -3379,6 +3462,7 @@ NON_PERSONAL_DIRS: dict[str, str] = {
     "global/imagegen-disclosure.json": "EU AI Act disclosure state (per-tenant flag), no subject data",
     "global/model_catalog_cache.json": "upstream model catalogue cache, no subject data",
     "global/features.json": "console feature-flag overlay — operator config, no subject data",
+    "global/ide_nav": "rebuildable anchor index of a knowledge base (paths, commits, entry ids; no body, assignee or member id) and the repo map",
     ".wf_create.lock": "advisory lock file, no content",
     # 2026-11-05 — entries the widened source scan surfaced; each writer was read.
     "global/.secret_rotation_state": "{last_rotation: ts} written by core/compliance/bootstrap_rotation.py, no subject data",

@@ -14,6 +14,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { ApiError } from "@/lib/api/client";
 import * as pk from "@/lib/api/personal-kb";
+import { askConfirm } from "@/lib/dialogs";
 
 const ORDER = ["seed", "shape", "choices", "plan", "done"] as const;
 
@@ -100,7 +101,7 @@ export function DecoderPanel({ idea, csrf, onChanged }: { idea: pk.PersonalEntit
           </Button>
         )}
         {cur >= 1 && d.stage !== "done" && (
-          <Button size="sm" variant="outline" disabled={!csrf || busy} onClick={() => { if (window.confirm(`Redo ${pk.STAGE_LABELS[ORDER[cur]]}? Its untouched drafts are replaced; tasks and notes you already changed are kept.`)) step.mutate(ORDER[cur]); }}>Redo {pk.STAGE_LABELS[ORDER[cur]]}</Button>
+          <Button size="sm" variant="outline" disabled={!csrf || busy} onClick={() => void askConfirm(`Redo ${pk.STAGE_LABELS[ORDER[cur]]}? Its untouched drafts are replaced; tasks and notes you already changed are kept.`, { ok: "Redo" }).then((yes) => yes && step.mutate(ORDER[cur]))}>Redo {pk.STAGE_LABELS[ORDER[cur]]}</Button>
         )}
         {d.stage === "plan" && <span className="text-xs text-muted-foreground">The plan's tasks are under Tasks, Only for me.</span>}
       </div>

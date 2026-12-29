@@ -3,7 +3,7 @@ the tenant home; those are moved here the first time they are looked for."""
 from __future__ import annotations
 
 import logging
-import os
+import shutil
 import threading
 from pathlib import Path
 
@@ -42,7 +42,7 @@ def _migrate(legacy: Path, target: Path) -> None:
                 logger.warning("office migration: %s exists in both places, left in the old one", entry.name)
                 continue
             try:
-                os.replace(entry, goal)
+                shutil.move(entry, goal)  # also across file systems
             except OSError:
                 logger.warning("office migration: could not move %s", entry.name, exc_info=True)
         try:

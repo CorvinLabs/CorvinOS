@@ -24,7 +24,7 @@ plugins:
   - index_id: plugin:buildin-media-corvintv
     registry_id: video_producer       # the registry id did not change with the rename: installs, data and audit names stay valid
     name: CorvinTV
-    min_version: "1.8.0"
+    min_version: "1.13.1"
     enable: true
     # 1.8.0 is the floor: from it on CorvinTV writes storyboards only with the native Claude Code engine and
     # narrates only through the CorvinOS TTS chain (corvin_console.native_tts), which this console provides.
@@ -43,7 +43,7 @@ plugins:
   - index_id: plugin:buildin-knowledge_management-corvin_knowledge
     registry_id: corvin_knowledge
     name: Knowledge Graph
-    min_version: "1.2.0"
+    min_version: "1.4.7"
     enable: true
     # Review 2026-11-05: this pin said "1.3.0" since 0105fa870 (2026-11-03) while the marketplace
     # publishes 1.2.0 (6df5837) and no 1.3.0 build exists in any repo — so EVERY fresh install
@@ -65,7 +65,7 @@ plugins:
   - index_id: plugin:buildin-knowledge_management-project_templates
     registry_id: project_templates
     name: Project templates
-    min_version: "1.0.0"
+    min_version: "1.2.1"
     enable: true
     # ADR-2318: the Projects panel (ADR-2315) creates projects from these templates; without the plugin every
     # fresh install showed "New project" disabled. First-party (buildin tier, requires_consent: false,
@@ -78,7 +78,7 @@ plugins:
   - index_id: plugin:buildin-media-paint
     registry_id: paint
     name: Paint
-    min_version: "1.1.0"
+    min_version: "1.1.1"   # 1.1.1: settle(): text still being typed is part of an inserted drawing
     enable: true
     # First-party (buildin tier, requires_consent: false, network_egress: none), so boot installs AND enables it:
     # the paint program is in the sidebar on the first start. Its page ships in this console's bundle and the
@@ -90,7 +90,7 @@ plugins:
   - index_id: plugin:buildin-media-slides
     registry_id: slides
     name: Slides
-    min_version: "1.4.0"   # 1.4.0: first release; the narration is one speaker symbol bottom right
+    min_version: "1.4.1"   # 1.4.0: first release; the narration is one speaker symbol bottom right
     enable: true
     # First-party (buildin tier, requires_consent: false). After Paint: a slide drawing is a Paint canvas. The
     # page ships in this console's bundle, the agent tool in the forge MCP server, the routes in slides_api; the
@@ -102,7 +102,7 @@ plugins:
   - index_id: plugin:buildin-media-documents
     registry_id: documents
     name: Documents
-    min_version: "1.1.0"   # 1.1.0: tables linked to Sheets; files in the shared office storage
+    min_version: "1.2.0"   # 1.2.0: inline.literal/plain, which core/office uses for linked tables
     enable: true
     # First-party (buildin tier, requires_consent: false, network_egress: none). After Paint: a drawing in a
     # document can be opened in Paint. The page ships in this console's bundle, the agent tool in the forge MCP
@@ -114,7 +114,7 @@ plugins:
   - index_id: plugin:buildin-media-sheets
     registry_id: sheets
     name: Sheets
-    min_version: "1.0.0"
+    min_version: "1.1.0"   # 1.1.0: op copy_range and view(values), which the page and core/sheets use
     enable: true
     # First-party (buildin tier, requires_consent: false, network_egress: none). The page ships in this console's
     # bundle, the agent tools in the forge MCP server, the routes in sheets_api; the workbook model, formulas,

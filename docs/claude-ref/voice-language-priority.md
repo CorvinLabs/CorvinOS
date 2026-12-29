@@ -143,7 +143,9 @@ Model order on OpenAI's public endpoint with no operator model: `gpt-4o-mini-tts
 language; no reachability verdict). An operator-chosen base URL / Azure: `tts-1`;
 `CORVIN_TTS_OPENAI_MODEL`: that model alone (no `instructions` unless it is a `gpt-4o*` model).
 
-**Fallback order — the language never changes on the way down.** openai → edge → piper (or the
+**Fallback order — the language never changes on the way down, and OpenAI is always first.** It is the same on every
+surface: console and VS Code (`/voice/tts`, recaps, file summaries, voice call), the bridges, CorvinTV and Slides.
+A key that may only use `tts-1` still speaks through OpenAI (2026-12-29). openai → edge → piper (or the
 operator's pinned provider first), each asked for the SAME language: edge without a voice for it
 is skipped (it used to read any unlisted language with `en-US-AriaNeural`); Piper without a model
 of exactly that language is skipped in the chain (and the model is requested in the background).

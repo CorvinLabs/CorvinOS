@@ -25,6 +25,9 @@ needing to remember the right shell commands under pressure, and the backend run
 natively in the console's own process — which is NOT behind the Claude-Code-specific
 path_gate hook.
 
+A full restore leaves a directory alone that the backup does not contain at all (a backup from before that directory
+was added to `_TENANT_DIRS` says nothing about it). `canvases/` is part of the backup since 2026-12-29.
+
 ## Two capabilities, two risk levels
 
 | | Backup | Restore |

@@ -146,6 +146,7 @@ def import_file(tenant_id: str, source: Path, title: str, actor: str) -> dict:
         model.save(folder / "deck.json", deck)
     except BaseException:
         shutil.rmtree(folder, ignore_errors=True)
+        audit.emit("slides.op_refused", tenant_id=tenant_id, deck_id=deck_id, added_by=actor)  # nothing was imported
         raise
     return {**get(tenant_id, deck_id), "report": report}
 

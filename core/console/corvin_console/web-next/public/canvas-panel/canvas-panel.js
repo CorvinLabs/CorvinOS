@@ -1210,6 +1210,15 @@ html[data-theme="light"] .canvas-group-head:hover,html[data-theme="light"] .canv
     }
     /** Runs `fn` once everything drawn so far is saved. */
     function whenIdle(fn, leaving = null) { idle.push({ fn, leaving }); pumpOps(); }
+    /** Takes over text still being typed and waits until everything drawn is saved. Resolves to false when it is not. */
+    function settle(ms = 10000) {
+      commitText();
+      if (!unsaved()) return Promise.resolve(true);
+      return new Promise((resolve) => {
+        const timer = setTimeout(() => resolve(false), ms);
+        whenIdle(() => { clearTimeout(timer); resolve(!unsaved()); });
+      });
+    }
     /** Leaves the open drawing: text being typed and strokes on their way belong to THIS drawing, so they go first. */
     function leave(message) {
       commitText();
@@ -1422,9 +1431,10 @@ html[data-theme="light"] .canvas-group-head:hover,html[data-theme="light"] .canv
       importImageB64(b64, file.name, file.type || "image/png");
     });
 
-    function saveAsPng() {
+    async function saveAsPng() {
+      // A changed text is in the drawing only once it is saved; without an answer, what is there is exported.
+      await settle(3000);
       if (!canvas) return;
-      commitText();
       // The drawing alone, always at 1920 x 1200: not the selection, the grid or the size this view happens to have.
       const out = (container.ownerDocument || document).createElement("canvas");
       out.width = CW * 2;
@@ -1534,6 +1544,8 @@ html[data-theme="light"] .canvas-group-head:hover,html[data-theme="light"] .canv
       setMaximized,
       /** true while something drawn or typed is not saved yet - for a warning before the window closes */
       hasUnsaved: () => !!unsaved(),
+      /** before a host takes the drawing over: see settle() */
+      settle,
       destroy() {
         if (canvas) resetForCanvas();     // hands over what is not saved
         canvas = null;

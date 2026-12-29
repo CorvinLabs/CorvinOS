@@ -24,6 +24,7 @@ from core.slides import host as slides_host
 from . import audit, index, paths
 
 MAX_UPLOAD = 100 * 1024 * 1024
+MAX_TABLE_ROWS, MAX_TABLE_COLUMNS = 200, 20  # of a table in a document
 _HEX = re.compile(r"[0-9a-f]{12}")
 _CANVAS = re.compile(r"[A-Za-z0-9_-]{1,64}")
 _FOLDER = re.compile(r"[0-9a-f]{8}")
@@ -95,6 +96,15 @@ def item(tenant_id: str, item_id: str) -> dict:
     if entry is None:
         raise ItemNotFound(item_id)
     return entry
+
+
+def trash_drawing(tenant_id: str, canvas_id: str, actor: str) -> None:
+    """The Paint page's Delete: into the trash. A blank drawing is in no list of the storage, so it goes at once."""
+    item_id = f"drawing:{canvas_id}"
+    if _blank(_data_path(tenant_id, item_id)):
+        canvas_storage.delete_canvas(tenant_id, *PAINT, canvas_id, added_by=actor)
+    else:
+        trash(tenant_id, item_id, actor)
 
 
 def _blank(scene: Path) -> bool:
@@ -278,7 +288,9 @@ def rename(tenant_id: str, item_id: str, name: str, actor: str) -> None:
 # ── uploaded files ───────────────────────────────────────────────────────────
 
 def add_file(tenant_id: str, source: Path, name: str, actor: str, folder: str | None = None) -> dict:
-    name = _name(Path(str(name).replace("\\", "/")).name[:200] or "file", 200)
+    given = Path(re.sub(r"[\x00-\x1f]", "", str(name).replace("\\", "/"))).name or "file"
+    suffix = Path(given).suffix if len(Path(given).suffix) <= 20 else ""
+    name = _name(given if len(given) <= 200 else given[:200 - len(suffix)].rstrip() + suffix, 200)
     size = source.stat().st_size
     if size > MAX_UPLOAD:
         raise OfficeError("the file is larger than 100 MB")
@@ -322,7 +334,9 @@ def download(tenant_id: str, item_id: str, out_dir: Path, fmt: str, actor: str) 
     entry = item(tenant_id, item_id)
     safe = re.sub(r"[^\w .()-]+", "_", entry["name"]).strip(" .")[:100] or "file"
     if kind == "file":
-        out, name = _data_path(tenant_id, item_id).with_name("blob"), safe
+        suffix = re.sub(r"[^\w.]+", "", Path(entry["name"]).suffix)[:20]  # a shortened name keeps its type
+        stem = re.sub(r"[^\w .()-]+", "_", Path(entry["name"]).stem).strip(" .")[:100] or "file"
+        out, name = _data_path(tenant_id, item_id).with_name("blob"), stem + suffix
     elif kind == "doc":
         fmt = fmt or "docx"
         out, _ = documents_host.export(tenant_id, ident, out_dir, fmt, actor)
@@ -354,7 +368,7 @@ def duplicate(tenant_id: str, item_id: str, actor: str) -> dict:
         raise OfficeError("duplicate a drawing in Paint")
     audit.emit("office.item_copied", tenant_id=tenant_id, item_id=new_id, source_id=item_id, added_by=actor)
     target = path.parent.parent / new
-    shutil.copytree(path.parent, target, ignore=shutil.ignore_patterns("history", "redo", "exports", "*.lock"))
+    shutil.copytree(path.parent, target, ignore=shutil.ignore_patterns("history", "*.history", "redo", "exports", "*.lock"))
     data = json.loads((target / path.name).read_text(encoding="utf-8"))
     if kind == "file":
         stem, suffix = Path(data["name"]).stem, Path(data["name"]).suffix
@@ -399,10 +413,27 @@ def _picture_of(tenant_id: str, source_id: str, out_dir: Path, *, sheet: str | N
 def _size(picture: Path, max_w: float, max_h: float) -> tuple[float, float]:
     from PIL import Image
 
-    with Image.open(picture) as image:
-        w, h = image.size
+    try:
+        with Image.open(picture) as image:
+            w, h = image.size
+            image.load()
+    except (OSError, SyntaxError, ValueError, Image.DecompressionBombError):
+        raise OfficeError("the picture is damaged or not readable") from None
     scale = min(max_w / w, max_h / h, 1.0)
     return round(w * scale, 1), round(h * scale, 1)
+
+
+def _linked_rows(tenant_id: str, rows: list[list[str]]) -> tuple[list[list[str]], str | None]:
+    """What a document's table takes from a range, and what it had to leave out. Cell text is no markup."""
+    literal = documents_host.engine(tenant_id, "inline").literal
+    wide = max((len(r) for r in rows), default=0)
+    cut = []
+    if len(rows) > MAX_TABLE_ROWS:
+        cut.append(f"{len(rows) - MAX_TABLE_ROWS} rows")
+    if wide > MAX_TABLE_COLUMNS:
+        cut.append(f"{wide - MAX_TABLE_COLUMNS} columns")
+    note = f"left out: {' and '.join(cut)} (a table in a document holds {MAX_TABLE_ROWS} x {MAX_TABLE_COLUMNS} cells)"
+    return [[literal(c) for c in r[:MAX_TABLE_COLUMNS]] for r in rows[:MAX_TABLE_ROWS]], note if cut else None
 
 
 def insert(tenant_id: str, source_id: str, target_id: str, actor: str, *, sheet: str | None = None,
@@ -415,12 +446,17 @@ def insert(tenant_id: str, source_id: str, target_id: str, actor: str, *, sheet:
     _data_path(tenant_id, target_id)
     if kind not in ("doc", "deck"):
         raise OfficeError("insert into a document or a presentation")
-    audit.emit("office.item_inserted", tenant_id=tenant_id, item_id=target_id, source_id=source_id, added_by=actor)
+
+    def record() -> None:  # once everything needed is there, before the target changes
+        audit.emit("office.item_inserted", tenant_id=tenant_id, item_id=target_id, source_id=source_id, added_by=actor)
+
+    note = None
     with tempfile.TemporaryDirectory() as tmp:
         if kind == "doc":
             if source_kind == "wb" and not chart_id and not as_picture:
                 rows, sheet_id, found = sheets_host.range_table(tenant_id, source, sheet, area)
-                block: dict[str, Any] = {"type": "table", "header": True, "rows": [r[:20] for r in rows[:200]],
+                rows, note = _linked_rows(tenant_id, rows)
+                block: dict[str, Any] = {"type": "table", "header": True, "rows": rows,
                                          "source": {"wb_id": source, "sheet_id": sheet_id, "range": found}}
             elif source_kind == "drawing":
                 block = {"type": "drawing", "file": str(_data_path(tenant_id, source_id))}
@@ -430,13 +466,15 @@ def insert(tenant_id: str, source_id: str, target_id: str, actor: str, *, sheet:
             op: dict[str, Any] = {"op": "add_block", "block": block}
             if after:
                 op["after"] = after
-            return documents_host.apply(tenant_id, ident, [op], actor, None if actor == "user" else -1)
+            record()
+            return {**documents_host.apply(tenant_id, ident, [op], actor, None if actor == "user" else -1), "note": note}
         picture = _picture_of(tenant_id, source_id, Path(tmp), sheet=sheet, area=area, chart_id=chart_id)
+        w, h = _size(picture, 840, 380)
+        record()
         deck = slides_host.get(tenant_id, ident)
         if not deck["slides"]:
             deck = slides_host.apply(tenant_id, ident, [{"op": "add_slide", "title": deck["title"]}], actor)
         wanted = slide_id or deck["slides"][-1]["slide_id"]
-        w, h = _size(picture, 840, 380)
         element = {"type": "image", "file": str(picture), "x": round((960 - w) / 2, 1), "y": 110, "w": w, "h": h}
         return slides_host.apply(tenant_id, ident,
                                  [{"op": "add_element", "slide_id": wanted, "element": element}], actor)
@@ -454,7 +492,7 @@ def refresh_links(tenant_id: str, doc_id: str, actor: str) -> dict:
             rows, _, _ = sheets_host.range_table(tenant_id, source["wb_id"], source["sheet_id"], source["range"])
         except (sheets_host.WorkbookNotFound, ValueError):
             continue  # the workbook or sheet is gone: the table keeps what it shows
-        rows = [r[:20] for r in rows[:200]]
+        rows, _ = _linked_rows(tenant_id, rows)
         if rows != block["rows"]:
             ops.append({"op": "update_block", "block_id": block["block_id"], "fields": {"rows": rows}})
     if ops:
@@ -502,7 +540,8 @@ def open_in(tenant_id: str, item_id: str, app: str, actor: str) -> dict:
         workbook["sheets"] = []
         for number, table in enumerate(tables[:20], 1):
             sheet = model.new_sheet(f"Table {number}")
-            rows = [["'" + c if c.startswith("=") else c for c in row] for row in table["rows"]]
+            plain = documents_host.engine(tenant_id, "inline").plain
+            rows = [["'" + c if c.startswith(("=", "'")) else c for c in map(plain, row)] for row in table["rows"]]
             model._rows(sheet, "A1", rows, actor, model._Guard(actor, False))
             sheet["freeze"] = 1 if table.get("header") else 0
             workbook["sheets"].append(sheet)

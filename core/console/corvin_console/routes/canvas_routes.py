@@ -31,6 +31,8 @@ from ..deps import require_csrf, require_session
 from core.canvas import storage
 from core.canvas.models import Canvas, Layer
 from core.canvas.paths import CANVAS_OWNER_SCOPES, tenant_canvas_dir
+from core.office import index as office_index
+from core.office import service as office
 
 router = APIRouter()
 
@@ -103,6 +105,9 @@ def list_canvas_set(
 ) -> dict[str, Any]:
     _check_scope(owner_scope, owner_ref)
     canvases = storage.list_canvas_set(rec.tenant_id, owner_scope, owner_ref)
+    if (owner_scope, owner_ref) == office.PAINT:
+        hidden = office_index.trashed(rec.tenant_id)
+        canvases = [c for c in canvases if f"drawing:{c.canvas_id}" not in hidden]
     return {"canvases": [_project_canvas(c, rec.tenant_id) for c in canvases]}
 
 
@@ -149,8 +154,11 @@ def delete_canvas(
 ) -> dict[str, Any]:
     _check_scope(owner_scope, owner_ref, canvas_id)
     try:
-        storage.delete_canvas(rec.tenant_id, owner_scope, owner_ref, canvas_id, added_by="user")
-    except storage.CanvasNotFound:
+        if (owner_scope, owner_ref) == office.PAINT:  # the shared storage: its trash can give it back
+            office.trash_drawing(rec.tenant_id, canvas_id, "user")
+        else:
+            storage.delete_canvas(rec.tenant_id, owner_scope, owner_ref, canvas_id, added_by="user")
+    except (storage.CanvasNotFound, office.ItemNotFound):
         raise HTTPException(404, "canvas not found") from None
     # Whoever still has it open closes it instead of drawing on something that is gone.
     canvas_live.publish_canvas_op(rec.tenant_id, canvas_id, {"type": "deleted"})

@@ -65,8 +65,19 @@ export function ListView({ block }: { block: docs.Block }) {
   );
 }
 
+/** `mine` on top of `theirs`: cells typed here win, everything else follows the server. */
+export function mergeRows(base: string[][], mine: string[][], theirs: string[][]): string[][] {
+  if (JSON.stringify(base) === JSON.stringify(mine)) return theirs;
+  if (mine.length !== base.length || mine[0].length !== base[0].length) return mine; // the shape was changed here
+  return theirs.map((row, i) => row.map((c, j) => (mine[i]?.[j] !== undefined && mine[i][j] !== base[i]?.[j] ? mine[i][j] : c)));
+}
+
 export function TableEditor({ block, onChange }: { block: docs.Block; onChange: (fields: Record<string, unknown>) => void }) {
-  const [rows, setRows] = React.useState(block.rows ?? [[""]]);
+  const [held, setHeld] = React.useState({ rows: block.rows ?? [[""]], base: block.rows ?? [[""]] });
+  // The agent changed the table meanwhile: its cells come in, the ones typed here stay.
+  if (block.rows && block.rows !== held.base) setHeld({ rows: mergeRows(held.base, held.rows, block.rows), base: block.rows });
+  const rows = held.rows;
+  const setRows = (next: string[][]) => setHeld((h) => ({ ...h, rows: next }));
   const push = (next: string[][]) => { setRows(next); onChange({ rows: next }); };
   return (
     <div onBlur={(e) => !e.currentTarget.contains(e.relatedTarget) && JSON.stringify(rows) !== JSON.stringify(block.rows) && onChange({ rows })}>

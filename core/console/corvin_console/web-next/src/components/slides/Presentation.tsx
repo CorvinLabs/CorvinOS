@@ -9,6 +9,7 @@
 import * as React from "react";
 import { useQuery } from "@tanstack/react-query";
 import { ChevronLeft, ChevronRight, HelpCircle, Pause, Play, RotateCcw, X } from "lucide-react";
+import { isEmbedded } from "@/components/layout";
 import * as sl from "@/lib/api/slides";
 import { cn } from "@/lib/utils";
 import { DeckSlide, stopClips } from "@/components/slides/DeckSlide";
@@ -260,6 +261,11 @@ export function Presentation({ deckId, startSlideId, presenter, onExit }: {
 
   const openAudience = () => {
     setProblem(null);
+    if (isEmbedded()) { // a second window of VS Code cannot follow this one
+      window.open(`${window.location.pathname}?deck=${encodeURIComponent(deckId)}`, "_blank");
+      setProblem("Two screens need a browser: the presentation opens there. Choose Presenter view in it.");
+      return;
+    }
     const url = `${window.location.pathname}?audience=${encodeURIComponent(deckId)}`;
     const opened = window.open(url, "corvin-slides-audience", "popup,width=960,height=540");
     if (!opened) {

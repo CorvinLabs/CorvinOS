@@ -15,6 +15,7 @@ import {
 } from "@/lib/api/task-tracking";
 import { formatUtc } from "./format";
 import { assignable, historyText, isoWeek, shiftWeek, whoDid } from "./team-logic";
+import { askConfirm } from "@/lib/dialogs";
 
 const inputCls = "h-8 w-full rounded-md border bg-background px-2 text-sm disabled:opacity-60";
 const MEMBERS_KEY = (scope?: string) => ["task-tracking", "team-members", scope ?? ""] as const;
@@ -247,7 +248,7 @@ export function TeamMembersPanel({ scope, csrf }: { scope?: string; csrf: string
                       <Button size="sm" variant="ghost" className="h-7 text-xs" disabled={change.isPending}
                         onClick={() => change.mutate({ id: m.member_id, change: m.active ? "deactivate" : "activate" })}>{m.active ? "Deactivate" : "Activate"}</Button>
                       <Button size="sm" variant="ghost" className="h-7 text-xs text-destructive" disabled={change.isPending} aria-label={`Erase ${m.github_login}`}
-                        onClick={() => { if (window.confirm(`Erase ${m.github_login}? The login and name leave the current register; work items keep the id and read "former member". The register's own git history still holds the login until that file's history is rewritten. This cannot be undone.`)) change.mutate({ id: m.member_id, change: "erase" }); }}>
+                        onClick={() => void askConfirm(`Erase ${m.github_login}? The login and name leave the current register; work items keep the id and read "former member". The register's own git history still holds the login until that file's history is rewritten. This cannot be undone.`, { ok: "Erase" }).then((yes) => yes && change.mutate({ id: m.member_id, change: "erase" }))}>
                         <Trash2 className="h-3 w-3" /></Button>
                     </div>
                   )}

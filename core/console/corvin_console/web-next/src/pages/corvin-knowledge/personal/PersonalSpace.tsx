@@ -18,6 +18,7 @@ import { useAuth } from "@/lib/auth";
 import * as pk from "@/lib/api/personal-kb";
 import { GraphCanvas } from "../GraphCanvas";
 import { DecoderPanel } from "./DecoderPanel";
+import { askConfirm } from "@/lib/dialogs";
 
 /** Deploy marker (a string literal): only the personal-space bundle contains it. */
 export const MARKER_PERSONAL = "Your personal space is encrypted on this computer and kept apart from the project knowledge base. There is no login: whoever can open this console can open it.";
@@ -88,7 +89,7 @@ function Unlocked({ status, csrf, onChanged }: { status: pk.PersonalStatus; csrf
         {(status.problems ?? 0) > 0 && <>
           <Badge variant="danger">{status.problems} unreadable entries</Badge>
           <Button size="sm" variant="outline" disabled={!csrf || repair.isPending} data-testid="personal-repair"
-            onClick={() => { if (window.confirm(`Remove ${status.problems} unreadable entries for good? They cannot be opened any more.`)) repair.mutate(); }}>
+            onClick={() => void askConfirm(`Remove ${status.problems} unreadable entries for good? They cannot be opened any more.`, { ok: "Remove" }).then((yes) => yes && repair.mutate())}>
             Remove unreadable entries
           </Button>
         </>}
@@ -220,9 +221,9 @@ function Entries({ csrf, onChanged }: { csrf: string; onChanged: () => void }) {
                 {e.type === "idea" && <Button size="sm" variant="outline" onClick={() => setOpen(open === e.uid ? null : e.uid)}>{open === e.uid ? "Hide steps" : "Develop"}</Button>}
                 <Button size="sm" variant="outline" onClick={() => setEditing(editing === e.uid ? null : e.uid)}>{editing === e.uid ? "Close editor" : "Edit"}</Button>
                 <Button size="sm" variant="ghost" disabled={!csrf || forget.isPending}
-                  onClick={() => { if (window.confirm(e.type === "idea"
+                  onClick={() => void askConfirm(e.type === "idea"
                     ? "Forget this idea for good? Corvin will not learn it again. The drafts its development steps made and you never changed go with it; notes and tasks you changed stay."
-                    : "Forget this entry for good? Corvin will not learn it again.")) forget.mutate(e.uid); }}>Forget</Button>
+                    : "Forget this entry for good? Corvin will not learn it again.", { ok: "Forget" }).then((yes) => yes && forget.mutate(e.uid))}>Forget</Button>
               </div>
               {e.body && <p className="text-sm text-muted-foreground whitespace-pre-wrap">{e.body}</p>}
               {editing === e.uid && <EntryEditor entry={e} csrf={csrf} onChanged={refresh} />}
@@ -264,13 +265,13 @@ function EntryEditor({ entry, csrf, onChanged }: { entry: pk.PersonalEntity; csr
           <span className="text-muted-foreground">Earlier versions:</span>
           {versions.map((v) => (
             <Button key={v} size="sm" variant="ghost" disabled={!csrf || restore.isPending}
-              onClick={() => { if (window.confirm(`Bring back version ${v}? The current text stays as a version too.`)) restore.mutate(v); }}>Version {v}</Button>
+              onClick={() => void askConfirm(`Bring back version ${v}? The current text stays as a version too.`).then((yes) => yes && restore.mutate(v))}>Version {v}</Button>
           ))}
         </div>
       )}
       {canPromote && (
         <form className="flex flex-wrap items-center gap-2" onSubmit={(ev) => { ev.preventDefault();
-          if (window.confirm("Share this idea with the project? Its summary and details are copied into the project knowledge base, where every member of this workspace can read them.")) promote.mutate(); }}>
+          void askConfirm("Share this idea with the project? Its summary and details are copied into the project knowledge base, where every member of this workspace can read them.", { ok: "Share" }).then((yes) => yes && promote.mutate()); }}>
           <Input className="flex-1 min-w-[220px]" aria-label="Summary for the project" placeholder="Summary for the project (no personal details)"
             value={summary} maxLength={200} onChange={(ev) => setSummary(ev.target.value)} />
           <Button type="submit" size="sm" variant="outline" disabled={!csrf || !summary.trim() || promote.isPending}>Share with the project</Button>
@@ -492,7 +493,7 @@ function Settings({ status, csrf, onChanged }: { status: pk.PersonalStatus; csrf
         <p className="text-muted-foreground">Deletes every entry and the keys for good. It cannot be undone.</p>
         <label className="flex items-start gap-2"><input type="checkbox" checked={eraseHistory} onChange={(e) => setEraseHistory(e.target.checked)} />
           <span>Also delete my chat history for linked chat accounts. That erasure request is recorded with the chat account id, as every erasure request is.</span></label>
-        <form className="flex flex-wrap gap-2" onSubmit={(e) => { e.preventDefault(); if (window.confirm("Erase your personal space for good?")) erase.mutate(); }}>
+        <form className="flex flex-wrap gap-2" onSubmit={(e) => { e.preventDefault(); void askConfirm("Erase your personal space for good?", { ok: "Erase" }).then((yes) => yes && erase.mutate()); }}>
           {status.has_passphrase && <Input type="password" aria-label="Passphrase to erase" placeholder="Passphrase" value={erasePass} onChange={(e) => setErasePass(e.target.value)} className="max-w-xs" />}
           <Button size="sm" variant="destructive" type="submit" disabled={!csrf || (status.has_passphrase && !erasePass) || erase.isPending}>Erase</Button>
         </form>

@@ -9,12 +9,12 @@ import {
   File as FileIcon, FileSpreadsheet, FileText, Folder, FolderPlus, HardDrive, Loader2, Palette, Presentation, Star,
   Trash2, Upload,
 } from "lucide-react";
-import { Button } from "@/components/ui/button";
 import { useAuth } from "@/lib/auth";
 import * as office from "@/lib/api/office";
 import * as docs from "@/lib/api/documents";
 import * as sheets from "@/lib/api/sheets";
 import * as slides from "@/lib/api/slides";
+import { askConfirm, askText } from "@/lib/dialogs";
 import { cn } from "@/lib/utils";
 
 const field = "rounded-md border border-border bg-card px-2 py-1 text-xs";
@@ -74,8 +74,8 @@ export function StoragePage() {
   };
   const create = (what: string) => {
     if (what === "folder") {
-      const name = window.prompt("Folder name")?.trim();
-      if (name) void run("Creating", () => office.createFolder(name, view === "folder" ? folder : null, csrf));
+      void askText("Folder name", "", { maxLength: 120 }).then((name) =>
+        name && run("Creating", () => office.createFolder(name, view === "folder" ? folder : null, csrf)));
       return;
     }
     void run("Creating", async () => {
@@ -89,8 +89,8 @@ export function StoragePage() {
     });
   };
   const rename = (id: string, current: string, isFolder = false) => {
-    const name = window.prompt("New name", current)?.trim();
-    if (name && name !== current) void run("Renaming", () => (isFolder ? office.renameFolder(id, name, csrf) : office.rename(id, name, csrf)));
+    void askText("New name", current, { maxLength: isFolder ? 120 : 200 }).then((name) =>
+      name && name !== current && run("Renaming", () => (isFolder ? office.renameFolder(id, name, csrf) : office.rename(id, name, csrf))));
   };
   const moveTo = (id: string, target: string) => void run("Moving", () => office.move(id, target || null, csrf));
   const dropOn = (target: string | null) => (e: React.DragEvent) => {
@@ -206,7 +206,8 @@ export function StoragePage() {
                       <>
                         <button className={field} onClick={() => void run("Restoring", () => office.restore(item.id, csrf))}>Restore</button>
                         <button className={cn(field, "text-destructive")} onClick={() => {
-                          if (window.confirm(`Delete "${item.name}" for good? This cannot be undone.`)) void run("Deleting", () => office.deleteForever(item.id, csrf));
+                          void askConfirm(`Delete "${item.name}" for good?`, { detail: "This cannot be undone.", ok: "Delete forever" }).then((yes) =>
+                            yes && run("Deleting", () => office.deleteForever(item.id, csrf)));
                         }}>Delete forever</button>
                       </>
                     ) : (

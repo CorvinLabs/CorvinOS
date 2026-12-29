@@ -55,7 +55,8 @@ export function YouTubeChannel({ csrf, playing, onPlay }: { csrf: string; playin
       </h2>
       {open && (
         <>
-          {data.playlists.length === 0 && <p className="text-sm text-muted-foreground">The channel's videos could not be loaded right now.</p>}
+          {data.playlists.length === 0 && <p className="text-sm text-muted-foreground">{data.error === "unavailable_by_policy"
+            ? "This workspace's network policy does not allow YouTube." : "The channel's videos could not be loaded right now."}</p>}
           {data.playlists.map((g) => (
             <div key={g.id || g.title} className="mb-4" data-testid={`yt-playlist-${g.id || "more"}`}>
               <h3 className="text-xs font-semibold text-muted-foreground mb-2">{g.title} <span className="font-normal">· {g.videos.length}</span></h3>

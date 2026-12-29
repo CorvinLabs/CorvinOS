@@ -104,6 +104,7 @@ import { DropOverlay } from "@/components/chat/DropOverlay";
 import { DEFAULT_COMPOSER_LIMITS, type ComposerAttachmentRef, type ComposerContextAdapter } from "@/components/chat/composer-adapter";
 import { useFileDrop, supportsDirectoryDrop } from "@/hooks/use-file-drop";
 import { DataTable, TableCard, TableOverlay, type DataTableFetchParams, type TableEvent } from "@/components/table";
+import { tell } from "@/lib/dialogs";
 
 // ── Shared helpers ────────────────────────────────────────────────────────
 
@@ -2045,7 +2046,7 @@ export function WorkflowsListPage() {
               } catch (err) {
                 const nested = (err as { detail?: { detail?: { msg?: string } } })?.detail?.detail;
                 const msg = typeof nested?.msg === "string" ? nested.msg : (err instanceof Error ? err.message : String(err));
-                alert(`Import failed: ${msg}`);
+                void tell("Import failed", msg);
               }
               e.target.value = "";
             }}
@@ -2824,7 +2825,7 @@ export function WorkflowEditorPage() {
       // Navigate to the newly imported workflow
       window.location.href = `/console/app/workflows/${encodeURIComponent(result.id)}`;
     } catch (e) {
-      alert(`Import failed: ${e instanceof Error ? e.message : String(e)}`);
+      void tell("Import failed", e instanceof Error ? e.message : String(e));
     }
   };
 

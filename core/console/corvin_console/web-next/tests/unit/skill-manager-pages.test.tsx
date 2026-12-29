@@ -51,10 +51,10 @@ describe("Installed skills tab", () => {
         return HttpResponse.json({ success: true, message: "Uninstalled demo@1.0.0" });
       }),
     );
-    vi.stubGlobal("confirm", () => true);
     withProvider(<InstalledSkillsTab canUninstall />);
     expect(await screen.findByText("demo")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: /Uninstall/ }));
+    fireEvent.click(screen.getByText("Remove", { selector: "dialog button" }));
     await screen.findByText("No skills installed yet.");
     expect(seen).toEqual([
       { method: "DELETE", path: "/v1/console/skills-manager/skills/uninstall/demo/1.0.0", csrf: "csrf-test", form: {} },

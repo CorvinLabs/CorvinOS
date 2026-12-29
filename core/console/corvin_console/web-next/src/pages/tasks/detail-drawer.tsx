@@ -21,6 +21,7 @@ import { LIVE_QUERY } from "./live";
 import { ApprovalTag, Deadline, EvidenceBadge, KindTag, ProgressBar, StatusBadge, StatusIcon } from "./parts";
 import { KbAssigneeField, KbBodySection, KbHistorySection } from "./team-parts";
 import { kbScopeOf } from "./team-logic";
+import { askConfirm, askText } from "@/lib/dialogs";
 
 const inputCls = "h-8 w-full rounded-md border bg-background px-2 text-sm disabled:opacity-60";
 
@@ -203,18 +204,18 @@ export function DetailDrawer({ id, csrf, items, onClose, onSelect, onAddChild, o
     ? "Written by the knowledge base - edit the item there; its status follows its tasks."
     : finalTask ? "Written by the knowledge base - this task is done or cancelled there, which is final."
     : "Written by the knowledge base - edit the item there; move its status here or on the board.";
-  const setStatus = (status: Item["status"]) => {
+  const setStatus = async (status: Item["status"]) => {
     if (!kb) { patch.mutate({ status }); return; }
     if (it.kind !== "task") { setNotice("An initiative's or epic's status follows its tasks - move the tasks."); return; }
     let reason: string | undefined;
     let dod: string | undefined;
     if (status === "blocked" || status === "archived") {
-      reason = window.prompt((status === "blocked" ? "Why is it blocked?" : "Why is it cancelled?")
-        + " (stored in the task file in the knowledge base — no personal data)")?.trim();
+      reason = (await askText(status === "blocked" ? "Why is it blocked?" : "Why is it cancelled?",
+        "", { detail: "Stored in the task file in the knowledge base: no personal data.", maxLength: 500 })) ?? undefined;
       if (!reason) return;
     }
     if (status === "complete") {
-      dod = window.prompt("Definition of done - how was it verified? (stored in the knowledge base)")?.trim();
+      dod = (await askText("Definition of done: how was it verified?", "", { detail: "Stored in the knowledge base.", maxLength: 1000 })) ?? undefined;
       if (!dod) return;
     }
     act.mutate(() => kbTransition(it.id, status, csrf, { reason, dod }));
@@ -439,9 +440,8 @@ export function DetailDrawer({ id, csrf, items, onClose, onSelect, onAddChild, o
           : <Button size="sm" variant="outline" className="text-destructive" disabled={busy || kb} title={kbLock}
               onClick={() => {
                 const n = it.rollup?.descendants ?? 0;
-                if (window.confirm(n ? `Delete "${it.title}" and its ${n} children? It can be restored.` : `Delete "${it.title}"? It can be restored.`)) {
-                  act.mutate(() => deleteTaskItem(it.id, csrf));
-                }
+                void askConfirm(n ? `Delete "${it.title}" and its ${n} children? It can be restored.` : `Delete "${it.title}"? It can be restored.`, { ok: "Delete" })
+                  .then((yes) => yes && act.mutate(() => deleteTaskItem(it.id, csrf)));
               }}><Trash2 className="mr-1 h-3.5 w-3.5" />Delete</Button>}
       </footer>
     </aside>

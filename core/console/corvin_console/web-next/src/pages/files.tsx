@@ -31,6 +31,7 @@ import { HighlightedCode } from "@/components/highlighted-code";
 import { languageForPath } from "@/lib/code-languages";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
+import { askConfirm } from "@/lib/dialogs";
 
 // ── Helpers ────────────────────────────────────────────────────────────
 
@@ -587,11 +588,7 @@ export function FilesPage() {
                             disabled={deleteMut.isPending}
                             onClick={(e) => {
                               e.stopPropagation();
-                              if (
-                                window.confirm(`"${entry.name}" really delete?`)
-                              ) {
-                                deleteMut.mutate(entry.rel_path);
-                              }
+                              void askConfirm(`Delete "${entry.name}"?`, { ok: "Delete" }).then((yes) => yes && deleteMut.mutate(entry.rel_path));
                             }}
                           >
                             <Trash2 className="h-3.5 w-3.5" />

@@ -440,17 +440,17 @@ def test_own_openai_key_uses_the_accent_aware_model_per_language(world, client, 
     assert (r.headers["x-corvin-tts-model"], r.headers["x-corvin-lang"]) == ("gpt-4o-mini-tts", lang)
 
 
-def test_a_key_without_the_new_model_does_not_fall_back_to_the_accented_tts1_but_to_the_native_voice(world, client, own_key):
-    """tts-1 has no accent hint: it reads French with an English accent. The tier steps aside (no verdict) and say.py's native voice speaks."""
+def test_a_key_without_the_new_model_still_speaks_through_openai_first(world, client, own_key):
+    """The order is OpenAI, Edge, Piper for every language, also with the older model (operator decision 2026-12-29)."""
     world.say._model_denied_marker("gpt-4o-mini-tts").unlink(missing_ok=True)       # the refusal marker is per sandbox, not per test
     own_key.state["fail"] = ("gpt-4o-mini-tts",)
     before = len(own_key.calls)
     sess = _chat(*CASES["fr"])
     r = _tts(client, CASES["fr"][1], sid=sess.sid)
     asked = [c["model"] for c in own_key.calls[before:]]
-    assert asked == ["gpt-4o-mini-tts"], f"tts-1 is never asked for French: {asked}"
-    assert r.headers["x-corvin-tts-provider"] == "say.py:edge", r.headers
-    assert V._openai_tts_fresh_verdict() is None, "stepping aside is not a failure of the tier"
+    assert asked == ["gpt-4o-mini-tts", "tts-1"]
+    assert (r.headers["x-corvin-tts-provider"], r.headers["x-corvin-tts-model"]) == ("openai", "tts-1"), r.headers
+    assert V._openai_tts_fresh_verdict() is None, "a refused model is not a failure of the tier"
     world.say._model_denied_marker("gpt-4o-mini-tts").unlink(missing_ok=True)
 
 

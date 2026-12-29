@@ -69,7 +69,7 @@ export const openIn = (id: string, app: AppName, csrf: string) =>
 export const insert = (body: {
   source: string; target: string; sheet?: string; range?: string; chart_id?: string; after?: string; slide_id?: string;
   as_picture?: boolean;
-}, csrf: string) => post("/office/insert", csrf, body);
+}, csrf: string) => post<{ ok: boolean; note?: string | null }>("/office/insert", csrf, body);
 export const refreshDocument = (docId: string, csrf: string) =>
   post<{ refreshed: number }>(`/office/documents/${enc(docId)}/refresh`, csrf);
 

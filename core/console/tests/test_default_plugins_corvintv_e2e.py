@@ -55,7 +55,7 @@ class CorvinTVIsProvisionedAndEnabledByBoot(unittest.TestCase):
         self.assertEqual(list(by)[:2], [_NEW, _KG], "both standard plugins, CorvinTV first")
         e = by[_NEW]
         self.assertTrue(e["enable"])
-        self.assertEqual((e["replaces"], e["registry_id"], e["min_version"]), (_OLD, "video_producer", "1.8.0"))
+        self.assertEqual((e["replaces"], e["registry_id"], e["min_version"]), (_OLD, "video_producer", "1.13.1"))
         self.assertNotIn(_OLD, by, "the old listing is no longer offered under its own id")
         self.assertTrue(by[_KG]["enable"])
 
@@ -192,14 +192,20 @@ class CorvinTVIsProvisionedAndEnabledByBoot(unittest.TestCase):
         plugin's needs) at the exact moment it is first provisioned, through the real boot path."""
         from corvin_console.routes import marketplace_resolve as mr
 
-        calls = []
+        import subprocess as sp
+
+        calls, absent, real_run = [], ["playwright>=1.40.0"], sp.run
 
         def fake_run(argv, **kw):
+            if "install" not in argv or "-r" not in argv:
+                return real_run(argv, **kw)      # not pip: the provisioner is not the only caller of subprocess
             calls.append(argv)
-            import subprocess as sp
+            absent.clear()                       # what a real installation changes
             return sp.CompletedProcess(argv, 0, "", "")
 
+        # The interpreter running this test may well have playwright: say what a bare one would answer.
         with _sandbox(self.tmp) as (client, csrf, home, _), \
+             mock.patch.object(self.dp, "_missing_requirements", lambda _req: list(absent)), \
              mock.patch("subprocess.run", side_effect=fake_run):
             # resolved INSIDE the sandbox: provision() resolves the plugin source from this
             # sandbox's own CORVIN_HOME, which load_manifest() called outside it would not match
@@ -213,7 +219,7 @@ class CorvinTVIsProvisionedAndEnabledByBoot(unittest.TestCase):
 
             self.assertEqual(len(calls), 1, "requirements must be installed exactly once per boot, for this plugin")
             argv = calls[0]
-            self.assertEqual(argv[1:4], ["-m", "pip", "install"])
+            self.assertIn("pip", argv)           # `python -m pip install`, or `uv pip install` where pip is absent
             self.assertEqual(Path(argv[-1]).resolve(), real_req.resolve(),
                               "the real plugin directory's own requirements.txt, not a guessed path")
 

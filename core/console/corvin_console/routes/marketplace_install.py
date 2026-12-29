@@ -661,6 +661,7 @@ async def list_updates(
     refreshed = False
     if refresh and _bootstrap.marketplace_source_is_managed():
         await asyncio.to_thread(_bootstrap.ensure_marketplace_source, force=True)
+        _mkt.refresh_index()
         refreshed = True
 
     stale: list[Dict[str, Any]] = []

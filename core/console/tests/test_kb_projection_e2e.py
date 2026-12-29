@@ -807,6 +807,8 @@ class KnowledgePluginSyncRouteHonoursTheSandboxGuard(unittest.TestCase):
             raise AssertionError("git must not run against the operator's checkout")
 
         orig_git, orig_cfg = api._git, api.effective_config
+        orig_state = kb_projection.kg_plugin_state
+        kb_projection.kg_plugin_state = lambda _tid: "enabled"     # else the 409 below would be the plugin check's
         api._git = forbidden_git
         api.effective_config = lambda tid: {**orig_cfg(tid), "repo_path": str(sibling)}
         try:
@@ -824,9 +826,11 @@ class KnowledgePluginSyncRouteHonoursTheSandboxGuard(unittest.TestCase):
             r = c.post("/v1/console/plugins/corvin-knowledge/sync", json={"sync_type": "pull"},
                        headers={"X-CSRF-Token": csrf})
             self.assertEqual(r.status_code, 409, r.text)
+            self.assertIn("sandboxed CORVIN_HOME", r.json()["detail"])
             self.assertEqual(calls, [])
         finally:
             api._git, api.effective_config = orig_git, orig_cfg
+            kb_projection.kg_plugin_state = orig_state
             for k, v in saved.items():
                 if v is None:
                     os.environ.pop(k, None)

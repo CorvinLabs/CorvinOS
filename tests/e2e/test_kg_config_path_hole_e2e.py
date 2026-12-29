@@ -100,7 +100,10 @@ class KgConfigPathHoleE2E(unittest.TestCase):
             client, csrf = clients["acme"]
             r = client.post(f"{_URL}/config", json={"consistency_level": "strict"}, headers={"X-CSRF-Token": csrf})
             self.assertIn(r.status_code, (200, 409), r.text)   # 409: no registry record to store it in
-            self.assertEqual(client.post(f"{_URL}/init", headers={"X-CSRF-Token": csrf}).status_code, 200)
+            # without the plugin the route is refused; with it, the shared file is still not this tenant's to write
+            self.assertEqual(client.post(f"{_URL}/init", headers={"X-CSRF-Token": csrf}).status_code, 409)
+            with mock.patch.object(kg.kb_projection, "kg_plugin_state", lambda _t: "enabled"):
+                self.assertEqual(client.post(f"{_URL}/init", headers={"X-CSRF-Token": csrf}).status_code, 200)
             self.assertEqual(client.post(f"{_URL}/cleanup", headers={"X-CSRF-Token": csrf}).status_code, 200)
         self._run(go)
         self.assertEqual(self.cfg.read_bytes(), before, "a foreign tenant changed the operator's file")

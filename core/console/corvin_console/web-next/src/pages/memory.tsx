@@ -40,6 +40,7 @@ import {
 } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { cn } from "@/lib/utils";
+import { askConfirm } from "@/lib/dialogs";
 
 // The caller's OWN tenant memory (ADR A-10): conversation turns indexed from
 // the tenant's chats (PII-redacted), notes added here, and the tenant's memory
@@ -326,9 +327,8 @@ export function MemoryPage() {
                                 disabled={deleteM.isPending}
                                 data-testid="memory-delete-btn"
                                 onClick={() => {
-                                  if (window.confirm("Delete this memory entry? This cannot be undone.")) {
-                                    deleteM.mutate(entryQ.data!.name);
-                                  }
+                                  const { name } = entryQ.data!;
+                                  void askConfirm("Delete this memory entry? This cannot be undone.", { ok: "Delete" }).then((yes) => yes && deleteM.mutate(name));
                                 }}
                               >
                                 {deleteM.isPending ? (

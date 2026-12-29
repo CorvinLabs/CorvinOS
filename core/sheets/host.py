@@ -1,6 +1,7 @@
 """Workbooks of one tenant under ``<tenant_home>/office/sheets/<wb_id>/``, changed only through audited calls."""
 from __future__ import annotations
 
+import datetime
 import importlib
 import importlib.util
 import json
@@ -19,6 +20,7 @@ PLUGIN_ID = "sheets"
 _PACKAGE = "corvin_sheets_plugin"
 _WB_ID = re.compile(r"[0-9a-f]{12}")
 _lock = threading.Lock()
+_computed: dict[tuple, dict] = {}  # the values of the few workbooks that are open
 
 
 class SheetsUnavailable(RuntimeError):
@@ -110,8 +112,17 @@ def load(tenant_id: str, wb_id: str) -> dict:
 def get(tenant_id: str, wb_id: str) -> dict:
     model = engine(tenant_id)
     path = workbook_path(tenant_id, wb_id)
+    # An open page asks every two seconds: an unchanged workbook is computed once (a day, because of TODAY()).
+    key = (str(path), path.stat().st_mtime_ns, datetime.date.today(), id(model))
     workbook = model.load(path)
-    return {**model.view(workbook), **model.stats(workbook), "warnings": model.warnings(workbook),
+    values = _computed.get(key)
+    if values is None:
+        values = model.calculate(workbook)
+        with _lock:
+            for old in [k for k in _computed if k[0] == key[0]] + list(_computed)[:-7]:
+                _computed.pop(old, None)
+            _computed[key] = values
+    return {**model.view(workbook, values), **model.stats(workbook), "warnings": model.warnings(workbook, values),
             "can_undo": any(path.with_name("history").glob("*.json")),
             "can_redo": any(path.with_name("redo").glob("*.json"))}
 

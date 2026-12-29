@@ -2,6 +2,22 @@
 
 ## [Unreleased]
 
+### Fixed — CorvinTV: findings of an adversarial review (2026-12-29)
+- **A video that never started no longer blocks new ones.** An open job that no process produces is closed when the limit is reached, and can be cancelled and deleted.
+- **Without a working Chromium a video is refused at once (503)** with the way to install it, instead of failing after it was accepted.
+- **Two project videos with the same name keep both** (`<name>-2`), and a revision is filed into the project of its base video.
+- **The CorvinTV channel list asks the workspace's egress policy** before it contacts `www.youtube.com`; refused, the answer is `unavailable_by_policy`.
+- PDF attachments can be read on macOS, which has no `ulimit -v`.
+
+### Fixed — review of the preinstalled plugins (2026-12-29)
+- Voice: one speaking order everywhere - OpenAI, then Edge, then Piper - in the console, VS Code, the voice call, CorvinTV, Slides and the bridges. Before, a bridge with `tts_provider: openai` skipped Edge, and an OpenAI key without `gpt-4o-mini-tts` let Edge speak first. To keep speech on this machine, pin `piper` or set `CORVIN_TTS_LOCAL_ONLY=1`.
+- Preinstalled plugins survive an update of CorvinOS: missing Python packages are installed again at start, outdated plugins are upgraded, a failed step is repeated, and what you switched off stays off.
+- A project title can no longer break or inject code into the files of a new project.
+- Office pages: nothing typed is lost, reordered or sent into the wrong field while the agent works on the same file; failed saves keep the text; large spreadsheets stay fast and show every row; copying formulas moves their references.
+- Questions (rename, delete, reason) are asked inside the page, so they also work in VS Code windows.
+- Sidebar: Tasks, Projects and Storage are under "Workspace", as in VS Code.
+- Storage: Paint's Delete goes to the trash, long names keep their type, copies carry no undo history, a damaged index is kept. The agent tools read work files only. GDPR erasure reads split and UTF-16 texts and names files it cannot search. Backups include drawings.
+
 ### Added — office suite: Sheets and one shared Storage (2026-12-29)
 - New standard plugin `sheets` (formulas, charts, `.xlsx`, CSV; agent tool `assistant.sheet`), installed and enabled on every installation. New "Storage" page: every document, spreadsheet, presentation, drawing and file, with folders, search and trash. Documents, Sheets, Slides and Paint use the content of each other. Details: `docs/claude-ref/office-suite.md`.
 

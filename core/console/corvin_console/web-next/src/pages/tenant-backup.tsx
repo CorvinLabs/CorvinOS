@@ -28,6 +28,7 @@ import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
 import { useAuth } from "@/lib/auth";
 import { api } from "@/lib/api";
+import { askConfirm } from "@/lib/dialogs";
 
 interface BackupInfo {
   at: string;
@@ -179,7 +180,7 @@ export function TenantBackupPage() {
   }
 
   async function handleRestart() {
-    if (!window.confirm("Restart the Corvin service now? Open connections will be cut.")) return;
+    if (!(await askConfirm("Restart the Corvin service now? Open connections will be cut.", { ok: "Restart" }))) return;
     setRestarting(true);
     setRestartError(null);
     try {

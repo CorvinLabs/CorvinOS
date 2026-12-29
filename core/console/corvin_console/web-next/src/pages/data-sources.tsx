@@ -47,6 +47,7 @@ import {
   type HttpAdapter,
 } from "@/lib/api";
 import { isAdapterAllowed } from "@/components/license-gate";
+import { askConfirm } from "@/lib/dialogs";
 
 // ── BYOK encryption (RSA-OAEP-SHA256, same pattern as api-keys page) ─────
 
@@ -1207,7 +1208,7 @@ function HttpAdapterCard({ adapter, csrf }: { adapter: HttpAdapter; csrf: string
               <span className="ml-1">Ping</span>
             </Button>
             <Button variant="ghost" size="icon" className="h-8 w-8 text-destructive hover:text-destructive" data-testid={`remove-http-adapter-${adapter.adapter_id}`}
-              onClick={() => { if (confirm(`Remove HTTP bridge "${adapter.display_name}"?`)) removeMut.mutate(); }} disabled={removeMut.isPending}>
+              onClick={() => { void askConfirm(`Remove HTTP bridge "${adapter.display_name}"?`, { ok: "Remove" }).then((yes) => yes && removeMut.mutate()); }} disabled={removeMut.isPending}>
               {removeMut.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Trash2 className="h-4 w-4" />}
             </Button>
           </div>
@@ -1426,9 +1427,7 @@ export function DataSourcesPage() {
                   className="h-8 w-8 text-destructive hover:text-destructive"
                   onClick={(e) => {
                     e.stopPropagation();
-                    if (confirm(`Remove connection "${conn.name}"? Vault credentials are not deleted.`)) {
-                      deleteMut.mutate(conn.name);
-                    }
+                    void askConfirm(`Remove connection "${conn.name}"? Vault credentials are not deleted.`, { ok: "Remove" }).then((yes) => yes && deleteMut.mutate(conn.name));
                   }}
                 >
                   <Trash2 className="h-4 w-4" />

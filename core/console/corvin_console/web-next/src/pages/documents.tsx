@@ -11,16 +11,19 @@ import {
   AlignCenter, AlignJustify, AlignLeft, AlignRight, ArrowDown, ArrowUp, Bold, Copy, Download, Eye, Italic, Link2,
   Loader2, Pencil, Redo2, Trash2, Underline, Undo2,
 } from "lucide-react";
-import { CanvasPane } from "@/components/chat/CanvasPane";
+import { CanvasPane, settleCanvas } from "@/components/chat/CanvasPane";
 import { PanelChat, readPref, storePref } from "@/components/chat/PanelChat";
 import { BlockView, Editor, TableEditor, textStyle } from "@/components/documents/BlockView";
 import { FilePicker, type Picked } from "@/components/office/FilePicker";
+import { LiveInput } from "@/components/office/LiveInput";
 import * as office from "@/lib/api/office";
 import { isEmbedded } from "@/components/layout";
 import { Button } from "@/components/ui/button";
 import { useAuth } from "@/lib/auth";
 import { getOpenCanvasContext, setOpenDocumentContext } from "@/lib/canvas-context";
 import * as docs from "@/lib/api/documents";
+import { askConfirm } from "@/lib/dialogs";
+import { newer, useOpenFile, useSaver } from "@/lib/use-office-file";
 import { cn } from "@/lib/utils";
 
 const DOC_KEY = "corvin.documents.doc";
@@ -41,17 +44,39 @@ interface Draft {
 }
 
 const editableText = (b: docs.Block) => (b.type === "list" ? (b.items ?? []).join("\n") : b.text ?? "");
+/** Changes the server has not confirmed yet, shown at once so that fast typing keeps its order. */
+type Pending = { key: string; id: string } & (
+  | { kind: "add"; after: string | null; block: docs.Block } | { kind: "update"; fields: Partial<docs.Block> } | { kind: "remove" });
+
+export function withPending(blocks: docs.Block[], pending: Pending[]): docs.Block[] {
+  let out = blocks;
+  for (const p of pending) {
+    const at = out.findIndex((b) => b.block_id === p.id);
+    if (p.kind === "add") {
+      if (at >= 0) continue;
+      const before = out.findIndex((b) => b.block_id === p.after);
+      out = [...out];
+      out.splice(before < 0 ? out.length : before + 1, 0, p.block);
+    } else if (at >= 0) {
+      out = p.kind === "remove" ? out.filter((b) => b.block_id !== p.id) : out.map((b, i) => (i === at ? { ...b, ...p.fields } : b));
+    }
+  }
+  return out;
+}
+
 const isTextual = (b: docs.Block) => ["heading", "paragraph", "code", "list"].includes(b.type);
 
 export function DocumentsPage() {
   const { session } = useAuth();
   const csrf = session?.csrf_token ?? "";
   const qc = useQueryClient();
-  const [docId, setDocId] = React.useState<string | null>(() => new URLSearchParams(window.location.search).get("doc") ?? readPref(DOC_KEY));
   const [selected, setSelected] = React.useState<string | null>(null);
   const [draft, setDraft] = React.useState<Draft | null>(null);
-  const [busy, setBusy] = React.useState<string | null>(null);
-  const [error, setError] = React.useState<string | null>(null);
+  const [pending, setPending] = React.useState<Pending[]>([]);
+  /** The agent rewrote the text somebody was changing: both are kept until the person has chosen. */
+  const [conflict, setConflict] = React.useState<Draft | null>(null);
+  /** Typed texts that could not be saved. */
+  const [unsaved, setUnsaved] = React.useState<Draft[]>([]);
   const [report, setReport] = React.useState<string[] | null>(null);
   const [newTitle, setNewTitle] = React.useState("");
   const [template, setTemplate] = React.useState("blank");
@@ -64,30 +89,34 @@ export function DocumentsPage() {
   const [chatOpen, setChatOpen] = React.useState(() => readPref(OPEN_KEY) !== "0");
   const [composerSlot, setComposerSlot] = React.useState<HTMLDivElement | null>(null);
   const editor = React.useRef<HTMLTextAreaElement>(null);
+  const insertAfter = React.useRef<string | null>(null);
+  const [note, setNote] = React.useState<string | null>(null);
   const [picking, setPicking] = React.useState<"insert" | "open" | null>(null);
 
   const list = useQuery({ queryKey: ["documents", "list"], queryFn: docs.listDocuments, refetchInterval: 5000 });
+  const known = React.useMemo(() => (list.isFetchedAfterMount && list.data ? list.data.documents.map((d) => d.doc_id) : null),
+    [list.data, list.isFetchedAfterMount]);
+  const [missing, setMissing] = React.useState<unknown>(null);
+  const [docId, openDoc] = useOpenFile("doc", DOC_KEY, known, missing);
+  const keyOf = (id: string) => ["documents", "doc", id];
   const query = useQuery({
-    queryKey: ["documents", "doc", docId], queryFn: () => docs.getDocument(docId!), enabled: !!docId,
-    refetchInterval: 2000,
+    queryKey: keyOf(docId ?? ""), enabled: !!docId, refetchInterval: 2000,
+    queryFn: async () => newer(qc.getQueryData<docs.Doc>(keyOf(docId!)), await docs.getDocument(docId!)),
   });
-  const doc = docId ? query.data : undefined;
+  React.useEffect(() => setMissing(query.error), [query.error]);
+  const stored = docId ? query.data : undefined;
+  const doc = React.useMemo(() => stored && { ...stored, blocks: withPending(stored.blocks, pending) }, [stored, pending]);
   const block = doc?.blocks.find((b) => b.block_id === selected);
+  const { run, busy, error, setError } = useSaver<docs.Doc>((d) => keyOf(d.doc_id), ["documents", "list"]);
 
-  const openDoc = (id: string | null) => {
-    storePref(DOC_KEY, id ?? "");
-    setDocId(id || null);
+  React.useEffect(() => {
     setSelected(null);
     setDraft(null);
     setPreview(null);
-  };
-
-  // A remembered document that no longer exists, or none chosen yet: open the newest.
-  React.useEffect(() => {
-    const all = list.data?.documents;
-    if (all && !all.some((d) => d.doc_id === docId)) openDoc(all[0]?.doc_id ?? null);
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- only when the list changes
-  }, [list.data]);
+    setPending([]);
+    setConflict(null);
+    setUnsaved([]);
+  }, [docId]);
 
   React.useEffect(() => {
     setOpenDocumentContext(doc ? { docId: doc.doc_id, version: doc.version, blockId: selected } : null);
@@ -96,56 +125,53 @@ export function DocumentsPage() {
 
   React.useEffect(() => () => { if (preview) URL.revokeObjectURL(preview); }, [preview]);
 
-  const run = async (label: string, work: () => Promise<docs.Doc | void>) => {
-    setBusy(label);
-    setError(null);
-    try {
-      const next = await work();
-      if (next) qc.setQueryData(["documents", "doc", next.doc_id], next);
-      await qc.invalidateQueries({ queryKey: ["documents", "list"] });
-      return next || undefined;
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-      return undefined;
-    } finally {
-      setBusy(null);
-    }
-  };
-  // Changes are sent one after the other: leaving a text and pressing a button are two of them.
-  const queue = React.useRef<Promise<unknown>>(Promise.resolve());
   const apply = (...ops: docs.DocOp[]) => {
-    const id = doc!.doc_id;
-    const next = queue.current.then(() => run("Saving", () => docs.applyOps(id, ops, doc!.version, csrf)));
-    queue.current = next;
-    return next;
+    const { doc_id, version } = stored!;
+    return run("Saving", () => docs.applyOps(doc_id, ops, version, csrf));
+  };
+  /** Saves one typed text: visible at once, kept for another try when the server refuses it. */
+  const send = (p: Pending, op: docs.DocOp, d: Draft) => {
+    setPending((all) => [...all, p]);
+    void apply(op).then((ok) => {
+      setPending((all) => all.filter((x) => x.key !== p.key));
+      if (ok === undefined) setUnsaved((all) => [...all, { ...d, key: newBlockId() }]);
+    });
   };
 
-  /** Save what was typed. An emptied block goes away; an empty new one never existed. */
+  /** Save what was typed. An emptied block goes away; an empty new one never existed. Returns the block's id. */
   const saved = React.useRef(new Set<string>());
-  const commit = (d: Draft | null = draft) => {
-    if (!d || !doc || saved.current.has(d.key)) return;
+  const commit = (d: Draft | null = draft, force = false): string | null => {
+    if (!d || !doc) return null;
+    if (saved.current.has(d.key)) return d.blockId;
     saved.current.add(d.key);
     setDraft(null);
+    if (d.text === d.original) return d.blockId;
     const current = doc.blocks.find((b) => b.block_id === d.blockId);
-    if (d.text === d.original && current) return;
-    const items = d.text.split("\n").filter((line) => line.trim());
     if (!current) {
-      if (!d.text.trim()) return;
+      if (!d.text.trim()) return null;
       const id = d.blockId ?? newBlockId();
-      // Shown at once, so the next paragraph has its place before the server has answered.
-      const blocks = [...doc.blocks];
-      const at = blocks.findIndex((b) => b.block_id === d.after);
-      blocks.splice(at < 0 ? blocks.length : at + 1, 0, { block_id: id, type: "paragraph", text: d.text, added_by: "user" });
-      void qc.cancelQueries({ queryKey: ["documents", "doc", doc.doc_id] });
-      qc.setQueryData(["documents", "doc", doc.doc_id], { ...doc, blocks });
-      void apply({ op: "add_block", block_id: id, after: at < 0 ? undefined : d.after,
-        block: { type: "paragraph", text: d.text } });
-    } else if (!d.text.trim() && current.type !== "heading") {
-      void apply({ op: "remove_block", block_id: current.block_id });
-    } else {
-      void apply({ op: "update_block", block_id: current.block_id,
-        fields: current.type === "list" ? { items } : { text: d.text } });
+      const after = doc.blocks.some((b) => b.block_id === d.after) ? d.after : null;
+      send({ key: d.key, id, kind: "add", after, block: { block_id: id, type: "paragraph", text: d.text, added_by: "user" } },
+        { op: "add_block", block_id: id, after: after ?? undefined, block: { type: "paragraph", text: d.text } }, { ...d, blockId: id });
+      return id;
     }
+    if (!force && editableText(current) !== d.original) {
+      setConflict({ ...d, key: newBlockId() });
+      return d.blockId;
+    }
+    const id = current.block_id;
+    if (!d.text.trim() && current.type !== "heading") {
+      send({ key: d.key, id, kind: "remove" }, { op: "remove_block", block_id: id }, d);
+    } else {
+      const fields = current.type === "list" ? { items: d.text.split("\n").filter((line) => line.trim()) } : { text: d.text };
+      send({ key: d.key, id, kind: "update", fields }, { op: "update_block", block_id: id, fields }, d);
+    }
+    return id;
+  };
+  /** Ends typing; where something inserted now belongs: after the text just written, else after the chosen block. */
+  const place = (): string | null => {
+    const d = draft;
+    return commit() ?? d?.after ?? selected;
   };
 
   const edit = (b: docs.Block) => {
@@ -159,9 +185,10 @@ export function DocumentsPage() {
     setSelected(null);
     setDraft({ key: newBlockId(), blockId: null, after, text: "", original: "" });
   };
+  const leave = () => { const id = commit(); if (id && !selected) setSelected(id); };
 
   const onKey = (e: React.KeyboardEvent<HTMLTextAreaElement>, b: docs.Block | undefined) => {
-    if (!draft) return;
+    if (!draft || e.nativeEvent.isComposing) return; // Enter ends a word of an input method, not the paragraph
     const mod = e.ctrlKey || e.metaKey;
     const mark = mod && { b: "**", i: "*", u: "__" }[e.key.toLowerCase()];
     if (mark) {
@@ -198,25 +225,24 @@ export function DocumentsPage() {
 
   const addBlock = (value: Record<string, unknown>) => {
     const id = newBlockId();
-    commit();
+    const after = place();
     setSelected(id);
-    void apply({ op: "add_block", block_id: id, after: block?.block_id, block: value });
+    void apply({ op: "add_block", block_id: id, after: after ?? undefined, block: value });
   };
 
-  const kind = !block ? "" : block.type === "heading" ? `h${block.level}` : block.type === "list"
+  const kind = !block ? (draft ? "p" : "") : block.type === "heading" ? `h${block.level}` : block.type === "list"
     ? (block.ordered ? "ol" : "ul") : block.style === "quote" ? "quote" : block.type === "paragraph" ? "p" : "";
   const setKind = (value: string) => {
-    if (!block) return;
+    const id = draft ? commit() : block?.block_id;
+    if (!id) return;
+    setSelected(id);
     const target: Record<string, unknown> = value.startsWith("h") ? { type: "heading", level: Number(value[1]) }
       : value === "ul" || value === "ol" ? { type: "list", ordered: value === "ol" }
       : { type: "paragraph", style: value === "quote" ? "quote" : "normal" };
-    setDraft(null);
-    commit();
-    void apply({ op: "convert_block", block_id: block.block_id, ...target });
+    void apply({ op: "convert_block", block_id: id, ...target });
   };
 
   const openPaint = async (blockId: string | null, after: string | null) => {
-    commit();
     try {
       const { owner_ref } = await docs.openDrawing(doc!.doc_id, blockId, csrf);
       setDrawing({ ownerRef: owner_ref, blockId, after });
@@ -225,17 +251,20 @@ export function DocumentsPage() {
     }
   };
   const takeDrawing = async () => {
+    if (!drawing || !stored) return;
+    if (!(await settleCanvas())) { setError("The drawing could not be saved completely; try again."); return; }
     const canvas = getOpenCanvasContext();
-    if (!canvas || !drawing || !doc) return;
+    if (!canvas) { setError("Draw something first."); return; }
     const next = await run("Taking over the drawing", () =>
-      docs.putDrawing(doc.doc_id, drawing.ownerRef, canvas.canvasId, drawing.blockId, drawing.after, csrf));
+      docs.putDrawing(stored.doc_id, drawing.ownerRef, canvas.canvasId, drawing.blockId, drawing.after, csrf));
     if (next) setDrawing(null);
   };
 
   const create = async () => {
+    commit();
     const title = newTitle.trim() || "Untitled document";
     const next = await run("Creating", () => docs.createDocument(title, template, lang, csrf));
-    if (next) {
+    if (next && next !== true) {
       setNewTitle("");
       openDoc(next.doc_id);
     }
@@ -244,35 +273,33 @@ export function DocumentsPage() {
   const fromStorage = (p: Picked) => {
     const mode = picking;
     setPicking(null);
-    commit();
+    const after = insertAfter.current;
     void run(mode === "open" ? "Opening" : "Inserting", async () => {
-      await queue.current;
       if (mode === "open") {
         const made = await office.openIn(p.item.id, "documents", csrf);
         openDoc(made.id);
         setReport(made.report ?? null);
         return;
       }
-      await office.insert({
-        source: p.item.id, target: `doc:${doc!.doc_id}`, sheet: p.sheet, range: p.range, chart_id: p.chartId,
-        as_picture: p.asPicture, after: block?.block_id,
+      const done = await office.insert({
+        source: p.item.id, target: `doc:${stored!.doc_id}`, sheet: p.sheet, range: p.range, chart_id: p.chartId,
+        as_picture: p.asPicture, after: after ?? undefined,
       }, csrf);
-      return docs.getDocument(doc!.doc_id);
+      setNote(done.note ?? null);
+      return docs.getDocument(stored!.doc_id);
     });
   };
   const linked = doc?.blocks.some((b) => !!b.source) ?? false;
   const refreshLinks = () => void run("Reading the linked ranges", async () => {
-    await queue.current;
     await office.refreshDocument(doc!.doc_id, csrf);
     return docs.getDocument(doc!.doc_id);
   });
 
   const togglePreview = () => {
     commit();
-    if (preview) return setPreview(null);
+    if (preview) { setPreview(null); return; }
     void run("Making the preview", async () => {
-      await queue.current;
-      setPreview(URL.createObjectURL(await docs.fetchExport(doc!.doc_id, "pdf")));
+        setPreview(URL.createObjectURL(await docs.fetchExport(doc!.doc_id, "pdf")));
     });
   };
 
@@ -290,7 +317,7 @@ export function DocumentsPage() {
       <Editor key={draft!.key} ref={editor} aria-label={b ? "Block text" : "New paragraph"} value={draft!.text}
         placeholder={b?.type === "list" ? "One item per line; two spaces in front indent it" : "Write…"}
         onChange={(e) => setDraft({ ...draft!, text: e.target.value })}
-        onBlur={() => commit()} onKeyDown={(e) => onKey(e, b)} />
+        onBlur={leave} onKeyDown={(e) => onKey(e, b)} />
     </div>
   );
   /** Buttons that act on the text being typed must not take the focus away from it. */
@@ -327,7 +354,7 @@ export function DocumentsPage() {
                 e.target.value = "";
                 if (file) {
                   void run("Opening", () => docs.importDocument(file, csrf)).then((next) => {
-                    if (next) {
+                    if (next && next !== true) {
                       openDoc(next.doc_id);
                       setReport(next.report ?? []);
                     }
@@ -335,7 +362,7 @@ export function DocumentsPage() {
                 }
               }} />
           </label>
-          <button className={cn(field, "hover:border-accent")} onClick={() => setPicking("open")}>Open from Storage…</button>
+          <button className={cn(field, "hover:border-accent")} onClick={() => { commit(); setPicking("open"); }}>Open from Storage…</button>
           <span className="flex-1" />
           {busy &&<span className="flex items-center gap-1 text-xs text-muted-foreground"><Loader2 className="h-3.5 w-3.5 animate-spin" />{busy}</span>}
           {doc && (
@@ -346,14 +373,15 @@ export function DocumentsPage() {
                 {preview ? <><Pencil className="mr-1 h-3.5 w-3.5" />Edit</> : <><Eye className="mr-1 h-3.5 w-3.5" />Print preview</>}
               </Button>
               <Button size="sm" variant="ghost" className="h-7 px-2 text-xs" onClick={() => {
-                if (window.confirm(`Delete "${doc.title}" for good?`)) {
-                  void run("Deleting", async () => { await docs.deleteDocument(doc.doc_id, csrf); openDoc(null); });
-                }
+                void askConfirm(`Move "${doc.title}" to the trash?`, { detail: "You can restore it from Storage.", ok: "Move to trash" }).then((yes) => yes && run("Deleting", async () => {
+                  await docs.deleteDocument(doc.doc_id, csrf);
+                  openDoc(known?.find((id) => id !== doc.doc_id) ?? null);
+                }));
               }}><Trash2 className="mr-1 h-3.5 w-3.5" />Delete</Button>
               {(["docx", "pdf", "md"] as const).map((format) => (
                 <Button key={format} size="sm" variant={format === "docx" ? "accent" : "ghost"} className="h-7 px-2 text-xs"
                   disabled={format === "pdf" && !doc.pdf_available}
-                  onClick={() => { commit(); void run("Exporting", async () => { await queue.current; await docs.download(doc.doc_id, doc.title, format); }); }}>
+                  onClick={() => { commit(); void run("Exporting", async () => { await docs.download(doc.doc_id, doc.title, format); }); }}>
                   <Download className="mr-1 h-3.5 w-3.5" />.{format}
                 </Button>
               ))}
@@ -365,6 +393,31 @@ export function DocumentsPage() {
           <p role="alert" className="border-b border-border px-3 py-1 text-xs text-destructive">
             {error ?? ((query.error ?? list.error) as Error).message}
           </p>
+        )}
+        {conflict && doc && (
+          <div role="alert" className="flex flex-wrap items-center gap-2 border-b border-border bg-amber-500/10 px-3 py-1 text-xs">
+            <span className="min-w-0 flex-1 truncate">The agent changed this text while you were writing. Yours: “{conflict.text}”</span>
+            <button className={field} onClick={() => { commit(conflict, true); setConflict(null); }}>Use my text</button>
+            <button className={field} onClick={() => setConflict(null)}>Keep the agent’s</button>
+          </div>
+        )}
+        {unsaved.length > 0 && (
+          <div role="alert" className="flex flex-wrap items-center gap-2 border-b border-border bg-destructive/10 px-3 py-1 text-xs">
+            <span className="min-w-0 flex-1 truncate">Not saved: “{unsaved[0].text}”</span>
+            <button className={field} onClick={() => {
+              const d = unsaved[0];
+              setUnsaved((all) => all.slice(1));
+              commit();
+              commit(d, true);
+            }}>Save again</button>
+            <button className={field} onClick={() => setUnsaved((all) => all.slice(1))}>Discard</button>
+          </div>
+        )}
+        {note && (
+          <div role="status" className="flex items-center gap-2 border-b border-border px-3 py-1 text-xs">
+            <span className="flex-1">Inserted; {note}.</span>
+            <button className={field} onClick={() => setNote(null)}>Dismiss</button>
+          </div>
         )}
         {report && (
           <div role="status" className="flex items-start gap-2 border-b border-border px-3 py-1 text-xs">
@@ -382,18 +435,20 @@ export function DocumentsPage() {
           </p>
         ) : preview ? (
           <>
-            <a href={preview} target="_blank" rel="noreferrer" className="px-3 py-1 text-xs underline">
-              Open the preview in a new tab
-            </a>
+            {!isEmbedded() && (
+              <a href={preview} target="_blank" rel="noreferrer" className="px-3 py-1 text-xs underline">
+                Open the preview in a new tab
+              </a>
+            )}
             <iframe title="Print preview" src={preview} className="min-h-0 w-full flex-1 bg-white" />
           </>
         ) : (
           <>
             <div className="flex flex-wrap items-center gap-1.5 border-b border-border px-3 py-1.5" role="toolbar" aria-label="Formatting">
-              <button className={icon} title="Undo" aria-label="Undo" disabled={!doc.can_undo} onMouseDown={keep}
-                onClick={() => { setDraft(null); void run("Undoing", () => docs.undo(doc.doc_id, csrf)); }}><Undo2 className="h-3.5 w-3.5" /></button>
+              <button className={icon} title="Undo" aria-label="Undo" disabled={!doc.can_undo && !(draft && draft.text !== draft.original)} onMouseDown={keep}
+                onClick={() => { commit(); void run("Undoing", () => docs.undo(doc.doc_id, csrf)); }}><Undo2 className="h-3.5 w-3.5" /></button>
               <button className={icon} title="Redo" aria-label="Redo" disabled={!doc.can_redo} onMouseDown={keep}
-                onClick={() => { setDraft(null); void run("Redoing", () => docs.redo(doc.doc_id, csrf)); }}><Redo2 className="h-3.5 w-3.5" /></button>
+                onClick={() => { commit(); void run("Redoing", () => docs.redo(doc.doc_id, csrf)); }}><Redo2 className="h-3.5 w-3.5" /></button>
               <select aria-label="Paragraph style" className={field} value={kind} disabled={!kind} onChange={(e) => setKind(e.target.value)}>
                 {!kind && <option value="">Style</option>}
                 <option value="p">Text</option><option value="h1">Heading 1</option><option value="h2">Heading 2</option>
@@ -419,7 +474,7 @@ export function DocumentsPage() {
                 else if (what === "table") addBlock({ type: "table", header: true, rows: [["Column 1", "Column 2"], ["", ""]] });
                 else if (what === "code") addBlock({ type: "code", text: "code" });
                 else if (what === "page_break" || what === "toc") addBlock({ type: what });
-                else if (what === "drawing") void openPaint(null, block?.block_id ?? null);
+                else if (what === "drawing") void openPaint(null, place());
               }}>
                 <option value="" disabled>Insert…</option>
                 <option value="h">Heading</option><option value="ul">Bulleted list</option><option value="ol">Numbered list</option>
@@ -432,11 +487,14 @@ export function DocumentsPage() {
                   onChange={(e) => {
                     const file = e.target.files?.[0];
                     e.target.value = "";
-                    if (file) void run("Adding picture", () => docs.uploadImage(doc.doc_id, file, block?.block_id ?? null, csrf));
+                    if (file) {
+                      const after = place();
+                      void run("Adding picture", () => docs.uploadImage(doc.doc_id, file, after, csrf));
+                    }
                   }} />
               </label>
               <button className={cn(field, "hover:border-accent")} title="Spreadsheet ranges and charts, drawings and pictures"
-                onClick={() => { commit(); setPicking("insert"); }}>From Storage…</button>
+                onClick={() => { insertAfter.current = place(); setPicking("insert"); }}>From Storage…</button>
               {linked && (
                 <button className={cn(field, "hover:border-accent")} title="Read the linked tables again from their spreadsheets"
                   onClick={refreshLinks}>Refresh linked tables</button>
@@ -459,20 +517,20 @@ export function DocumentsPage() {
                 </span>
               )}
               {block && (block.type === "image" || block.type === "drawing") && (
-                <span key={`${block.block_id}:${doc.version}`} className="flex items-center gap-1 text-xs">
+                <span key={block.block_id} className="flex items-center gap-1 text-xs">
                   <label>Width (mm){" "}
-                    <input type="number" aria-label="Picture width" className={cn(field, "w-20")} min={10} max={400} defaultValue={Math.round(block.width_mm ?? 120)}
-                      onBlur={(e) => { const w = Number(e.target.value); if (w >= 10 && w <= 400 && w !== Math.round(block.width_mm ?? 120)) void apply({ op: "update_block", block_id: block.block_id, fields: { width_mm: w } }); }} />
+                    <LiveInput type="number" aria-label="Picture width" className={cn(field, "w-20")} min={10} max={400} value={String(Math.round(block.width_mm ?? 120))}
+                      onSave={(text) => { const w = Number(text); if (w >= 10 && w <= 400) return apply({ op: "update_block", block_id: block.block_id, fields: { width_mm: w } }); }} />
                   </label>
-                  <input aria-label="Caption" placeholder="Caption" className={field} defaultValue={block.caption ?? ""}
-                    onBlur={(e) => e.target.value !== (block.caption ?? "") && void apply({ op: "update_block", block_id: block.block_id, fields: { caption: e.target.value } })} />
+                  <LiveInput aria-label="Caption" placeholder="Caption" className={field} value={block.caption ?? ""}
+                    onSave={(caption) => apply({ op: "update_block", block_id: block.block_id, fields: { caption } })} />
                   {block.type === "drawing" && <button className={field} onClick={() => void openPaint(block.block_id, null)}>Edit in Paint</button>}
                 </span>
               )}
             </div>
 
             {panel === "layout" && settings && (
-              <div key={doc.version} className="flex flex-wrap items-center gap-2 border-b border-border px-3 py-1.5 text-xs">
+              <div className="flex flex-wrap items-center gap-2 border-b border-border px-3 py-1.5 text-xs">
                 <select aria-label="Page size" className={field} value={settings.page} onChange={(e) => set({ page: e.target.value as docs.Settings["page"] })}>
                   <option>A4</option><option>Letter</option>
                 </select>
@@ -485,10 +543,10 @@ export function DocumentsPage() {
                 <select aria-label="Theme" className={field} value={settings.theme} onChange={(e) => set({ theme: e.target.value as docs.Settings["theme"] })}>
                   {Object.entries(docs.THEMES).map(([v, t]) => <option key={v} value={v}>{t.label}</option>)}
                 </select>
-                <input aria-label="Header text" placeholder="Header" className={field} defaultValue={settings.header} maxLength={300}
-                  onBlur={(e) => e.target.value !== settings.header && set({ header: e.target.value })} />
-                <input aria-label="Footer text" placeholder="Footer" className={field} defaultValue={settings.footer} maxLength={300}
-                  onBlur={(e) => e.target.value !== settings.footer && set({ footer: e.target.value })} />
+                <LiveInput aria-label="Header text" placeholder="Header" className={field} value={settings.header} maxLength={300}
+                  onSave={(header) => apply({ op: "set_settings", settings: { header } })} />
+                <LiveInput aria-label="Footer text" placeholder="Footer" className={field} value={settings.footer} maxLength={300}
+                  onSave={(footer) => apply({ op: "set_settings", settings: { footer } })} />
                 <label><input type="checkbox" checked={settings.page_numbers} onChange={(e) => set({ page_numbers: e.target.checked })} /> Page numbers</label>
               </div>
             )}
@@ -526,7 +584,7 @@ export function DocumentsPage() {
                         onClick={() => draft?.blockId !== b.block_id && edit(b)}>
                         {draft?.blockId === b.block_id ? draftEditor(b)
                           : b.type === "table" && b.block_id === selected
-                            ? <TableEditor key={doc.version} block={b} onChange={(fields) => void apply({ op: "update_block", block_id: b.block_id, fields })} />
+                            ? <TableEditor block={b} onChange={(fields) => void apply({ op: "update_block", block_id: b.block_id, fields })} />
                             : <BlockView block={b} docId={doc.doc_id} blocks={doc.blocks} look={look} />}
                       </div>
                       {draft && !doc.blocks.some((x) => x.block_id === draft.blockId) && draft.after === b.block_id && draftEditor(undefined)}
@@ -561,7 +619,8 @@ export function DocumentsPage() {
         {drawing && session && (
           <div role="dialog" aria-label="Drawing" className="absolute inset-0 z-40 flex flex-col bg-background">
             <div className="flex items-center gap-2 border-b border-border px-3 py-2 text-xs">
-              <span className="flex-1">Draw here, or ask the agent to draw. The picture is taken into the document.</span>
+              <span className="flex-1">Draw here, or ask the agent to draw. The picture is taken into the document.
+                {error && <span role="alert" className="ml-2 text-destructive">{error}</span>}</span>
               <Button size="sm" variant="accent" className="h-7 px-2 text-xs" onClick={() => void takeDrawing()}>
                 {drawing.blockId ? "Update drawing" : "Insert into document"}
               </Button>

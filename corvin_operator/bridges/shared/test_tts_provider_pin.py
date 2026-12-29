@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """test_tts_provider_pin.py — ADR-0883: the bridge adapter honours the TTS
-provider pin, and a pinned cloud provider never falls back to the OTHER cloud.
+provider pin, and every surface goes down the same order: OpenAI, Edge, Piper.
 
 Background (2026-09-18): say.py and the console honoured
 ``CORVIN_TTS_PROVIDER`` / ``profile.tts_provider``; ``adapter.py`` — the one
@@ -10,8 +10,8 @@ OpenAI key in ``service.env`` and a reboot loaded it, every voice summary
 silently shipped to Microsoft edge-tts for a full day while
 ``docs/bridge-setup.md`` claimed the pin worked on this path.
 
-Variant A (operator decision): pin ``openai`` → OpenAI, else LOCAL Piper,
-else text-only. edge-tts is never attempted under an ``openai`` pin.
+A pin names where the order starts (operator decision 2026-12-29; until then an
+``openai`` pin skipped Edge here, while the console did not).
 
 These tests drive the real ``synthesize_voice_note`` orchestrator with the
 three provider tiers mocked — the orchestration is the unit under test.
@@ -68,12 +68,12 @@ def test_auto_chain_matches_say_py() -> None:
     "pin, expected",
     [
         (None, ("openai", "edge", "piper")),
-        ("openai", ("openai", "piper")),
+        ("openai", ("openai", "edge", "piper")),
         ("edge", ("edge", "piper")),
         ("piper", ("piper",)),
     ],
 )
-def test_chain_for_pin_never_crosses_clouds(pin, expected) -> None:
+def test_a_pin_starts_the_one_order_at_its_provider(pin, expected) -> None:
     assert adapter._tts_chain_for(pin) == expected
 
 
@@ -113,8 +113,17 @@ def test_no_profile_module_means_auto() -> None:
 # ── orchestration through the real synthesize_voice_note ───────────────
 
 
-def test_openai_pin_skips_edge_and_uses_local_piper() -> None:
-    """The load-bearing Variant-A assertion: OpenAI fails → Piper, edge NEVER called."""
+def test_openai_pin_falls_back_to_edge_and_then_piper() -> None:
+    calls: list[str] = []
+    with mock.patch.object(adapter, "_voice_profile", _profile_with("openai")), \
+         mock.patch.object(adapter, "_try_openai_tts", side_effect=lambda *a: calls.append("openai")), \
+         mock.patch.object(adapter, "_try_edge_tts", side_effect=lambda *a: calls.append("edge")), \
+         mock.patch.object(adapter, "_try_piper_tts", side_effect=lambda *a: calls.append("piper") or FAKE_OGG):
+        assert adapter.synthesize_voice_note("Hallo.", lang="de") == FAKE_OGG
+    assert calls == ["openai", "edge", "piper"]
+
+
+def test_openai_pin_uses_edge_before_piper() -> None:
     with mock.patch.object(adapter, "_voice_profile", _profile_with("openai")), \
          mock.patch.object(adapter, "_try_openai_tts", return_value=None) as m_openai, \
          mock.patch.object(adapter, "_try_edge_tts", return_value=FAKE_OGG) as m_edge, \
@@ -122,8 +131,8 @@ def test_openai_pin_skips_edge_and_uses_local_piper() -> None:
         result = adapter.synthesize_voice_note("Hallo.", lang="de")
     assert result == FAKE_OGG
     m_openai.assert_called_once()
-    m_edge.assert_not_called()
-    m_piper.assert_called_once()
+    m_edge.assert_called_once()
+    m_piper.assert_not_called()
     assert adapter.voice_skip_reason() is None
 
 
@@ -141,10 +150,9 @@ def test_openai_pin_success_touches_nothing_else() -> None:
 def test_openai_pin_all_fail_names_the_pin_in_skip_reason() -> None:
     with mock.patch.object(adapter, "_voice_profile", _profile_with("openai")), \
          mock.patch.object(adapter, "_try_openai_tts", return_value=None), \
-         mock.patch.object(adapter, "_try_edge_tts", return_value=FAKE_OGG) as m_edge, \
+         mock.patch.object(adapter, "_try_edge_tts", return_value=None), \
          mock.patch.object(adapter, "_try_piper_tts", return_value=None):
         assert adapter.synthesize_voice_note("Hallo.", lang="de") is None
-    m_edge.assert_not_called()
     reason = adapter.voice_skip_reason()
     assert reason and "pinned to 'openai'" in reason
 

@@ -936,6 +936,46 @@ def _web_slides_available() -> bool:
     return bool(_web_slides_state()["available"])
 
 
+_BROWSER_OK_TTL_S = 600.0
+_browser_ok_at: Optional[float] = None  # when the launch probe last succeeded in this process
+
+
+def _browser_problem(pillow_ok: bool) -> Optional[str]:
+    """Why no job that draws in Chromium can run on this host, or None. Asked before a job exists: the job's own
+    preflight finds the same thing only after it was accepted. ``pillow_ok``: the mode has a plain-slide form, so the
+    operator's opt-in (``CORVINTV_ALLOW_PILLOW``) lets it pass. The files first (cheap, exact reasons), then the plugin's
+    real launch probe (a success is reused for ten minutes); a probe that merely timed out on a busy host is no proof."""
+    env = None
+    try:
+        env = importlib.import_module(f"{_PLUGIN_PKG}.environment")
+    except ImportError:  # a plugin build older than its own host check
+        pass
+    if pillow_ok and env is not None and env.pillow_allowed():
+        return None
+    reason = _web_slides_state()["reason"]
+    if reason == "package_missing":
+        return ("the playwright package, which is not installed in the console environment "
+                f"({sys.executable} -m pip install playwright, then {sys.executable} -m playwright install chromium)")
+    if reason == "install_running":
+        return "the Chromium browser, which is being installed right now; try again in a few minutes"
+    if reason is not None:
+        return ("the Chromium browser, which is not installed on this host. Install it in CorvinTV's Settings, or run "
+                f"{sys.executable} -m playwright install chromium")
+    if env is None:
+        return None
+    global _browser_ok_at
+    if _browser_ok_at is not None and time.monotonic() - _browser_ok_at < _BROWSER_OK_TTL_S:
+        return None
+    res = env.ensure_chromium(repair=False)  # explicit: older plugin builds download by default, unaudited
+    if res.get("ok"):
+        _browser_ok_at = time.monotonic()
+        return None
+    if res.get("timed_out"):
+        return None
+    return (f"a working Chromium browser, but it does not start on this host: {str(res.get('reason') or 'unknown reason')[:300]}. "
+            f"Try {sys.executable} -m playwright install --with-deps chromium")
+
+
 # The one Chromium install this console may be running: never two at once, never from a GET.
 _chromium_install: Dict[str, Any] = {"running": False, "started_at": None, "last_outcome": None}
 _chromium_install_lock = threading.Lock()
@@ -1051,8 +1091,8 @@ def _missing_runtime_dependencies(tts_engine: str = "auto") -> List[str]:
     chain (say.py with at least one ready provider: an OpenAI key, a current edge-tts, or Piper
     with a voice model), Pillow (classic slides) and ffmpeg (assembly). The plugin runs inside the
     console process, so a marketplace install cannot add Python packages to it — better a
-    named refusal now than a job that dies 40 s in. Playwright is NOT required: without it
-    web slides fall back to the classic slide, which the panel shows (``web_slides_available``).
+    named refusal now than a job that dies 40 s in. The browser depends on the job's mode and is
+    checked separately (``_browser_problem``).
     ffmpeg falls back to the bundled imageio-ffmpeg binary; edge-tts is never installed from here
     (see ``_ensure_edge_tts``), a missing or outdated one is named with its install command."""
     missing: List[str] = []
@@ -1465,6 +1505,75 @@ _ACTIVE_JOBS_LOCK = threading.Lock()
 _TERMINAL = frozenset({"complete", "error", "cancelled"})
 
 
+# Jobs this process is starting right now: saved, not yet accepted by the runner.
+_STARTING: set = set()
+# How long an unowned job record must have been untouched before it counts as abandoned. Only another console process on
+# the same store can be inside this window; this one is covered by ``_STARTING``.
+_ORPHAN_GRACE_S = 60.0
+
+
+def _runner_owns(job_id: str) -> bool:
+    """A runner of this process has the job (running or queued), or cannot say - then it is left alone."""
+    for getter in [get_runner, *_RETIRED_RUNNER_GETTERS]:
+        runner = getter() if getter else None
+        if runner is None:
+            continue
+        ask = getattr(runner, "is_job_running", None)
+        if ask is None or ask(job_id):
+            return True
+    return False
+
+
+def _is_orphan(tenant_id: str, storage, job) -> bool:
+    """An open job that nothing will ever finish: no runner has it, no process holds its lock, and its record has not
+    been written for the grace period."""
+    from core.paths.tenant import tenant_home  # noqa: PLC0415
+
+    if job is None or job.status in _TERMINAL or job.id in _STARTING or _runner_owns(job.id):
+        return False
+    if _vjs().job_is_live(tenant_home(tenant_id) / "video_producer", job.id):
+        return False
+    try:
+        return time.time() - (Path(storage.jobs_dir) / f"{job.id}.json").stat().st_mtime >= _ORPHAN_GRACE_S
+    except OSError:
+        return False
+
+
+def _close_unowned(tenant_id: str, storage, job_id: str, *, cancelled: bool = False):
+    """End a job nobody runs, through the store's one write path (a record that turned terminal meanwhile stays as it
+    is), and record the end. Returns the stored job."""
+    def _end(j) -> None:
+        j.status = "cancelled" if cancelled else "error"
+        j.error_message = "Cancelled." if cancelled else "The production of this video was never started or was cut off."
+        j.completed_at = datetime.now()
+
+    before = storage.get_job(job_id)
+    if before is None:
+        return None
+    reason = "cancelled" if cancelled else ("start_failed" if before.status == "pending" else "interrupted")
+    job, _applied = storage.advance_job(job_id, _end, reason=reason)
+    drop = getattr(storage, "drop_intermediate_frames", None)
+    if job is not None and job.status != "complete" and drop is not None:
+        drop(job_id)
+    if job is not None:
+        _audit_job_end(tenant_id, job, storage, "route")
+    return job
+
+
+def _recover_orphans(tenant_id: str, storage) -> int:
+    """Close every orphan of the store, so that it neither blocks new videos nor shows as being produced."""
+    n = 0
+    for job in storage.list_jobs(limit=1_000_000):
+        try:
+            if _is_orphan(tenant_id, storage, job):
+                logger.warning("[%s] no process produces this open job; closed", job.id)
+                _close_unowned(tenant_id, storage, job.id)
+                n += 1
+        except Exception as e:  # noqa: BLE001 - one damaged job must not block the others
+            logger.error("[%s] abandoned job not closed (%s)", job.id, type(e).__name__)
+    return n
+
+
 def _active_job_count(storage) -> int:
     return sum(n for status, n in storage.count_by_status().items() if status not in _TERMINAL)
 
@@ -1539,7 +1648,11 @@ def _extract_text(name: str, data: bytes) -> str:
             if os.name == "posix" and _sh.which("sh"):
                 # rlimits via the shell (preexec_fn is unsafe in a threaded server); exe and args are
                 # positional parameters, never part of the script text
-                argv = ["sh", "-c", f'ulimit -v {_PDF_MEM_BYTES // 1024} && ulimit -t {_PDF_TIMEOUT_S} && exec "$@"', "pdftotext", *argv]
+                # macOS has no address-space limit (`ulimit -v` fails there): the read goes on with the CPU, time and page limits
+                mem = f"ulimit -v {_PDF_MEM_BYTES // 1024}"
+                if not sys.platform.startswith("linux"):
+                    mem = f"{{ {mem} 2>/dev/null || true; }}"
+                argv = ["sh", "-c", f'{mem} && ulimit -t {_PDF_TIMEOUT_S} && exec "$@"', "pdftotext", *argv]
             r = subprocess.run(argv, input=data, capture_output=True, timeout=_PDF_TIMEOUT_S, check=False)
         except subprocess.TimeoutExpired:
             raise HTTPException(status_code=422, detail=f"{name}: PDF extraction timed out") from None
@@ -1612,6 +1725,14 @@ async def create_video_job(req: CreateJobRequest, request: Request, rec=_Session
         base_out = _store(rec).get_video_output(base_job.id)
         base_lang = ((getattr(base_out, "metadata", None) or {}).get("language")) if base_out else None
         task = _revision_brief(base_job, shown, base_lang)
+        base_project, base_slug = getattr(base_job, "project_id", None), getattr(base_job, "video_slug", None)
+        if base_project and base_slug:
+            from .. import projects_service as _proj  # noqa: PLC0415
+
+            try:  # the base video's folder is taken, so the revision gets the next free name (<slug>-2)
+                project_target = await asyncio.to_thread(_proj.video_job_target, rec.tenant_id, base_project, base_slug)
+            except _proj.ProjectsError as e:  # project removed or its videos switched off since: the revision itself still works
+                logger.warning("revision of %s is not filed into project %s (%s)", base_job.id, base_project, type(e).__name__)
     task += _sources_block(req.sources)
     store_use = await asyncio.to_thread(_storage, rec)
     if store_use["full"]:
@@ -1621,17 +1742,20 @@ async def create_video_job(req: CreateJobRequest, request: Request, rec=_Session
     web_style = await asyncio.to_thread(_resolve_job_style, rec, req.style_id, req.base_job_id)
     template_id = await asyncio.to_thread(
         _resolve_job_template, rec, req.video_template, req.mode, bool(req.base_job_id),
-        project_target is not None,
+        project_target is not None and base_job is None,
     )
     website = await asyncio.to_thread(_is_website_template, template_id)
-    tour_gate = None
-    if website:  # ADR-2336: the page address in the brief passes the website-capture policy BEFORE anything is fetched
-        tour_gate = await _website_tour_gate(rec, request, shown)
     settings = _tenant_settings(rec)
     settings["tts_engine"] = await asyncio.to_thread(_effective_tts_engine, settings["tts_engine"])
     missing = await asyncio.to_thread(_missing_runtime_dependencies, settings["tts_engine"])
+    browser = await asyncio.to_thread(_browser_problem, not website and req.mode != "cinematic")
+    if browser:
+        missing.append(browser)
     if missing:
         raise HTTPException(status_code=503, detail="Video production needs: " + "; ".join(missing))
+    tour_gate = None
+    if website:  # ADR-2336: the page address in the brief passes the website-capture policy BEFORE anything is fetched
+        tour_gate = await _website_tour_gate(rec, request, shown)
 
     job_id = f"job_{uuid.uuid4().hex[:8]}"
     chat_key = f"video:{job_id}"
@@ -1667,14 +1791,36 @@ async def create_video_job(req: CreateJobRequest, request: Request, rec=_Session
         raise HTTPException(status_code=503, detail="The style could not be recorded; the job was not started")
     storage = _store(rec)
     job = VideoJob(id=job_id, task=shown, status="pending",
-                    project_id=req.project_id if project_target is not None else None,
+                    project_id=(base_job.project_id if base_job is not None else req.project_id) if project_target is not None else None,
                     video_slug=project_target["slug"] if project_target is not None else None)
+    if _active_job_count(storage) >= _MAX_ACTIVE_JOBS_PER_TENANT:
+        await asyncio.to_thread(_recover_orphans, rec.tenant_id, storage)
     with _ACTIVE_JOBS_LOCK:  # count + save is one step, so two parallel requests cannot both pass
         if _active_job_count(storage) >= _MAX_ACTIVE_JOBS_PER_TENANT:
             raise HTTPException(status_code=429, detail=(
                 f"{_MAX_ACTIVE_JOBS_PER_TENANT} videos are already being produced for this workspace; "
                 "start the next one when one of them has finished"))
-        storage.save_job(job)
+        _STARTING.add(job_id)
+        try:
+            storage.save_job(job)
+        except BaseException:
+            _STARTING.discard(job_id)
+            raise
+    try:
+        return await _start_saved_job(rec, req, storage, job, task, base_job, settings, backend, model, web_style,
+                                      template_id, tour_gate, grounding_pack, grounding_status)
+    except asyncio.CancelledError:  # the request was cut off between saving the job and handing it to the runner
+        if not _runner_owns(job_id):  # off the loop (it writes the chain); shielded: a second cancel must not stop it
+            await asyncio.shield(asyncio.to_thread(_close_unowned, rec.tenant_id, storage, job_id))
+        raise
+    finally:
+        _STARTING.discard(job_id)
+
+
+async def _start_saved_job(rec, req, storage, job, task: str, base_job, settings: Dict[str, Any], backend, model, web_style,
+                           template_id: str, tour_gate, grounding_pack, grounding_status) -> Dict[str, Any]:
+    """The second half of ``create_video_job``: the job is on disk; record its owner and hand it to the runner."""
+    job_id, website = job.id, tour_gate is not None
     try:
         # who created it: per-user erasure attributes the job by this entry, never by its free text
         await asyncio.to_thread(_vjs().record_owner, _tenant_base(rec), job_id, _job_owner(rec))
@@ -1685,7 +1831,7 @@ async def create_video_job(req: CreateJobRequest, request: Request, rec=_Session
         await asyncio.to_thread(_vjs().delete_job, _tenant_base(rec), job_id)
         raise HTTPException(status_code=503, detail="The job could not be recorded; it was not started") from None
 
-    config = {
+    config: Dict[str, Any] = {
         "storage_base": str(_tenant_base(rec)),
         "tts_engine": settings["tts_engine"],
         # A pre-1.8 CorvinTV still has a gTTS tier of its own: never admitted (the host gates only the
@@ -1706,7 +1852,6 @@ async def create_video_job(req: CreateJobRequest, request: Request, rec=_Session
             config["website_langs"] = req.website_langs
         if req.website_minutes:
             config["website_minutes"] = req.website_minutes
-        await asyncio.to_thread(_write_capture_sidecar, storage, job_id, tour_gate["audit"])
     if req.mode == "cinematic":
         config["mode"] = "cinematic"
         if req.cinematic_minutes:
@@ -1724,11 +1869,11 @@ async def create_video_job(req: CreateJobRequest, request: Request, rec=_Session
     elif grounding_status is not None:
         config["grounding_status"] = grounding_status
     try:
+        if website:
+            await asyncio.to_thread(_write_capture_sidecar, storage, job_id, tour_gate["audit"])
         await get_runner().start_job(job_id, task, config)
     except Exception as e:  # noqa: BLE001
         logger.error("[%s] could not start job (%s)", job_id, type(e).__name__)
-        from datetime import datetime  # noqa: PLC0415
-
         job.status = "error"
         job.error_message = "The job could not be started."
         job.completed_at = datetime.now()
@@ -1850,6 +1995,9 @@ async def cancel_video_job(job_id: str, rec=_SessionRec):
         raise HTTPException(status_code=409, detail=f"The job has already ended ({job.status})")
     # the runner is process-wide, the store is the tenant's: ownership was proven by the lookup above
     cancelled = await asyncio.to_thread(_cancel_in_any_runner, job_id)
+    if not cancelled and await asyncio.to_thread(_is_orphan, rec.tenant_id, storage, job):
+        closed = await asyncio.to_thread(lambda: _close_unowned(rec.tenant_id, storage, job_id, cancelled=True))
+        return {"job_id": job_id, "status": closed.status if closed is not None else "cancelled"}
     if cancelled is None:
         raise HTTPException(status_code=501, detail="This build cannot cancel a running video job")
     if not cancelled:
@@ -1891,6 +2039,8 @@ def delete_video_job(job_id: str, rec=_SessionRec):
         raise HTTPException(status_code=404, detail="Job not found")
     base = _tenant_base(rec)
     vjs = _vjs()
+    if _is_orphan(rec.tenant_id, storage, job):
+        job = _close_unowned(rec.tenant_id, storage, job_id) or job
     if job.status not in _TERMINAL or vjs.job_is_live(base, job_id):
         raise HTTPException(status_code=409, detail="The video is still being produced; cancel it first")
     files, size = vjs.job_footprint(base, job_id)
@@ -1920,11 +2070,37 @@ _yt_cache: Dict[str, Any] = {"at": 0.0, "data": None}
 _yt_lock = threading.Lock()
 
 
+_YT_HOST = "www.youtube.com"
+
+
+def _yt_refused(tenant_id: str) -> bool:
+    """L35 for the channel list: True when the tenant's egress policy does not let the console reach YouTube. No policy
+    means allowed, as for every spawn site (``egress_gate.check_engine_egress``); an error of the gate means refused.
+    The gate writes its own egress.* record."""
+    try:
+        try:
+            from corvin_operator.bridges.shared.egress_gate import load_egress_gate_for_tenant  # noqa: PLC0415
+        except ImportError:
+            from egress_gate import load_egress_gate_for_tenant  # type: ignore[import]  # noqa: PLC0415
+        gate = load_egress_gate_for_tenant(tenant_id)
+        return gate is not None and not gate.validate(_YT_HOST, engine_id="video_producer_youtube").allowed
+    except Exception as e:  # noqa: BLE001
+        logger.warning("video producer: egress gate failed for the YouTube list, not fetched (%s)", type(e).__name__)
+        return True
+
+
 def _yt_get(url: str) -> str:
     import urllib.request  # noqa: PLC0415
 
+    class _SameHost(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):  # the gate allowed this one host
+            parts = urlsplit(newurl)
+            if parts.scheme != "https" or parts.hostname != _YT_HOST:
+                return None
+            return super().redirect_request(req, fp, code, msg, headers, newurl)
+
     req = urllib.request.Request(url, headers={"User-Agent": _YT_UA, "Cookie": _YT_COOKIE, "Accept-Language": "en"})
-    with urllib.request.urlopen(req, timeout=10) as r:  # noqa: S310 - fixed https youtube.com URLs only
+    with urllib.request.build_opener(_SameHost).open(req, timeout=10) as r:  # noqa: S310 - fixed https youtube.com URLs only
         return r.read(4_000_000).decode("utf-8", "replace")
 
 
@@ -2009,6 +2185,11 @@ def _yt_intro_marker(rec) -> Path:
 
 @router.get("/youtube/channel")
 async def youtube_channel(rec=_SessionRec):
+    if await asyncio.to_thread(_yt_refused, rec.tenant_id):
+        # asked per tenant and before the shared cache; no intro either, it would play from YouTube
+        return {"channel_id": _YT_CHANNEL_ID, "intro_id": _YT_INTRO_ID, "playlists": [], "intro_pending": False,
+                "error": "unavailable_by_policy",
+                "detail": f"This workspace's egress policy does not allow {_YT_HOST}"}
     data = dict(await asyncio.to_thread(_yt_channel))
     data["intro_pending"] = not _yt_intro_marker(rec).exists()
     return data

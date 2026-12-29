@@ -6,13 +6,13 @@ plugin, add an entry there; to stop bundling one, remove it (already-installed c
 
 | # | Plugin | Index id | Min. version | Enabled by boot? |
 |---|---|---|---|---|
-| 1 | CorvinTV (formerly Video Producer) | `plugin:buildin-media-corvintv` | 1.7.0 | **Yes** — first-party (`buildin` tier: origin `vetted`, `requires_consent: false`, `pii_risk: medium`), so boot installs AND enables it; the registry id stays `video_producer` |
-| 2 | Knowledge Graph | `plugin:buildin-knowledge_management-corvin_knowledge` | 1.2.0 | **Yes** — first-party (`buildin` tier: origin `vetted`, `requires_consent: false`, `pii_risk: low`), so boot installs AND enables it; the tenant knowledge base is created on the next projector tick (ADR-2265) |
-| 3 | Project templates | `plugin:buildin-knowledge_management-project_templates` | 1.0.0 | **Yes** — first-party (`buildin` tier, `requires_consent: false`, `network_egress: none`, `pii_risk: low`, data only), so boot installs and enables it; the Projects panel can create a project with no operator step (ADR-2318). Listed after the Knowledge Graph because the project features `kb`, `tasks` and `graph` need it. Proof: `web-next/tests/e2e-fresh/project-templates-default.spec.ts`. |
-| 4 | Paint | `plugin:buildin-media-paint` | 1.1.0 | **Yes** — first-party (`buildin` tier, `requires_consent: false`, `network_egress: none`, `pii_risk: medium`), so boot installs and enables it. The page ships in the console bundle, the agent's tools are built into the forge MCP server (`canvas_tools.py`, ADR-2371). Proof: `core/console/tests/test_default_plugins_paint_e2e.py`, `corvin_operator/forge/tests/test_canvas_tools_mcp.py`. |
-| 5 | Slides | `plugin:buildin-media-slides` | 1.0.0 | **Yes** — first-party (`requires_consent: false`, `pii_risk: medium`; the only egress is narration on the "Speak" button, L34/L35 gated). Storage, enablement and audit in `core/slides`, routes `routes/slides_api.py`, page `pages/slides.tsx`, agent tool `assistant.slides_deck` (`slides_tools.py`); deck model and `.pptx` export are the plugin's, `python-pptx` comes from its `requirements.txt`. Proof: `core/console/tests/test_slides_e2e.py`, `web-next/tests/e2e-fresh/slides-default.spec.ts`, `corvin_operator/forge/tests/test_slides_tool_mcp.py`. |
-| 6 | Documents | `plugin:buildin-media-documents` | 1.0.0 | **Yes** — first-party (`requires_consent: false`, `pii_risk: medium`, no network egress). Storage, enablement and audit in `core/documents`, routes `routes/documents_api.py`, page `pages/documents.tsx`, agent tool `assistant.document` (`documents_tools.py`); document model, `.docx` export/import and the Paint-layer renderer are the plugin's, `python-docx` and `Pillow` come from its `requirements.txt`; PDF needs LibreOffice on the host. Proof: `core/console/tests/test_documents_e2e.py`, `web-next/tests/e2e-fresh/documents-default.spec.ts`. From 1.1.0 files live in the shared office storage. |
-| 7 | Sheets | `plugin:buildin-media-sheets` | 1.0.0 | **Yes** — first-party (`requires_consent: false`, `pii_risk: medium`, no network egress). Host `core/sheets`, routes `routes/sheets_api.py`, page `pages/sheets.tsx`, agent tool `assistant.sheet`. Shared storage of the office apps: `docs/claude-ref/office-suite.md`. Proof: `core/console/tests/test_office_e2e.py`, `web-next/tests/e2e-fresh/office-suite.spec.ts`. |
+| 1 | CorvinTV (formerly Video Producer) | `plugin:buildin-media-corvintv` | 1.13.1 | **Yes** — first-party (`buildin` tier: origin `vetted`, `requires_consent: false`, `pii_risk: medium`), so boot installs AND enables it; the registry id stays `video_producer` |
+| 2 | Knowledge Graph | `plugin:buildin-knowledge_management-corvin_knowledge` | 1.4.7 | **Yes** — first-party (`buildin` tier: origin `vetted`, `requires_consent: false`, `pii_risk: low`), so boot installs AND enables it; the tenant knowledge base is created on the next projector tick (ADR-2265) |
+| 3 | Project templates | `plugin:buildin-knowledge_management-project_templates` | 1.2.1 | **Yes** — first-party (`buildin` tier, `requires_consent: false`, `network_egress: none`, `pii_risk: low`, data only), so boot installs and enables it; the Projects panel can create a project with no operator step (ADR-2318). Listed after the Knowledge Graph because the project features `kb`, `tasks` and `graph` need it. Proof: `web-next/tests/e2e-fresh/project-templates-default.spec.ts`. |
+| 4 | Paint | `plugin:buildin-media-paint` | 1.1.1 | **Yes** — first-party (`buildin` tier, `requires_consent: false`, `network_egress: none`, `pii_risk: medium`), so boot installs and enables it. The page ships in the console bundle, the agent's tools are built into the forge MCP server (`canvas_tools.py`, ADR-2371). Proof: `core/console/tests/test_default_plugins_paint_e2e.py`, `corvin_operator/forge/tests/test_canvas_tools_mcp.py`. |
+| 5 | Slides | `plugin:buildin-media-slides` | 1.4.1 | **Yes** — first-party (`requires_consent: false`, `pii_risk: medium`; the only egress is narration on the "Speak" button, L34/L35 gated). Storage, enablement and audit in `core/slides`, routes `routes/slides_api.py`, page `pages/slides.tsx`, agent tool `assistant.slides_deck` (`slides_tools.py`); deck model and `.pptx` export are the plugin's, `python-pptx` comes from its `requirements.txt`. Proof: `core/console/tests/test_slides_e2e.py`, `web-next/tests/e2e-fresh/slides-default.spec.ts`, `corvin_operator/forge/tests/test_slides_tool_mcp.py`. |
+| 6 | Documents | `plugin:buildin-media-documents` | 1.2.0 | **Yes** — first-party (`requires_consent: false`, `pii_risk: medium`, no network egress). Storage, enablement and audit in `core/documents`, routes `routes/documents_api.py`, page `pages/documents.tsx`, agent tool `assistant.document` (`documents_tools.py`); document model, `.docx` export/import and the Paint-layer renderer are the plugin's, `python-docx` and `Pillow` come from its `requirements.txt`; PDF needs LibreOffice on the host. Proof: `core/console/tests/test_documents_e2e.py`, `web-next/tests/e2e-fresh/documents-default.spec.ts`. From 1.1.0 files live in the shared office storage. |
+| 7 | Sheets | `plugin:buildin-media-sheets` | 1.1.0 | **Yes** — first-party (`requires_consent: false`, `pii_risk: medium`, no network egress). Host `core/sheets`, routes `routes/sheets_api.py`, page `pages/sheets.tsx`, agent tool `assistant.sheet`. Shared storage of the office apps: `docs/claude-ref/office-suite.md`. Proof: `core/console/tests/test_office_e2e.py`, `web-next/tests/e2e-fresh/office-suite.spec.ts`. |
 
 ## Entry format
 
@@ -39,9 +39,23 @@ file is refused as a whole (`DefaultPluginsError`) — it never installs a subse
    entry through the same gates as the marketplace UI: index allowlist, ADR-0247 manifest gate,
    location-derived origin, `PluginLifecycle.install`, audit (`marketplace.install`, actor `boot:default_plugins`).
 3. **Once per tenant per entry.** `<tenant>/plugins/default_plugins.json` (mode 0600) records every
-   entry that was offered. A plugin the operator uninstalls is not brought back by the next boot.
+   entry that was offered. A plugin the operator uninstalls is not brought back by the next boot, and one the
+   operator disabled (also before it joined this list) is not enabled again. A damaged ledger is copied to
+   `default_plugins.json.corrupt-<time>` and rebuilt from the plugin registry: nothing is enabled or brought back; a
+   plugin without a registry record is then taken for uninstalled unless the registry is empty.
 4. **Failures are retried.** A failed or skipped entry (offline first boot, marketplace too old) is not
-   written to the ledger; the running host tries again (60 s, doubling to 10 min), and so does the next boot.
+   written to the ledger; the running host tries again (60 s, doubling to 10 min), and so does the next boot. An
+   entry whose enable failed is `pending` in the ledger, not offered, until it is enabled. A retry does not
+   download the marketplace again for the same unmet need within an hour of a complete download.
+   **Requirements:** every boot checks the `requirements.txt` of each *enabled* standard plugin against the running
+   interpreter (`_missing_requirements`: installed metadata only) and installs what is missing or too old, because a
+   CorvinOS update (`uv tool install --force`) replaces the environment. Nothing missing: no subprocess, no network.
+   A failure is audited (`marketplace.requirements_failed`) and retried.
+   **Updates:** an installed record older than its `min_version` is updated through `PluginLifecycle.upgrade`
+   (`marketplace.upgrade`), enabled or disabled as it was. A version that widens what the plugin may do (pii, egress,
+   consent) is not approved here; the operator does that in the marketplace panel (`upgrade_error` in the log).
+   **Start-up** waits for the marketplace download only when there is no local copy at all; an expired copy (6 h) is
+   loaded as it is and refreshed by this thread after start-up, in effect for plugin code from the next start.
 5. **New entries need no restart.** The running host checks the list file every 5 s; an entry added by an
    update is installed (the marketplace index is re-read) and the sidebar, which polls every 5 s, shows it.
    A plugin that brings new CorvinOS code (routes, a page) still needs the restart that loads that code.
@@ -120,8 +134,9 @@ simply is not in the class that needs it: it moved from `plugins/contributor/` (
 to `plugins/buildin/` (first-party, reviewed, `vetted`). What it does, stated so nobody has to
 guess: it writes one directory inside the tenant home, runs `git` and its vendored engine as local
 subprocesses with a minimal environment, sends nothing anywhere and has no telemetry. Its only
-network use is the panel's sync button, which the operator presses and which needs a `remote_url`
-the operator sets (empty by default). The enable is audited (`marketplace.enable`, actor
+network use is the panel's sync button, which the operator presses. It talks to the `remote_url`
+the operator sets (https, ssh or `user@host:path`; empty by default, then the checkout's own `origin`), runs only
+while the plugin is enabled, and is audited (`kb.sync_pull` / `kb.sync_push` / `kb.sync_both`, with its outcome). The enable is audited (`marketplace.enable`, actor
 `boot:default_plugins`; `kb.tenant_created` for the KB). The operator can disable or uninstall it
 at any time; an uninstall sticks (the ledger remembers it was offered).
 
@@ -142,6 +157,9 @@ live state per entry: `offered`, `installed`, `enabled`, `installed_version`.
 ## Tests
 
 * `core/console/tests/test_default_plugins.py` — list shape and refusal rules.
+* `core/console/tests/test_provisioning_review_2026_12_29.py` — requirements after an update, `min_version` updates,
+  retries, the operator's disable/uninstall, a damaged ledger, the marketplace listing, the Knowledge Graph routes;
+  and that the table above names the list's versions.
 * `core/console/tests/test_default_plugins_corvintv_e2e.py` — fresh tenant: both standard plugins installed and enabled by one `provision`, the real route answers with the default chain; the pre-1.7 record is upgraded; an operator's uninstall is kept.
 * `core/console/corvin_console/web-next/tests/e2e-fresh/default-plugins.spec.ts` — fresh instance, no
   local marketplace: boot alone installs AND enables CorvinTV and the Knowledge Graph (no consent step), the

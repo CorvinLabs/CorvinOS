@@ -125,9 +125,9 @@ def _apply_canvas_draw(tenant_id: str, args: dict, data: dict) -> dict:
     _check_canvas_record(record)
     if not (target.parent / "scene.json").is_file():
         raise PrivilegedWriteError("this canvas no longer exists: the person has deleted it or opened another one")
+    _audit_canvas("canvas.agent_tool_write_applied", tenant_id=tenant_id, tool=CANVAS_DRAW, path=str(target))
     with open(target, "a", encoding="utf-8") as f:
         f.write(json.dumps(record, ensure_ascii=False) + "\n")
-    _audit_canvas("canvas.agent_tool_write_applied", tenant_id=tenant_id, tool=CANVAS_DRAW, path=str(target))
     return {"wrote": str(target)}
 
 
@@ -158,9 +158,15 @@ def _apply_canvas_import_image(tenant_id: str, args: dict, data: dict) -> dict:
     if not (raw.startswith(b"\x89PNG\r\n\x1a\n") or raw.startswith(b"\xff\xd8\xff")
             or (raw[:4] == b"RIFF" and raw[8:12] == b"WEBP")):
         raise PrivilegedWriteError("source_image_path is not a PNG, JPEG or WebP image")
-    dst.parent.mkdir(parents=True, exist_ok=True)
-    dst.write_bytes(raw)
+    if dst.exists():
+        raise PrivilegedWriteError("dest_asset_path already exists: choose a new name")
     _audit_canvas("canvas.agent_tool_write_applied", tenant_id=tenant_id, tool=CANVAS_IMPORT_IMAGE, path=str(dst))
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        with open(dst, "xb") as f:  # never over a picture another layer shows
+            f.write(raw)
+    except FileExistsError:
+        raise PrivilegedWriteError("dest_asset_path already exists: choose a new name") from None
     return {"wrote": str(dst), "bytes": len(raw)}
 
 
@@ -189,17 +195,24 @@ def _apply_board_sketch(tenant_id: str, args: dict, data: dict) -> dict:
 
 
 def _audit_canvas(event: str, **kwargs: Any) -> None:
-    """Best-effort: a canvas audit event must never mask the write that already happened, but
-    must also never be silently skipped - logged to stderr (the MCP server's own stdio
-    transport reserves stdout for the protocol) when the chain write itself fails."""
-    try:
-        from core.canvas import audit as _canvas_audit
+    """Audit first: called before the write, and without a chain record nothing is written."""
+    from core.canvas import audit as _canvas_audit
 
+    try:
         _canvas_audit.emit(event, **kwargs)
-    except Exception as exc:  # noqa: BLE001 - the file write already happened; don't undo it
+    except Exception as exc:  # noqa: BLE001
+        raise PrivilegedWriteError(f"the change could not be recorded, so it was not made ({type(exc).__name__})") from None
+
+
+def _audit_denied(tenant_id: str, tool: str, error: str) -> None:
+    """Best-effort: a failing chain must not replace the reason of the refusal itself. stderr, because the MCP
+    server's stdout is the protocol."""
+    try:
+        _audit_canvas("canvas.agent_tool_write_denied", tenant_id=tenant_id, tool=tool, error=error)
+    except PrivilegedWriteError as exc:
         import sys
 
-        print(f"canvas_write_back: audit emit failed for {event!r}: {exc}", file=sys.stderr)
+        print(f"canvas_write_back: refusal not recorded: {exc}", file=sys.stderr)
 
 
 _HANDLERS = {
@@ -230,5 +243,5 @@ def apply_privileged_write(tool_name: str, tenant_id: str, args: dict, data: dic
     except Exception as exc:
         if tool_name in _AUDITED_TOOLS:
             # The type only: a message can quote what was drawn or a path, and the chain is permanent.
-            _audit_canvas("canvas.agent_tool_write_denied", tenant_id=tenant_id, tool=tool_name, error=type(exc).__name__)
+            _audit_denied(tenant_id, tool_name, type(exc).__name__)
         raise

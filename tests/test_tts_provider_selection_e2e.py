@@ -184,8 +184,8 @@ class TestEdgeTTSFallback:
 
         # The order itself lives in _tts_chain_for / _TTS_AUTO_CHAIN ...
         assert adapter._tts_chain_for(None) == ("openai", "edge", "piper"), "auto chain must be OpenAI → Edge → Piper"
-        # ... a pinned cloud provider falls back to the LOCAL provider only (never to the other cloud),
-        assert adapter._tts_chain_for("openai") == ("openai", "piper")
+        # ... a pin starts the same order at its provider,
+        assert adapter._tts_chain_for("openai") == ("openai", "edge", "piper")
         assert adapter._tts_chain_for("edge") == ("edge", "piper")
         assert adapter._tts_chain_for("piper") == ("piper",)
         # ... and synthesize_voice_note actually walks that chain (call-site proof, not just a constant).

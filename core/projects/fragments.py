@@ -29,11 +29,14 @@ existing project (seeds skipped, generated files rewritten, user blocks kept byt
 """
 from __future__ import annotations
 
+import ast
 import difflib
+import html
 import json
 import logging
 import os
 import re
+import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Optional
@@ -402,8 +405,117 @@ def substitute(text: str, ctx: dict[str, str], where: str) -> str:
             raise FragmentError(f"{where}: unknown placeholder {{{{{key}}}}}")
         if key not in ctx:
             raise FragmentError(f"{where}: placeholder {{{{{key}}}}} has no value in this context")
-        return ctx[key]
+        return _one_line(ctx[key]) if key == "project.title" else ctx[key]
     return _PH_RE.sub(rep, text)
+
+
+def _one_line(v: str) -> str:
+    """A title as one line of valid text: a line break or control character becomes a space, a character no YAML or
+    UTF-8 file can hold (a lone surrogate, U+FFFE/U+FFFF) the replacement character. Every other title is unchanged."""
+    return "".join(" " if unicodedata.category(c) in ("Cc", "Zl", "Zp")
+                   else "\ufffd" if unicodedata.category(c) == "Cs" or c in "\ufffe\uffff" else c for c in v)
+
+
+_CODE_SUFFIXES = (".py", ".js", ".mjs", ".ts")
+_YAML_SUFFIXES = (".yaml", ".yml")
+_MARKUP_SUFFIXES = (".html", ".htm", ".svg", ".xml")
+#: a YAML line whose whole value is one placeholder: ``key: {{x}}`` / ``- {{x}}`` / ``- key: {{x}}  # note``
+_YAML_BARE_RE = re.compile(r"^(\s*(?:-\s+)*(?:[\w.-]+:\s+)?)\{\{\s*([a-z_.]+)\s*\}\}(\s*|\s+#.*)$")
+
+
+def _json_body(v: str) -> str:
+    """*v* as the inside of a double-quoted string: valid in JSON, YAML (double-quoted), Python and JavaScript."""
+    return json.dumps(v, ensure_ascii=False)[1:-1]
+
+
+def _yaml_quote_state(prefix: str) -> str:
+    """Where a YAML line stands after *prefix*: ``"`` or ``'`` inside a quoted scalar, ``#`` in a comment, else empty."""
+    state, i = "", 0
+    while i < len(prefix):
+        c = prefix[i]
+        if state == '"' and c == "\\":
+            i += 1
+        elif state:
+            state = "" if c == state else state
+        elif c == "#" and (i == 0 or prefix[i - 1].isspace()):
+            return "#"
+        elif c in "\"'" and (i == 0 or prefix[i - 1] in " \t:,[{-"):
+            state = c
+        i += 1
+    return state
+
+
+def _render_yaml(text: str, val: Callable[[str], str]) -> str:
+    out = []
+    for line in text.splitlines(keepends=True):
+        body = line.rstrip("\r\n")
+        bare = _YAML_BARE_RE.match(body)
+        if bare:                       # a plain scalar (templates released before 2026-12-29): quote it here
+            out.append(f'{bare.group(1)}"{_json_body(val(bare.group(2)))}"{bare.group(3)}{line[len(body):]}')
+            continue
+
+        def rep(m: "re.Match[str]") -> str:
+            v, state = val(m.group(1)), _yaml_quote_state(body[:m.start()])
+            if state == '"':
+                return _json_body(v)
+            if state == "'":
+                return v.replace("'", "''")
+            # inside unquoted text: characters YAML could read as syntax are dropped
+            return v if state == "#" else re.sub(r"""[:#"'\\{}\[\],&*!|>%@`]""", " ", v)
+        out.append(_PH_RE.sub(rep, body) + line[len(body):])
+    return "".join(out)
+
+
+def _shape(text: str, suffix: str) -> Any:
+    """The structure of a rendered file with its text values masked; raises when the file is not valid."""
+    if suffix == ".py":
+        tree = ast.parse(text)
+        for n in ast.walk(tree):
+            if isinstance(n, ast.Constant) and isinstance(n.value, str):
+                n.value = ""
+        return ast.dump(tree)
+
+    def mask(o: Any) -> Any:
+        if isinstance(o, dict):
+            return [(mask(k), mask(v)) for k, v in o.items()]
+        return [mask(x) for x in o] if isinstance(o, list) else "" if isinstance(o, str) else repr(o)
+    return mask(json.loads(text) if suffix == ".json" else yaml.safe_load(text))
+
+
+def render_file(text: str, ctx: dict[str, str], where: str, dst: str) -> str:
+    """:func:`substitute` for a project FILE: every value is written as DATA of the destination's type (``dst``'s suffix),
+    so a title with a quote, a colon or a line break neither breaks the file nor adds code or keys to it. Python, JSON and
+    YAML are parsed afterwards and must have the structure a harmless title gives; a template that puts a value where it
+    cannot be escaped is refused for such a title."""
+    suffix = Path(dst).suffix.lower()
+
+    def render(c: dict[str, str]) -> str:
+        def val(key: str) -> str:
+            return substitute(f"{{{{{key}}}}}", c, where)
+        if suffix in _YAML_SUFFIXES:
+            return _render_yaml(text, val)
+        if suffix in _CODE_SUFFIXES:
+            return _PH_RE.sub(lambda m: _json_body(val(m.group(1))).replace("'", "\\'"), text)
+        if suffix == ".json":
+            return _PH_RE.sub(lambda m: _json_body(val(m.group(1))), text)
+        if suffix in _MARKUP_SUFFIXES:
+            return _PH_RE.sub(lambda m: html.escape(val(m.group(1))), text)
+        return substitute(text, c, where)
+
+    out = render(ctx)
+    if suffix in (".py", ".json", *_YAML_SUFFIXES) and "project.title" in ctx:
+        try:
+            want = _shape(render({**ctx, "project.title": "Title"}), suffix)
+        except (SyntaxError, ValueError, yaml.YAMLError):
+            return out                 # not valid with any title: the template's own defect, not this title's
+        try:
+            same = _shape(out, suffix) == want
+        except (SyntaxError, ValueError, yaml.YAMLError):
+            same = False
+        if not same:
+            raise FragmentError(f"{where}: this project title cannot be written into {dst}; choose a title without "
+                                "quotes and special characters")
+    return out
 
 
 def _walk_sub(obj: Any, ctx: dict[str, str], where: str) -> Any:
@@ -495,7 +607,7 @@ def _orphan_user_block(existing: Optional[str]) -> bool:
 
 def _compose_claude(cat: Catalogue, active: list[str], ctx: dict[str, str], root: Path,
                     user_text: Optional[str]) -> tuple[Optional[bytes], str]:
-    title = ctx["project.title"]
+    title = _one_line(ctx["project.title"])
     parts = [GEN_MARK, f"# {title} - conventions for Claude Code", ""]
     for fid in active:
         f = cat.fragments[fid]
@@ -579,7 +691,7 @@ def build_plan(cat: Catalogue, root: Path, selected: Any, ctx: dict[str, str], *
             data = (f.root / spec["src"])
             if is_link(data) or not data.is_file() or data.stat().st_size > MAX_FILE_BYTES:
                 raise FragmentError(f"{where}: {spec['src']} is missing, a symlink or too large")
-            content = substitute(data.read_text(encoding="utf-8"), ctx, f"{fid}/{spec['src']}").encode("utf-8")
+            content = render_file(data.read_text(encoding="utf-8"), ctx, f"{fid}/{spec['src']}", spec["dst"]).encode("utf-8")
             status, extra = _status_of(root, spec["dst"], content, spec["kind"])
             plan.ops.append(Op(kind="write", status=status, path=spec["dst"], file_kind=spec["kind"], owner=fid,
                                content=content, diff=extra if status == "changed" else "",

@@ -8,7 +8,7 @@
 import * as React from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Copy, Download, Loader2, MonitorPlay, Play, Plus, Trash2, Undo2, Volume2 } from "lucide-react";
-import { CanvasPane } from "@/components/chat/CanvasPane";
+import { CanvasPane, settleCanvas } from "@/components/chat/CanvasPane";
 import { PanelChat, readPref, storePref } from "@/components/chat/PanelChat";
 import { isEmbedded } from "@/components/layout";
 import { Button } from "@/components/ui/button";
@@ -17,6 +17,9 @@ import { getOpenCanvasContext, setOpenSlidesContext } from "@/lib/canvas-context
 import * as sl from "@/lib/api/slides";
 import * as office from "@/lib/api/office";
 import { FilePicker, type Picked } from "@/components/office/FilePicker";
+import { LiveInput } from "@/components/office/LiveInput";
+import { askConfirm } from "@/lib/dialogs";
+import { newer, useOpenFile, useSaver } from "@/lib/use-office-file";
 import { cn } from "@/lib/utils";
 import { DeckSlide, SLIDE_H, SLIDE_W } from "@/components/slides/DeckSlide";
 import { Audience, Presentation } from "@/components/slides/Presentation";
@@ -77,12 +80,9 @@ function SlidesEditor({ startSlideId, onPresent }: {
   const { session } = useAuth();
   const csrf = session?.csrf_token ?? "";
   const qc = useQueryClient();
-  const [deckId, setDeckId] = React.useState<string | null>(() => new URLSearchParams(window.location.search).get("deck") ?? readPref(DECK_KEY));
   const [slideId, setSlideId] = React.useState<string | null>(startSlideId);
   const [selected, setSelected] = React.useState<string | null>(null);
   const [tab, setTab] = React.useState<(typeof TABS)[number]>("Home");
-  const [busy, setBusy] = React.useState<string | null>(null);
-  const [error, setError] = React.useState<string | null>(null);
   const [drawing, setDrawing] = React.useState(false);
   const [newTitle, setNewTitle] = React.useState("");
   const [report, setReport] = React.useState<string[] | null>(null);
@@ -91,49 +91,39 @@ function SlidesEditor({ startSlideId, onPresent }: {
   const [composerSlot, setComposerSlot] = React.useState<HTMLDivElement | null>(null);
 
   const decks = useQuery({ queryKey: ["slides", "decks"], queryFn: sl.listDecks, refetchInterval: 5000 });
+  const known = React.useMemo(() => (decks.isFetchedAfterMount && decks.data ? decks.data.decks.map((d) => d.deck_id) : null),
+    [decks.data, decks.isFetchedAfterMount]);
+  const [missing, setMissing] = React.useState<unknown>(null);
+  const [deckId, openDeck] = useOpenFile("deck", DECK_KEY, known, missing);
+  const keyOf = (id: string) => ["slides", "deck", id];
   const deckQuery = useQuery({
-    queryKey: ["slides", "deck", deckId], queryFn: () => sl.getDeck(deckId!), enabled: !!deckId,
-    refetchInterval: 2000,
+    queryKey: keyOf(deckId ?? ""), enabled: !!deckId, refetchInterval: 2000,
+    queryFn: async () => newer(qc.getQueryData<sl.Deck>(keyOf(deckId!)), await sl.getDeck(deckId!)),
   });
+  React.useEffect(() => setMissing(deckQuery.error), [deckQuery.error]);
+  const { run, busy, error, setError } = useSaver<sl.Deck>((d) => keyOf(d.deck_id), ["slides", "decks"]);
   const deck = deckId ? deckQuery.data : undefined;
   const slide = deck?.slides.find((s) => s.slide_id === slideId) ?? deck?.slides[0];
   const element = slide?.elements.find((e) => e.element_id === selected);
 
-  const openDeck = (id: string | null) => {
-    storePref(DECK_KEY, id ?? "");
-    setDeckId(id || null);
+  // Another deck: its first slide. (Coming back from the show keeps the slide that was shown.)
+  const shownDeck = React.useRef(deckId);
+  React.useEffect(() => {
+    if (shownDeck.current === deckId) return;
+    shownDeck.current = deckId;
     setSlideId(null);
     setSelected(null);
-  };
-
-  // A remembered deck that no longer exists, or none chosen yet: open the newest.
-  React.useEffect(() => {
-    const all = decks.data?.decks;
-    if (all && !all.some((d) => d.deck_id === deckId)) openDeck(all[0]?.deck_id ?? null);
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- only when the list changes
-  }, [decks.data]);
+  }, [deckId]);
 
   React.useEffect(() => {
     setOpenSlidesContext(deck ? { deckId: deck.deck_id, version: deck.version, slideId: slide?.slide_id ?? null } : null);
     return () => setOpenSlidesContext(null);
   }, [deck, slide?.slide_id]);
 
-  const run = async (label: string, work: () => Promise<sl.Deck | void>) => {
-    setBusy(label);
-    setError(null);
-    try {
-      const next = await work();
-      if (next) qc.setQueryData(["slides", "deck", next.deck_id], next);
-      await qc.invalidateQueries({ queryKey: ["slides", "decks"] });
-      return next || undefined;
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-      return undefined;
-    } finally {
-      setBusy(null);
-    }
+  const apply = (...ops: sl.SlideOp[]) => {
+    const { deck_id, version } = deck!;
+    return run("Saving", () => sl.applyOps(deck_id, ops, version, csrf));
   };
-  const apply = (...ops: sl.SlideOp[]) => run("Saving", () => sl.applyOps(deck!.deck_id, ops, deck!.version, csrf));
 
   const create = async () => {
     const title = newTitle.trim() || "Untitled presentation";
@@ -141,7 +131,7 @@ function SlidesEditor({ startSlideId, onPresent }: {
       const made = await sl.createDeck(title, csrf);
       return sl.applyOps(made.deck_id, [{ op: "add_slide", title }], made.version, csrf);
     });
-    if (next) {
+    if (next && next !== true) {
       setNewTitle("");
       openDeck(next.deck_id);
     }
@@ -166,6 +156,7 @@ function SlidesEditor({ startSlideId, onPresent }: {
       sl.uploadMedia(deck!.deck_id, slide.slide_id, kind, file, kind === "video" ? await posterOf(file) : null, csrf));
 
   const insertDrawing = async () => {
+    if (!(await settleCanvas())) { setError("The drawing could not be saved completely; try again."); return; }
     const canvas = getOpenCanvasContext();
     if (!canvas || !slide) {
       setError("Draw something first.");
@@ -238,7 +229,7 @@ function SlidesEditor({ startSlideId, onPresent }: {
                 e.target.value = "";
                 if (file) {
                   void run("Opening", () => sl.importDeck(file, csrf)).then((next) => {
-                    if (next) {
+                    if (next && next !== true) {
                       openDeck(next.deck_id);
                       setReport(next.report ?? []);
                     }
@@ -263,9 +254,10 @@ function SlidesEditor({ startSlideId, onPresent }: {
                 <Undo2 className="mr-1 h-3.5 w-3.5" />Undo
               </Button>
               <Button size="sm" variant="ghost" className="h-7 px-2 text-xs" onClick={() => {
-                if (window.confirm(`Delete "${deck.title}" for good?`)) {
-                  void run("Deleting", async () => { await sl.deleteDeck(deck.deck_id, csrf); openDeck(null); });
-                }
+                void askConfirm(`Move "${deck.title}" to the trash?`, { detail: "You can restore it from Storage.", ok: "Move to trash" }).then((yes) => yes && run("Deleting", async () => {
+                  await sl.deleteDeck(deck.deck_id, csrf);
+                  openDeck(known?.find((id) => id !== deck.deck_id) ?? null);
+                }));
               }}><Trash2 className="mr-1 h-3.5 w-3.5" />Delete</Button>
               <Button size="sm" variant="accent" className="h-7 px-2 text-xs" disabled={!deck.slides.length}
                 onClick={() => void run("Exporting", () => sl.downloadPptx(deck.deck_id, deck.title))}>
@@ -383,8 +375,8 @@ function SlidesEditor({ startSlideId, onPresent }: {
                 </>
               )}
               {element && (
-                <ElementFields key={`${element.element_id}:${deck.version}`} element={element}
-                  onChange={(fields) => void apply({ op: "update_element", element_id: element.element_id, fields })}
+                <ElementFields key={element.element_id} element={element}
+                  onChange={(fields) => apply({ op: "update_element", element_id: element.element_id, fields })}
                   onRemove={remove} />
               )}
             </div>
@@ -405,19 +397,18 @@ function SlidesEditor({ startSlideId, onPresent }: {
               <div className="flex min-w-0 flex-1 flex-col gap-2 p-3">
                 {slide ? (
                   <>
-                    <input key={`t:${slide.slide_id}:${slide.title}`} aria-label="Slide title" className={cn(field, "font-semibold")}
-                      defaultValue={slide.title} placeholder="Slide title" maxLength={200}
-                      onBlur={(e) => e.target.value !== slide.title && void apply({ op: "update_slide", slide_id: slide.slide_id, title: e.target.value })}
-                      onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()} />
+                    <LiveInput key={`t:${slide.slide_id}`} aria-label="Slide title" className={cn(field, "font-semibold")}
+                      value={slide.title} placeholder="Slide title" maxLength={200}
+                      onSave={(title) => apply({ op: "update_slide", slide_id: slide.slide_id, title })} />
                     <div className="min-h-0 flex-1" tabIndex={0} aria-label="Slide canvas"
                       onKeyDown={(e) => (e.key === "Delete" || e.key === "Backspace") && remove()}>
                       <DeckSlide deckId={deck.deck_id} slide={slide} theme={deck.theme} selected={selected} onSelect={setSelected}
                         onMove={(id, fields) => void apply({ op: "update_element", element_id: id, fields })} />
                     </div>
-                    <textarea key={`n:${slide.slide_id}:${slide.notes}`} aria-label="Speaker notes" rows={3} maxLength={5000}
-                      className={cn(field, "resize-y")} defaultValue={slide.notes}
+                    <LiveInput multiline key={`n:${slide.slide_id}`} aria-label="Speaker notes" rows={3} maxLength={5000}
+                      className={cn(field, "resize-y")} value={slide.notes}
                       placeholder="Speaker notes — this is what “Speak” reads aloud"
-                      onBlur={(e) => e.target.value !== slide.notes && void apply({ op: "update_slide", slide_id: slide.slide_id, notes: e.target.value })} />
+                      onSave={(notes) => apply({ op: "update_slide", slide_id: slide.slide_id, notes })} />
                     <div className="flex items-center gap-2">
                       <button className={field} disabled={!slide.notes.trim() || !!busy}
                         onClick={() => void run("Speaking", () => sl.narrate(deck.deck_id, slide.slide_id, lang, csrf))}>
@@ -491,29 +482,32 @@ function VideoPicker({ onPick }: { onPick: (jobId: string) => void }) {
 
 function ElementFields({ element, onChange, onRemove }: {
   element: sl.SlideElement;
-  onChange: (fields: Record<string, unknown>) => void;
+  onChange: (fields: Record<string, unknown>) => Promise<unknown>;
   onRemove: () => void;
 }) {
   const textual = element.type === "text" || (element.type === "shape" && !["line", "arrow"].includes(element.shape ?? ""));
+  const size = element.size ?? (element.type === "text" ? 24 : 20);
   return (
     <div className="flex w-full flex-wrap items-center gap-2" aria-label="Selected element">
       {textual && (
         <>
-          <textarea aria-label="Element text" rows={2} className={cn(field, "min-w-64 flex-1")} defaultValue={element.text ?? ""}
-            onBlur={(e) => e.target.value !== (element.text ?? "") && onChange({ text: e.target.value })} />
-          <input aria-label="Font size" type="number" min={8} max={160} className={cn(field, "w-16")}
-            defaultValue={element.size ?? (element.type === "text" ? 24 : 20)}
-            onBlur={(e) => Number(e.target.value) >= 8 && Number(e.target.value) !== element.size && onChange({ size: Number(e.target.value) })} />
-          <input aria-label="Text colour" type="color" defaultValue={element.color ?? "#1c1f2a"}
-            onBlur={(e) => e.target.value !== (element.color ?? "#1c1f2a") && onChange({ color: e.target.value })} />
+          <LiveInput multiline aria-label="Element text" rows={2} className={cn(field, "min-w-64 flex-1")} value={element.text ?? ""}
+            onSave={(text) => onChange({ text })} />
+          <LiveInput aria-label="Font size" type="number" min={1} max={400} className={cn(field, "w-16")} value={String(size)}
+            onSave={(text) => { const n = Number(text); if (n >= 1 && n <= 400) return onChange({ size: n }); }} />
+          <LiveInput aria-label="Text colour" type="color" value={element.color ?? "#1c1f2a"} onSave={(color) => onChange({ color })} />
         </>
       )}
       {element.type === "text" && (
-        <label className="text-xs"><input type="checkbox" defaultChecked={element.bullets} onChange={(e) => onChange({ bullets: e.target.checked })} /> Bullets</label>
+        <label className="text-xs"><input type="checkbox" checked={!!element.bullets} onChange={(e) => void onChange({ bullets: e.target.checked })} /> Bullets</label>
       )}
       {element.type === "shape" && textual && (
-        <input aria-label="Fill colour" type="color" defaultValue={element.fill ?? "#e89b2c"}
-          onBlur={(e) => e.target.value !== (element.fill ?? "#e89b2c") && onChange({ fill: e.target.value })} />
+        <>
+          <LiveInput aria-label="Fill colour" type="color" value={element.fill && element.fill !== "none" ? element.fill : "#e89b2c"}
+            onSave={(fill) => onChange({ fill })} />
+          <label className="text-xs"><input type="checkbox" checked={element.fill === "none"}
+            onChange={(e) => void onChange({ fill: e.target.checked ? "none" : "#e89b2c" })} /> No fill</label>
+        </>
       )}
       <button className={field} onClick={onRemove}>Delete element</button>
     </div>

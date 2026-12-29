@@ -81,5 +81,5 @@ export CORVIN_TENANT_ID=_default
 export PYTHONPATH="$A:$A/core/console:$A/core/gateway:$A/core/license:$A/core/compliance:$A/core/plugins:$A/corvin_operator/forge:$A/corvin_operator/skill-forge"
 # cwd = the throwaway home: not a git checkout, and no legacy in-repo index.
 cd "$CORVIN_HOME" || exit 1
-exec "$R/core/console/.venv/bin/python" -m uvicorn corvin_gateway.app:app \
+exec "${CORVIN_FRESH_PYTHON:-$R/core/console/.venv/bin/python}" -m uvicorn corvin_gateway.app:app \
   --host 127.0.0.1 --port "$PORT" --log-level info

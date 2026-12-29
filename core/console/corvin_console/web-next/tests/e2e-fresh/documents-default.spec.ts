@@ -54,6 +54,16 @@ test("a fresh install has Documents; a person writes a document and downloads it
   await expect(sheet.getByText("First new paragraph.")).toHaveCount(1);
   await expect(sheet.locator("strong", { hasText: "strength" })).toHaveCount(1);
 
+  // typed as fast as the keyboard goes: every paragraph once, in order
+  await sheet.getByRole("button", { name: "Click to write…" }).click();
+  for (const word of ["alpha", "bravo", "charlie", "delta", "echo"]) await page.keyboard.type(`${word}\n`);
+  await page.keyboard.press("Escape");
+  await expect.poll(async () => {
+    const { documents } = await (await page.request.get(`${API}/documents`)).json();
+    const doc = await (await page.request.get(`${API}/documents/${documents[0].doc_id}`)).json();
+    return doc.blocks.map((b: { text?: string }) => b.text).filter((t?: string) => /^(alpha|bravo|charlie|delta|echo)$/.test(t ?? "")).join(" ");
+  }).toBe("alpha bravo charlie delta echo");
+
   // the style list turns the paragraph into a heading, which the outline lists
   await sheet.getByText("First new paragraph.").click();
   await page.getByLabel("Paragraph style").selectOption("h2");

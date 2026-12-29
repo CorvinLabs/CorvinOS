@@ -26,7 +26,7 @@ test("Sheets, Documents, Slides, Paint and the Storage work on the same files", 
   test.setTimeout(400_000);
   const errors: string[] = [];
   page.on("pageerror", (e) => errors.push(e.message));
-  page.on("dialog", (d) => void d.accept(d.type() === "prompt" ? "Quarter" : undefined));
+  page.on("dialog", (d) => { errors.push(`browser dialog: ${d.message()}`); void d.dismiss(); }); // dead inside VS Code
   await login(page);
   for (const path of ["documents", "sheets", "slides/decks", "office/items"]) {
     await expect.poll(async () => (await page.request.get(`${API}/${path}`)).status(),
@@ -39,6 +39,8 @@ test("Sheets, Documents, Slides, Paint and the Storage work on the same files", 
   // ── Sheets: a table with a formula and a chart ──
   await page.goto("/console/app/sheets", { waitUntil: "domcontentloaded" });
   for (const name of ["Sheets", "Documents", "Storage"]) await expect(page.getByRole("link", { name, exact: true })).toBeVisible({ timeout: 45_000 });
+  const nav = page.getByRole("navigation").first();
+  await expect(nav.getByText("Workspace", { exact: true })).toBeVisible();
   await page.getByLabel("New spreadsheet title").fill("Revenue");
   await page.getByRole("button", { name: "Create" }).click();
   await expect(page.locator('[data-cell="A1"]')).toBeVisible();
@@ -61,6 +63,38 @@ test("Sheets, Documents, Slides, Paint and the Storage work on the same files", 
   await page.getByLabel("Insert chart").selectOption("bar");
   const chart = page.getByRole("region", { name: "Charts" }).getByRole("img");
   await expect.poll(() => chart.evaluate((i: HTMLImageElement) => i.naturalWidth).catch(() => 0)).toBeGreaterThan(500);
+  // a chart's title is typed next to the grid, never into it
+  await page.getByLabel("Chart title").fill("Revenue by city");
+  await page.getByLabel("Chart title").press("Backspace");
+  await page.getByLabel("Chart title").press("Enter");
+  await page.locator(`[aria-label="Grid"]`).press("Control+Home");
+  await expect(page.locator(`[data-cell="A1"]`)).toHaveText("City");
+  // copying a formula moves its references; a row far down is reachable
+  await page.locator('[data-cell="B4"]').click();
+  await page.keyboard.press("Control+c");
+  await page.locator('[data-cell="C4"]').click();
+  await page.keyboard.press("Control+v");
+  await expect(page.locator('[data-cell="C4"]')).toHaveText("0");
+  await expect(page.getByLabel("Formula bar")).toHaveValue("=SUM(C2:C3)");
+  await page.keyboard.press("Delete");
+  await expect(page.locator('[data-cell="C4"]')).toHaveText("");
+  for (let i = 0; i < 20; i += 1) await page.keyboard.press("PageDown");
+  await page.keyboard.type("far");
+  await page.keyboard.press("Enter");
+  await expect(page.locator("[data-cell]", { hasText: "far" })).toBeVisible();
+  await page.getByRole("button", { name: "Undo" }).click();
+  await page.locator('[aria-label="Grid"]').press("Control+Home");
+  await expect(page.locator('[data-cell="A1"]')).toBeVisible();
+  // leaving a cell for the chat leaves the keyboard there
+  await page.locator('[data-cell="F1"]').dblclick();
+  await page.getByLabel("Cell editor").fill("x");
+  await page.getByPlaceholder(/Message Corvin/).click();
+  await page.keyboard.type("hello");
+  await expect(page.getByPlaceholder(/Message Corvin/)).toHaveValue("hello");
+  await page.getByPlaceholder(/Message Corvin/).fill("");
+  await expect(page.locator('[data-cell="F1"]')).toHaveText("x");
+  await page.locator('[data-cell="F1"]').click();
+  await page.keyboard.press("Delete");
   await page.screenshot({ path: "test-results/office-sheets.png" });
   const xlsx = page.waitForEvent("download");
   await page.getByRole("button", { name: ".xlsx", exact: true }).click();
@@ -126,6 +160,8 @@ test("Sheets, Documents, Slides, Paint and the Storage work on the same files", 
   for (const name of ["Revenue", "Quarterly report", "Board meeting"]) await expect(rows.filter({ hasText: name }).first()).toBeVisible();
   await expect(rows.filter({ hasText: "Drawing" }).first()).toBeVisible();
   await page.getByLabel("New", { exact: true }).selectOption("folder");
+  await page.getByRole("dialog", { name: "Folder name" }).getByRole("textbox").fill("Quarter");
+  await page.keyboard.press("Enter");
   await expect(page.getByRole("button", { name: "Quarter", exact: true })).toBeVisible();
   await page.getByLabel("Actions for Quarterly report").selectOption({ label: "Quarter" });
   await expect(rows.filter({ hasText: "Quarterly report" })).toHaveCount(0);
@@ -137,7 +173,7 @@ test("Sheets, Documents, Slides, Paint and the Storage work on the same files", 
   await expect(rows.filter({ hasText: "cities.csv" })).toBeVisible();
   await page.screenshot({ path: "test-results/office-storage.png" });
   await page.getByLabel("Open cities.csv in").selectOption("sheets");
-  await expect(page).toHaveURL(/\/app\/sheets\?wb=/);
+  await expect(page).toHaveURL(/\/app\/sheets/);
   await expect(page.locator('[data-cell="B2"]')).toHaveText("3700000");
 
   await page.goto("/console/app/storage", { waitUntil: "domcontentloaded" });

@@ -35,6 +35,10 @@ export function PaintPage() {
   const [canvasId, setCanvasId] = React.useState(() => new URLSearchParams(window.location.search).get("canvas"));
   const [picking, setPicking] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
+  // The link is used once: coming back or reloading opens the drawing worked on last.
+  React.useEffect(() => {
+    if (window.location.search.includes("canvas=")) window.history.replaceState(window.history.state, "", window.location.pathname);
+  }, []);
   const fromStorage = (p: Picked) => {
     setPicking(false);
     setError(null);

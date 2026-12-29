@@ -5,10 +5,12 @@ The plugin's code is loaded on first use and only for a tenant that has the plug
 from __future__ import annotations
 
 import importlib
+import hashlib
 import importlib.util
 import json
 import re
 import shutil
+import subprocess
 import sys
 import threading
 from pathlib import Path
@@ -160,6 +162,7 @@ def import_file(tenant_id: str, source: Path, title: str, actor: str) -> dict:
         model.save(path, document)
     except BaseException:
         shutil.rmtree(path.parent, ignore_errors=True)
+        audit.emit("documents.op_refused", tenant_id=tenant_id, doc_id=doc_id, added_by=actor)  # nothing was imported
         raise
     return {**get(tenant_id, doc_id), "report": report}
 
@@ -206,16 +209,18 @@ def export(tenant_id: str, doc_id: str, out_dir: Path, fmt: str, actor: str) -> 
         out = out_dir / "document.md"
         data = model.to_markdown(document).encode("utf-8")
         out.write_bytes(data)
-        import hashlib
-
         digest, size = hashlib.sha256(data).hexdigest(), len(data)
     elif fmt in ("docx", "pdf"):
         exporter = engine(tenant_id, "export")
         result = exporter.export(document, path, out_dir / "document.docx")
         out, digest, size = out_dir / "document.docx", result["sha256"], result["bytes"]
         if fmt == "pdf":
-            out = exporter.to_pdf(out, out_dir)
-            size = out.stat().st_size
+            try:
+                out = exporter.to_pdf(out, out_dir)
+            except (subprocess.SubprocessError, OSError) as exc:
+                raise RuntimeError(f"LibreOffice could not make the PDF ({type(exc).__name__})") from None
+            data = out.read_bytes()
+            digest, size = hashlib.sha256(data).hexdigest(), len(data)
     else:
         raise ValueError("format must be docx, pdf or md")
     audit.emit("documents.exported", tenant_id=tenant_id, doc_id=doc_id, added_by=actor, format=fmt,

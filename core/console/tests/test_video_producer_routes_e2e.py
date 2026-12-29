@@ -43,7 +43,8 @@ def _install_plugin(tenant: str, *, enable: bool) -> None:
 
 
 @contextmanager
-def _sandbox(tmp_path, *, tenants=("_default",), plugin: str = "enabled", keep_key: bool = True):
+def _sandbox(tmp_path, *, tenants=("_default",), plugin: str = "enabled", keep_key: bool = True,
+             browser_check: bool = False):
     """``test_admin_route._sandbox`` plus the plugin state the API is gated on
     (``plugin`` = "enabled" | "installed" | "absent")."""
     from unittest import mock
@@ -72,6 +73,10 @@ def _sandbox(tmp_path, *, tenants=("_default",), plugin: str = "enabled", keep_k
                     stack.enter_context(mock.patch.object(mod, "_MAX_ACTIVE_JOBS_PER_TENANT", 1000))
                 if hasattr(mod, "_EXEC_POLL_S"):
                     stack.enter_context(mock.patch.object(mod, "_EXEC_POLL_S", 0.05))
+                # these tests record the job instead of drawing it, so they must not need a browser on the test host;
+                # the check itself is proven in test_video_review_2026_12_29.py
+                if hasattr(mod, "_browser_problem") and not browser_check:
+                    stack.enter_context(mock.patch.object(mod, "_browser_problem", lambda pillow_ok: None))
             yield boxed
 
 

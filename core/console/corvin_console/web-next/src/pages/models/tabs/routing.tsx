@@ -18,6 +18,7 @@
  * list has loaded (a card that resets on data load would otherwise overwrite
  * it) and validated against the options.
  */
+import { Link } from "react-router-dom";
 import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertTriangle, Check, Loader2 } from "lucide-react";
@@ -377,9 +378,9 @@ export function RoutingTab({
                   Simple, Medium and Complex turns run on the default model until the month resets.
                   Pinned models above keep working. A Member licence removes this limit.
                 </p>
-                <a href="/app/license" className="text-xs font-medium text-amber-700 dark:text-amber-300 hover:underline">
+                <Link to="/app/license" className="text-xs font-medium text-amber-700 dark:text-amber-300 hover:underline">
                   Upgrade to Member →
-                </a>
+                </Link>
               </div>
             )}
             {costOptimizeQ.data && costOptimizeQ.data.tier === "free" && !costOptimizeQ.data.state.capped && costOptimizeQ.data.measured?.ratio != null && (

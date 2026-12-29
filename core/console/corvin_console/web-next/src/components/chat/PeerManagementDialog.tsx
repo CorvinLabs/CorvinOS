@@ -90,6 +90,7 @@ import {
 } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { presenceView } from "@/lib/a2a-presence";
+import { askConfirm, tell } from "@/lib/dialogs";
 
 // ── helpers ────────────────────────────────────────────────────────
 
@@ -1120,7 +1121,7 @@ function ClearA2ADataSection({ csrf }: { csrf: string }) {
   const [error, setError] = React.useState("");
 
   async function handleClear() {
-    if (!window.confirm("Delete every stored A2A message and attachment on this instance? The audit trail is not affected.")) return;
+    if (!(await askConfirm("Delete every stored A2A message and attachment on this instance? The audit trail is not affected.", { ok: "Delete" }))) return;
     setBusy(true); setError("");
     try {
       await clearA2AFeed(csrf);
@@ -1449,7 +1450,7 @@ function PendingInvitesList() {
       await revokeA2AInvite(ikey, csrf);
       void qc.invalidateQueries({ queryKey: ["a2a", "invites"] });
     } catch (err: unknown) {
-      alert(err instanceof Error ? err.message : String(err));
+      void tell("The invitation was not revoked", err instanceof Error ? err.message : String(err));
     }
   }
 

@@ -1552,7 +1552,6 @@ def _try_openai_tts(text: str, lang: str, voice: "str | None",
     base_url, api_version, model = _openai_tts_endpoint()
     models = list(_vt.openai_models(_openai_tts_pinned_model(), base_url))
     model = models[0]
-    pinned_model = bool(_openai_tts_pinned_model())
     # a model this key was refused a moment ago (say.py keeps the same marker): not asked again
     while len(models) > 1 and model != models[-1] and _say_model_denied_recently(model):
         model = models[models.index(model) + 1]
@@ -1583,12 +1582,6 @@ def _try_openai_tts(text: str, lang: str, voice: "str | None",
                 **({"base_url": base_url} if base_url else {}),
             )
         while True:
-            # A model that would speak this language with an English accent (tts-1 for German) steps aside for the native edge voice
-            # that say.py tries next (tts_voice_table.defers_to_native); say.py brings the accented one back after edge, before any
-            # offline voice of another language. Not a failure of the tier: nothing is recorded.
-            if _vt.defers_to_native(model, lang, pinned=pinned_model):
-                _log.info("in-process OpenAI TTS deferred: model %s would speak '%s' with an accent; the native voice goes first", model, lang)
-                return None
             try:
                 response = client.audio.speech.create(
                     model=model,
@@ -1774,7 +1767,6 @@ _SAY_SKIP_PATTERNS = (
     (re.compile(r"skipping OpenAI TTS — caller reports"), "openai=unreachable"),
     (re.compile(r"openai package not installed"), "openai=not_installed"),
     (re.compile(r"OpenAI TTS model \S+ unavailable \(status=(\d{3})\)"), "openai=model_unavailable_{0}"),
-    (re.compile(r"OpenAI TTS deferred"), "openai=accent_deferred"),
     (re.compile(r"OpenAI TTS failed: ([A-Za-z0-9_]{1,40})"), "openai={0}"),
     (re.compile(r"edge-tts not installed"), "edge=not_installed"),
     (re.compile(r"edge-tts has no voice for"), "edge=no_voice"),

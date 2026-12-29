@@ -53,6 +53,7 @@ import {
 import { RunsTimeline, RunsTree } from "./run-views";
 import { TeamMembersPanel, TeamWeekView } from "./team-parts";
 import { BoardView, TableView, TimelineView, TreeView } from "./views";
+import { askText } from "@/lib/dialogs";
 
 type View = "tree" | "board" | "timeline" | "table" | "graph" | "team" | "activity";
 const VIEWS: { id: View; label: string; icon: typeof ListTree }[] = [
@@ -233,17 +234,17 @@ function ProjectTasks({ spaceSwitch }: { spaceSwitch: React.ReactNode }) {
     },
   });
   // A KB task needs a reason to block/cancel and a definition of done to finish — asked at drop time.
-  const onBoardMove = useCallback((it: Item, status: ItemStatus) => {
+  const onBoardMove = useCallback(async (it: Item, status: ItemStatus) => {
     if (!isKbItem(it)) { move.mutate({ item: it, status }); return; }
     let reason: string | undefined;
     let dod: string | undefined;
     if (status === "blocked" || status === "archived") {
-      reason = window.prompt((status === "blocked" ? "Why is it blocked?" : "Why is it cancelled?")
-        + " (stored in the task file in the knowledge base — no personal data)")?.trim();
+      reason = (await askText(status === "blocked" ? "Why is it blocked?" : "Why is it cancelled?",
+        "", { detail: "Stored in the task file in the knowledge base: no personal data.", maxLength: 500 })) ?? undefined;
       if (!reason) return;
     }
     if (status === "complete") {
-      dod = window.prompt("Definition of done — how was it verified? (stored in the knowledge base)")?.trim();
+      dod = (await askText("Definition of done: how was it verified?", "", { detail: "Stored in the knowledge base.", maxLength: 1000 })) ?? undefined;
       if (!dod) return;
     }
     move.mutate({ item: it, status, reason, dod });

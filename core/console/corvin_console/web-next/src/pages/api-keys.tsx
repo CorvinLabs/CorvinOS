@@ -30,6 +30,7 @@ import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { Label } from "@/components/ui/label";
 import { api } from "@/lib/api";
+import { askConfirm } from "@/lib/dialogs";
 
 // ── Types ─────────────────────────────────────────────────────────────────
 
@@ -181,7 +182,7 @@ function KeyCard({ keyName, label, hint, present, pubkey, csrf, onRotated }: Key
   const { session } = useAuth();
 
   async function handleDelete() {
-    if (!window.confirm(`Delete the stored ${label} key? Consumers stop using it.`)) return;
+    if (!(await askConfirm(`Delete the stored ${label} key? Consumers stop using it.`, { ok: "Delete" }))) return;
     setDeleting(true);
     setError(null);
     try {

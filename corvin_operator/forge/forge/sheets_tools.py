@@ -21,7 +21,8 @@ DESCRIPTORS = [{
         "apply (wb_id, ops, base_version from show) | export (wb_id, format: xlsx|csv) | import (file inside your "
         "workspace: .xlsx or .csv).\nops (sheet = id or name, default first): {op:set_rows,sheet?,at:'A1',rows:[[...]]} "
         "(best way to write a table; '=...' is a formula), set_cells {cells:{A1:value|'=SUM(B2:B9)'}}, clear {range}, "
-        "set_style {range,style:{bold,italic,color:'#rrggbb',fill,align,format:general|number|integer|currency|percent|date}}, "
+        "set_style {range,style:{bold,italic,color:'#rrggbb',fill,align,format:general|number|integer|currency|percent|date|datetime|time,"
+        "symbol:'€'|'$'|'£'}}, "
         "set_width {column,width}, freeze {rows}, insert_rows|delete_rows|insert_cols|delete_cols {at,count?}, "
         "sort {range,column,descending?}, add_sheet {name}, rename_sheet {sheet,name}, delete_sheet, duplicate_sheet, "
         "add_chart {sheet?,type:bar|line|pie,range,title} (first row = series names, first column = labels), "
@@ -72,13 +73,19 @@ def _repo() -> None:
         sys.path.insert(0, repo)  # this checkout's core, not another one an editable install points at
 
 
+#: Where a person's and the agent's own files are. Not the tenant's settings, keys, logs or learned data.
+_WORK_DIRS = ("sessions", "office", "canvases", "projects")
+
+
 def _confined(tenant_id: str, value: Any) -> Path:
     from core.paths.tenant import tenant_home
 
     home = tenant_home(tenant_id).resolve()
     target = Path(str(value or "")).resolve()
-    if home not in target.parents or not target.is_file():
+    if not any(home / name in target.parents for name in _WORK_DIRS) or not target.is_file():
         raise ValueError("file must be a file inside your workspace")
+    if any(part.startswith(".") for part in target.relative_to(home).parts):
+        raise ValueError("hidden files stay where they are")
     return target
 
 
@@ -117,7 +124,10 @@ def _sheet(tenant_id: str, args: dict) -> dict:
             return {"ok": True, "file": str(out), "title": workbook["title"]}
         if action == "import":
             source = _confined(tenant_id, args.get("file"))
-            kind = "xlsx" if source.suffix.lower() in (".xlsx", ".xlsm") else "csv"
+            suffix = source.suffix.lower()
+            if suffix not in (".xlsx", ".xlsm", ".csv", ".tsv"):
+                raise ValueError("import takes an .xlsx, .xlsm, .csv or .tsv file")
+            kind = "xlsx" if suffix in (".xlsx", ".xlsm") else "csv"
             workbook = host.import_file(tenant_id, source, str(args.get("title") or source.stem), "agent", kind)
             return {**_brief(workbook), "not_taken_over": workbook["report"]}
         raise ValueError("action must be list, create, show, apply, export or import")
@@ -151,10 +161,10 @@ def _files(tenant_id: str, args: dict) -> dict:
         if action == "open_in":
             return service.open_in(tenant_id, item, str(args.get("app") or ""), "agent")
         if action == "insert":
-            service.insert(tenant_id, str(args.get("source") or ""), str(args.get("target") or ""), "agent",
-                           sheet=args.get("sheet"), area=args.get("range"), chart_id=args.get("chart_id"),
-                           slide_id=args.get("slide_id"), as_picture=bool(args.get("as_picture")))
-            return {"ok": True}
+            done = service.insert(tenant_id, str(args.get("source") or ""), str(args.get("target") or ""), "agent",
+                                  sheet=args.get("sheet"), area=args.get("range"), chart_id=args.get("chart_id"),
+                                  slide_id=args.get("slide_id"), as_picture=bool(args.get("as_picture")))
+            return {"ok": True, **({"note": done["note"]} if done.get("note") else {})}
         if action == "refresh":
             document = service.refresh_links(tenant_id, item.partition(":")[2], "agent")
             return {"ok": True, "refreshed": document["refreshed"]}

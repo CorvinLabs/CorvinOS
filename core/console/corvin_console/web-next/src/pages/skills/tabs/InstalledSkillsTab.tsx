@@ -12,6 +12,7 @@ import { Trash2, RefreshCw } from 'lucide-react';
 import { useSkillManager } from '../SkillManagerContext';
 import { SkillCard } from '../components/SkillCard';
 import { SKILLS_INSTALLED, errorMessage } from '../endpoints';
+import { askConfirm } from "@/lib/dialogs";
 
 export interface SkillInfo {
   skill_id: string;
@@ -51,7 +52,7 @@ export function InstalledSkillsTab({ canUninstall }: InstalledSkillsTabProps) {
 
   const handleUninstall = useCallback(
     async (skill: SkillInfo) => {
-      if (!window.confirm(`Remove "${skill.skill_id}" v${skill.version}? This cannot be undone.`)) {
+      if (!(await askConfirm(`Remove "${skill.skill_id}" v${skill.version}? This cannot be undone.`, { ok: "Remove" }))) {
         return;
       }
       await uninstall(skill.skill_id, skill.version);

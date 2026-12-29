@@ -39,6 +39,7 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Switch } from '@/components/ui/switch'
 import { cn } from '@/lib/utils'
+import { askConfirm } from '@/lib/dialogs'
 
 interface WorkerStatus {
   running: boolean
@@ -197,7 +198,7 @@ export default function GitHubIntegrationPanel() {
   }
 
   const handleDisconnect = async () => {
-    if (!window.confirm('Disconnect from GitHub? Automatic sync will stop.')) {
+    if (!(await askConfirm('Disconnect from GitHub? Automatic sync will stop.', { ok: 'Disconnect' }))) {
       return
     }
 

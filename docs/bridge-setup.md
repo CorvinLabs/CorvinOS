@@ -308,13 +308,13 @@ Precedence: `CORVIN_TTS_PROVIDER` in `service.env` (operator) beats
 | Pin | Bridge attempt order |
 |---|---|
 | none / `auto` | OpenAI → edge-tts → Piper → text-only |
-| `openai` | OpenAI → Piper → text-only (**edge-tts is never attempted**) |
+| `openai` | OpenAI → edge-tts → Piper → text-only (the same order as without a pin) |
 | `edge` | edge-tts → Piper → text-only |
 | `piper` | Piper → text-only |
 
-A pinned cloud provider falls back to the LOCAL tier only, never to the other
-cloud — a pin is a data-flow decision ("my summaries go to OpenAI, or stay on
-this machine"), not a preference. When the pinned tier and Piper both fail the
+A pin names where the order starts; the providers after it follow (operator decision 2026-12-29, before that an
+`openai` pin skipped edge-tts here). To keep summaries on this machine, pin `piper` or set
+`CORVIN_TTS_LOCAL_ONLY=1`. When the pinned tier and Piper both fail the
 reply carries a notice naming the pin. **A change to `service.env` reaches a
 bridge daemon only after `systemctl --user restart corvin-voice-bridge-adapter`
 (and `…-discord` / `…-email`)** — the unit loads the file into the process

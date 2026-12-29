@@ -30,6 +30,7 @@ import { setOpenCanvasContext } from "@/lib/canvas-context";
 interface PanelHandle {
   handle(message: unknown): void;
   hasUnsaved(): boolean;
+  settle?(ms?: number): Promise<boolean>;
   destroy(): void;
 }
 interface CanvasPanelGlobal {
@@ -66,6 +67,11 @@ interface PanelRequest {
 const statusOf = (e: unknown) => (e as { status?: number } | null)?.status;
 const messageOf = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const isRefusal = (status?: number) => status !== undefined && status >= 400 && status < 500 && ![401, 408, 429].includes(status);
+
+let mounted: PanelHandle | null = null;
+/** Before the open drawing is taken into a document or slide: text still being typed belongs to it, and everything has
+ *  to be saved first. False when that did not work. */
+export const settleCanvas = async (): Promise<boolean> => (await mounted?.settle?.()) ?? true;
 
 const PANEL_SRC = `${import.meta.env.BASE_URL}canvas-panel/canvas-panel.js`;
 let panelLoad: Promise<void> | null = null;
@@ -333,6 +339,7 @@ export function CanvasPane({
             void onRequest(req);
           },
         });
+        mounted = panel;
         setReady(true);
         // Open the chat's existing drawing, or start the first one - the same behaviour as before the panel was shared.
         const { canvases } = await listCanvasSet(ownerScope, ownerRef);
@@ -363,6 +370,7 @@ export function CanvasPane({
       closeSocket();
       setOpenCanvasContext(null);
       maximizeRef.current?.(false); // a remounted panel starts restored, so the page must too
+      if (mounted === panel) mounted = null;
       if (panel) panel.destroy(); // hands over what is not saved yet (canvasFlush)
       panel = null;
     };

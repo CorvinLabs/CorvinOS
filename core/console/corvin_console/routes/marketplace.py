@@ -14,6 +14,7 @@ Routes:
 The new source of truth is JSON manifests (plugin.json) in corvin_operator/marketplace/.
 """
 
+import asyncio
 import json
 import logging
 import os
@@ -53,7 +54,7 @@ class _IndexManager:
     def set_index_path(self, path: Path) -> None:
         """Set the path to plugins.json."""
         self._index_path = Path(path)
-        self._index = None  # Invalidate cache
+        refresh_index()  # Invalidate cache
 
     def get_index(self) -> Dict[str, Any]:
         """Load and cache the marketplace index."""
@@ -145,8 +146,13 @@ _index_manager = _IndexManager()
 
 
 def refresh_index() -> None:
-    """Forget the cached index, so the next reader loads the current one."""
+    """Forget the cached index AND what each entry resolved to, so the next reader sees the current source. A
+    plugin that had "no local source" when it was first listed is installable once the source was synced; the
+    index itself (``generated_at``) need not have changed for that."""
+    global _RESOLVE_CACHE
     _index_manager._index = None
+    # A new dict, not clear(): a listing running on another thread keeps writing its old answers into the old one.
+    _RESOLVE_CACHE = {}
 
 
 def set_marketplace_index_path(path: Path) -> None:
@@ -197,6 +203,14 @@ async def list_plugins(
     circuit-breaker reporting) are untouched — they measure install health,
     which is a real signal, rather than deciding who may see a list.
     """
+    # Off the event loop, as one awaited unit: the first index read and the first resolve may download from GitHub,
+    # and the audit record is written to the hash chain.
+    return await asyncio.to_thread(_list_plugins, rec, category, tier, limit)
+
+
+def _list_plugins(rec: session_auth.SessionRecord, category: Optional[str], tier: Optional[str],
+                  limit: int) -> Dict[str, Any]:
+    """The blocking body of :func:`list_plugins`."""
     index = _index_manager.get_index()
     plugins = index.get("plugins", [])
 
@@ -245,7 +259,7 @@ async def list_plugins(
 # ── Local state join (ADR-0892) ───────────────────────────────────────────
 
 #: index_id -> (registry_id | None, blocker | None); keyed on the index the ids
-#: came from so a reload of plugins.json invalidates it.
+#: came from so a reload of plugins.json invalidates it, and dropped by refresh_index().
 _RESOLVE_CACHE: Dict[str, tuple[Optional[str], Optional[str]]] = {}
 _RESOLVE_CACHE_KEY: Optional[str] = None
 
@@ -254,14 +268,15 @@ def _resolve_index_id(index_id: str) -> tuple[Optional[str], Optional[str]]:
     """``(registry_id, blocker)`` — exactly the resolution the install route
     performs (marketplace_resolve), so "installable" here and "installed" there
     cannot disagree."""
-    global _RESOLVE_CACHE_KEY
+    global _RESOLVE_CACHE, _RESOLVE_CACHE_KEY
     from . import marketplace_resolve as _resolve
 
     key = str((_index_manager.get_index().get("generated_at")) or "")
     if key != _RESOLVE_CACHE_KEY:
-        _RESOLVE_CACHE.clear()
+        _RESOLVE_CACHE = {}
         _RESOLVE_CACHE_KEY = key
-    hit = _RESOLVE_CACHE.get(index_id)
+    cache = _RESOLVE_CACHE
+    hit = cache.get(index_id)
     if hit is not None:
         return hit
     if not _resolve.available():
@@ -273,7 +288,7 @@ def _resolve_index_id(index_id: str) -> tuple[Optional[str], Optional[str]]:
             out = (None, str(exc))
         except Exception as exc:  # noqa: BLE001 — a broken manifest is a blocker, not a 500
             out = (None, f"manifest unreadable: {type(exc).__name__}")
-    _RESOLVE_CACHE[index_id] = out
+    cache[index_id] = out
     return out
 
 
@@ -351,7 +366,7 @@ async def get_plugin(
 
     Returns the complete plugin.json manifest (ADR-0511).
     """
-    index = _index_manager.get_index()
+    index = await asyncio.to_thread(_index_manager.get_index)
     plugin = index.get("by_id", {}).get(plugin_id)
 
     if not plugin:
@@ -378,7 +393,7 @@ async def marketplace_stats(
       "schema_version": str
     }
     """
-    index = _index_manager.get_index()
+    index = await asyncio.to_thread(_index_manager.get_index)
 
     return {
         "total_plugins": index.get("plugin_count", 0),
@@ -402,8 +417,8 @@ async def reload_index(
     """
     Reload marketplace index from disk (for development/testing).
     """
-    _index_manager._index = None  # Invalidate cache
-    index = _index_manager.get_index()
+    refresh_index()
+    index = await asyncio.to_thread(_index_manager.get_index)
     console_audit.action_performed(
         tenant_id=rec.tenant_id,
         sid_fingerprint=rec.sid_fingerprint,

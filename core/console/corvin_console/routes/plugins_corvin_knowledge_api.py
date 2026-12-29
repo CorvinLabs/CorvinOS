@@ -34,6 +34,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 from ..deps import require_csrf, require_session
+from .. import audit as console_audit
 from .. import kb_projection
 from corvin_core.process_signals import run_tree_safe as _run_tree_safe  # Windows: no hang on timeout
 
@@ -631,7 +632,9 @@ async def put_ide_nav_repos(body: Dict[str, Any] = Body(...), session: Any = Dep
         raise HTTPException(status_code=409, detail=str(exc)) from None
 
 
-_GIT_ENV_KEEP = ("PATH", "HOME", "LANG", "SSH_AUTH_SOCK", "GIT_SSH_COMMAND")
+#: the list the board projector gives its KB subprocesses: no secrets, and what git needs to start on Windows
+#: (SYSTEMROOT, USERPROFILE, TEMP, ...)
+_GIT_ENV_KEEP = kb_projection._ENV_KEEP
 
 
 def _git(args: List[str], cwd: Path) -> subprocess.CompletedProcess[str]:
@@ -1112,15 +1115,83 @@ def _lock_fd(fd: int, lock: bool) -> None:
     fcntl.flock(fd, fcntl.LOCK_EX if lock else fcntl.LOCK_UN)
 
 
+def _audit_action(session: Any, action: str, *, failed: Optional[str] = None, denied: Optional[str] = None) -> None:
+    """One record per outcome of a mutating KG route: who (session fingerprint), what, a closed reason code. Never the
+    remote URL, the path or git's output (a URL may carry a credential)."""
+    common = {"tenant_id": getattr(session, "tenant_id", "_default"),
+              "sid_fingerprint": str(getattr(session, "sid_fingerprint", "") or ""),
+              "action": action, "target_kind": "knowledge_base", "target_id": _PLUGIN_ID}
+    if denied is not None:
+        console_audit.action_denied(**common, reason=denied)
+    elif failed is not None:
+        console_audit.action_failed(**common, reason=failed)
+    else:
+        console_audit.action_performed(**common)
+
+
+def _require_plugin_enabled(session: Any, action: str) -> None:
+    """A disabled or uninstalled plugin does nothing (fail-closed: an unreadable registry reads as absent)."""
+    state = kb_projection.kg_plugin_state(getattr(session, "tenant_id", "_default"))
+    if state != "enabled":
+        _audit_action(session, action, denied=f"plugin_{state}")
+        raise HTTPException(status_code=409, detail="the Knowledge Graph plugin is not enabled for this tenant")
+
+
+_REMOTE_URL_RE = re.compile(r"(?:https://|ssh://)[^\s-][^\s]*|[A-Za-z0-9_.][A-Za-z0-9_.-]*@[A-Za-z0-9][A-Za-z0-9.-]*:[^\s:-][^\s:]*")
+
+
+def _sync_remote(tenant_id: str, value: Any) -> str:
+    """The remote a sync talks to: the configured ``remote_url``, or ``origin`` when none is set. git runs some remote
+    strings as a command (``ext::``, a leading ``-``), so only https, ssh and ``user@host:path`` are passed on. A local
+    repository is the operator's tenant's choice alone and never lies in another tenant's home (as ``repo_path``)."""
+    url = str(value or "").strip()
+    if not url:
+        return "origin"
+    if _REMOTE_URL_RE.fullmatch(url):
+        return url
+    if _is_operator_tenant(tenant_id) and "::" not in url and not url.startswith("-") and Path(url).is_absolute():
+        try:
+            target = Path(url).resolve(strict=True)
+            own = kb_projection.tenant_kb_path(tenant_id).parent.resolve()
+        except (OSError, RuntimeError):
+            target = None
+        if target is not None and target.is_dir() and (
+                target.is_relative_to(own) or not target.is_relative_to(own.parent)):
+            return str(target)
+    raise HTTPException(status_code=422, detail="remote_url must be an https:// or ssh:// URL or user@host:path")
+
+
+def _git_message(text: str) -> str:
+    """git's error text for the person, without the user name and password a URL may carry."""
+    return re.sub(r"(?<=://)[^/\s@]+@", "", str(text or "").strip())[:300]
+
+
 @router.post("/sync")
 def sync_repository(
     body: SyncRequest, session: Any = Depends(require_csrf)
 ) -> Dict[str, Any]:
-    """Pull, push or both against the plugin's Corvin-Knowledge checkout."""
+    """Pull, push or both between the plugin's knowledge base and its remote (``remote_url``, else ``origin``)."""
     sync_type = body.sync_type
     if sync_type not in ("pull", "push", "both"):
         raise HTTPException(status_code=400, detail=f"unknown sync_type {sync_type!r}")
-    repo_path = Path(effective_config(getattr(session, "tenant_id", "_default"))["repo_path"]).expanduser()
+    action = f"kb.sync_{sync_type}"
+    _require_plugin_enabled(session, action)
+    try:
+        result = _sync(sync_type, getattr(session, "tenant_id", "_default"))
+    except HTTPException as exc:
+        _audit_action(session, action, failed=f"refused_{exc.status_code}")
+        raise
+    except Exception:
+        _audit_action(session, action, failed="internal_error")
+        raise
+    _audit_action(session, action, failed=None if result["status"] == "success" else result["status"])
+    return result
+
+
+def _sync(sync_type: str, tenant_id: str) -> Dict[str, Any]:
+    config = effective_config(tenant_id)
+    remote = _sync_remote(tenant_id, config.get("remote_url"))
+    repo_path = Path(config["repo_path"]).expanduser()
     if not repo_path.exists():
         raise HTTPException(status_code=400, detail=f"Repository not found at {repo_path}")
     # `git fetch` / `merge` / `push` against the operator's REAL sibling checkout is
@@ -1129,7 +1200,7 @@ def sync_repository(
     # configured other repository is the operator's choice and stays allowed — for the
     # operator's tenant only, validated by _repo_allowed() (ADR-2316, T-0345).
     sibling = (kb_projection._REPO_ROOT.parent / "Corvin-Knowledge")
-    if kb_projection.kb_repo(getattr(session, "tenant_id", "_default")) is None and \
+    if kb_projection.kb_repo(tenant_id) is None and \
             repo_path.resolve() == sibling.resolve():
         raise HTTPException(
             status_code=409,
@@ -1149,23 +1220,26 @@ def sync_repository(
     if sync_type in ("pull", "both"):
         try:
             with _kb_lock(repo_path):
-                _git(["fetch", "origin"], repo_path)
+                fetch = _git(["fetch", remote, "main"], repo_path)
                 # fast-forward only: a merge commit (or a conflicted tree) in the KB checkout
-                # would be written by no KB writer and is not this button's decision
-                merge = _git(["merge", "--ff-only", "origin/main"], repo_path)
-            if merge.returncode != 0:
+                # would be written by no KB writer and is not this button's decision. Nothing is
+                # merged after a failed fetch: FETCH_HEAD would be an older sync's.
+                merge = _git(["merge", "--ff-only", "FETCH_HEAD"], repo_path) if fetch.returncode == 0 else None
+            if merge is None:
+                result["errors"].append(f"Fetch failed: {_git_message(fetch.stderr)}")
+            elif merge.returncode != 0:
                 result["status"] = "conflict"
-                result["conflicts"].append(f"Not a fast-forward — reconcile in the checkout: {merge.stderr.strip()[:300]}")
+                result["conflicts"].append(f"Not a fast-forward — reconcile in the checkout: {_git_message(merge.stderr)}")
         except subprocess.TimeoutExpired:
             result["errors"].append("Git operation timed out")
         except OSError as exc:
             result["errors"].append(f"Pull failed: {exc}")
 
-    if sync_type in ("push", "both") and result["status"] == "success":
+    if sync_type in ("push", "both") and result["status"] == "success" and not result["errors"]:
         try:
-            push = _git(["push", "origin", "main"], repo_path)
+            push = _git(["push", remote, "main"], repo_path)
             if push.returncode != 0:
-                result["errors"].append(f"Push failed: {push.stderr}")
+                result["errors"].append(f"Push failed: {_git_message(push.stderr)}")
         except subprocess.TimeoutExpired:
             result["errors"].append("Git push operation timed out")
         except OSError as exc:
@@ -1173,6 +1247,8 @@ def sync_repository(
 
     if result["errors"]:
         result["status"] = "error"
+    if result["status"] != "success":
+        result["message"] = f"Sync operation '{sync_type}' did not complete"
     return result
 
 
@@ -1181,11 +1257,14 @@ async def init_plugin(session: Any = Depends(require_csrf)) -> Dict[str, Any]:
     """Called on plugin installation: default config. Only the operator's tenant owns the
     shared file; for any other tenant this is a no-op that reports its effective config."""
     tenant_id = getattr(session, "tenant_id", "_default")
+    await asyncio.to_thread(_require_plugin_enabled, session, "kb.config_init")
     if _is_operator_tenant(tenant_id):
         try:
             save_config(DEFAULT_CONFIG.copy())
         except OSError as exc:
+            await asyncio.to_thread(_audit_action, session, "kb.config_init", failed="write_failed")
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+    await asyncio.to_thread(_audit_action, session, "kb.config_init")
     return {
         "status": "initialized",
         "message": "Plugin initialized successfully",
@@ -1196,10 +1275,16 @@ async def init_plugin(session: Any = Depends(require_csrf)) -> Dict[str, Any]:
 @router.post("/cleanup")
 async def cleanup_plugin(session: Any = Depends(require_csrf)) -> Dict[str, Any]:
     """Called on plugin uninstallation: remove the config file (the operator's tenant only —
-    the file is shared by every tenant of the install)."""
+    the file is shared by every tenant of the install). Refused while the plugin is enabled: it would
+    drop the configuration a running plugin reads."""
+    if await asyncio.to_thread(kb_projection.kg_plugin_state, getattr(session, "tenant_id", "_default")) == "enabled":
+        await asyncio.to_thread(_audit_action, session, "kb.config_cleanup", denied="plugin_enabled")
+        raise HTTPException(status_code=409, detail="disable the Knowledge Graph plugin before its configuration is removed")
     try:
         if _is_operator_tenant(getattr(session, "tenant_id", "_default")) and CONFIG_FILE.exists():
             CONFIG_FILE.unlink()
     except OSError as exc:
+        await asyncio.to_thread(_audit_action, session, "kb.config_cleanup", failed="delete_failed")
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    await asyncio.to_thread(_audit_action, session, "kb.config_cleanup")
     return {"status": "cleaned", "message": "Plugin cleaned up successfully"}
