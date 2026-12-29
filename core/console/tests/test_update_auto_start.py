@@ -40,6 +40,10 @@ def repo(tmp_path, monkeypatch):
     monkeypatch.setenv("CORVIN_SRC_DIR", str(src))
     monkeypatch.setattr(UpdateManager, "state_path", lambda self: tmp_path / "state.json")
     monkeypatch.setattr(um, "_use_systemd_run", lambda: False)
+    # The session guard (see test_update_session_guard.py) is exercised there; here the
+    # host's own sessions and the sandboxed CORVIN_HOME under the temp dir must not defer.
+    monkeypatch.setattr(um, "_activity_roots", lambda src: [])
+    monkeypatch.setattr(um, "_home_is_isolated", lambda home=None: False)
     return src, origin
 
 

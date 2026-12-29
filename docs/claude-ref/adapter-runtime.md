@@ -1081,6 +1081,27 @@ on latest tag, HEAD has commits past latest tag (dev tree).
 - Don't run `npm install`/`pip install` from the autoupdate hook.
 - Don't move `maybe_autoupdate` to `cmd_doctor`/`cmd_status` (read-only paths).
 
+### Console auto-update on start — waits until sessions have ended
+
+`corvin_console.update_manager.auto_update_on_start` (scheduled by the lifespan of BOTH
+hosts through `schedule_auto_update`) runs `update.ps1`/`update.sh`, which stops every
+console on the machine and autostashes uncommitted work. Before it starts the updater it
+asks `auto_update_blocker(src)`:
+
+| Verdict | Meaning | What happens |
+|---|---|---|
+| `isolated-home` | `CORVIN_HOME` lies under the system temp dir (test / fresh-install sandbox; its HOME is redirected, so the operator's `auto_update: false` is invisible to it) | returns at once, not even a `git fetch` on the shared checkout |
+| `local-changes` | `git status --porcelain --untracked-files=no` is non-empty (or git failed) | waits; the automatic path never stashes work |
+| `session-active` | a file in any session root was written within `AUTO_UPDATE_IDLE_S` (30 min): `tenants/*/global/web_chat/sessions/*` and `tenants/*/session_ledger/*/*/*` of `CORVIN_HOME`, `~/.corvin` and `<src>/.corvin`, plus `~/.claude/projects/*/*.jsonl` | waits |
+
+While waiting it re-checks every `AUTO_UPDATE_POLL_S` (5 min), audits the first deferral per
+reason as `settings.update_deferred` (target = the reason), and ends with `disabled` when the
+operator switches auto-update off meanwhile. The scan is stat-only, bounded
+(`_ACTIVITY_MAX_FILES`) and runs in `asyncio.to_thread`. A MANUAL update is unchanged — it is
+the operator's own call. Incident 2026-12-29: a Playwright test console with an empty
+`CORVIN_HOME` auto-updated the real checkout mid-session, stopped 13 console processes and
+left a session's edits in an unapplied stash. Tests: `core/console/tests/test_update_session_guard.py`.
+
 ---
 
 ## Bridge-daemon network-outage resilience (Discord)
