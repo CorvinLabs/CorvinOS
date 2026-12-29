@@ -20,6 +20,7 @@ from pydantic import BaseModel, Field
 from starlette.background import BackgroundTask
 
 from core.canvas.paths import tenant_canvas_dir
+from core.office import service as office
 from core.slides import audit, host
 
 from .. import auth as session_auth
@@ -42,7 +43,7 @@ async def _call(fn, *args, **kwargs) -> Any:
         return await asyncio.to_thread(fn, *args, **kwargs)
     except host.SlidesUnavailable as exc:
         raise HTTPException(404, str(exc)) from None
-    except host.DeckNotFound:
+    except (host.DeckNotFound, office.ItemNotFound):
         raise HTTPException(404, "not found") from None
     except audit.SlidesAuditError:
         raise HTTPException(503, "the change could not be recorded, so it was not made") from None
@@ -117,8 +118,9 @@ def _check_template(tenant_id: str, source: Path) -> None:
 
 @router.delete("/slides/decks/{deck_id}")
 async def delete_deck(deck_id: str, rec: Write) -> dict:
-    await _call(host.delete, rec.tenant_id, deck_id, "user")
-    return {"deleted": deck_id}
+    """Into the Storage trash; deleting for good is a second step there."""
+    await _call(office.trash, rec.tenant_id, f"deck:{deck_id}", "user")
+    return {"trashed": deck_id}
 
 
 @router.post("/slides/decks/{deck_id}/ops")

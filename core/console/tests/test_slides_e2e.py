@@ -140,8 +140,9 @@ class SlidesEndToEnd(unittest.TestCase):
                                   "slides.undone", "slides.exported", "slides.deck_imported"}, names)
             self.assertNotIn("Q3 Review", json.dumps([e for e in events if e["event_type"].startswith("slides.")]))
 
+            # "Delete" moves the deck into the storage trash: hidden in the app, restorable there
             self.assertEqual(client.delete(url, headers=headers).status_code, 200)
-            self.assertEqual(client.get(url).status_code, 404)
+            self.assertNotIn(deck["deck_id"], [d["deck_id"] for d in client.get(_BASE).json()["decks"]])
 
 
 if __name__ == "__main__":

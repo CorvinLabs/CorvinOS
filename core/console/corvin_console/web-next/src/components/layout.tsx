@@ -35,6 +35,8 @@ import {
   Blocks,
   Palette,
   FileText,
+  HardDrive,
+  Table,
   FolderKanban,
   Server,
   Settings,
@@ -190,6 +192,8 @@ export const NAV_GROUPS: NavGroup[] = [
       { to: "/app/initiatives", label: "Tasks", icon: ListChecks },
       // Projects (ADR-2315): the tenant's project folders. Also a PANELS entry (registry.tsx).
       { to: "/app/projects", label: "Projects", icon: FolderKanban },
+      // The office suite's storage (core/office): documents, spreadsheets, presentations, drawings, files.
+      { to: "/app/storage", label: "Storage", icon: HardDrive },
     ],
   },
   // ONE marketplace (ADR-0892): plugins (browse + install + manage), skill
@@ -517,6 +521,7 @@ const MANIFEST_ICONS: Record<string, React.ComponentType<{ className?: string }>
   Blocks,
   Palette, // Paint
   FileText, // Documents
+  Table, // Sheets
   Settings,
   Zap: Sparkles,
   Shield: ShieldCheck,

@@ -92,10 +92,13 @@ export function CanvasPane({
   ownerRef,
   csrf,
   onMaximizeChange,
+  initialCanvasId,
 }: {
   ownerScope: CanvasOwnerScope;
   ownerRef: string;
   csrf: string;
+  /** Open this drawing instead of the one worked on last. */
+  initialCanvasId?: string | null;
   /** The panel's maximise button: the page then gives the canvas and the chat the whole window. */
   onMaximizeChange?: (on: boolean) => void;
 }) {
@@ -337,7 +340,8 @@ export function CanvasPane({
         // The one worked on last, not the first ever made: that is where the latest drawing is.
         const latest = [...canvases].sort((a, b) => b.updated_at - a.updated_at)[0];
         try {
-          await openCanvas(latest?.canvas_id);
+          const wanted = canvases.find((c) => c.canvas_id === initialCanvasId);
+          await openCanvas((wanted ?? latest)?.canvas_id);
         } catch (e) {
           // This drawing cannot be opened: the others still can.
           deliver({ type: "canvasList", canvases });
@@ -362,7 +366,7 @@ export function CanvasPane({
       if (panel) panel.destroy(); // hands over what is not saved yet (canvasFlush)
       panel = null;
     };
-  }, [ownerScope, ownerRef, csrf]);
+  }, [ownerScope, ownerRef, csrf, initialCanvasId]);
 
   if (error) {
     return (

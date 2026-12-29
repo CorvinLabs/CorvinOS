@@ -2201,21 +2201,23 @@ class SlidesDeckHandler:
 
     def purge(self, subject_id: str, request_id: str) -> ErasureLayerResult:
         t0 = time.time()
-        root = _tenant_home(self.tenant_id) / "slides"
-        if not root.is_dir():
+        home = _tenant_home(self.tenant_id)
+        roots = [r for r in (home / "office" / "slides", home / "slides") if r.is_dir()]
+        if not roots:
             return _result(self.layer_id, t0, 0, absent=True, absent_reason="slide deck store absent",
                            empty_reason="", applied_reason="")
         removed = 0
         # A deck has no identity fields, so the id is looked for as a whole word in everything written.
         named = re.compile(rf"(?<![\w.-]){re.escape(subject_id)}(?![\w-]|\.\w)")
         try:
-            for deck in sorted(p for p in root.iterdir() if p.is_dir()):
-                for document in deck.rglob("*.json"):
-                    if subject_id and named.search(document.read_text(encoding="utf-8", errors="replace")):
-                        shutil.rmtree(deck)
-                        removed += 1
-                        break
-            removed += _purge_path(root, subject_id)  # records that carry an identity key or are named after them
+            for root in roots:
+                for deck in sorted(p for p in root.iterdir() if p.is_dir()):
+                    for document in deck.rglob("*.json"):
+                        if subject_id and named.search(document.read_text(encoding="utf-8", errors="replace")):
+                            shutil.rmtree(deck)
+                            removed += 1
+                            break
+                removed += _purge_path(root, subject_id)  # records with an identity key or named after them
         except Exception as exc:  # noqa: BLE001
             return ErasureLayerResult(
                 layer_id=self.layer_id, status=LayerStatus.FAILED, count=removed,
@@ -2238,23 +2240,25 @@ class DocumentsHandler:
 
     def purge(self, subject_id: str, request_id: str) -> ErasureLayerResult:
         t0 = time.time()
-        root = _tenant_home(self.tenant_id) / "documents"
-        if not root.is_dir():
+        home = _tenant_home(self.tenant_id)
+        roots = [r for r in (home / "office" / "documents", home / "documents") if r.is_dir()]
+        if not roots:
             return _result(self.layer_id, t0, 0, absent=True, absent_reason="document store absent",
                            empty_reason="", applied_reason="")
         removed = 0
         named = re.compile(rf"(?<![\w.-]){re.escape(subject_id)}(?![\w-]|\.\w)")
         try:
-            for folder in sorted(p for p in root.iterdir() if p.is_dir()):
-                for stored in folder.rglob("*.json"):
-                    if subject_id and named.search(stored.read_text(encoding="utf-8", errors="replace")):
-                        shutil.rmtree(folder)
-                        removed += 1
-                        sets = root.parent / "canvases" / "project"  # the drawings' Paint canvases
-                        for canvases in sets.glob(f"documents-{folder.name}*"):
-                            shutil.rmtree(canvases)
-                        break
-            removed += _purge_path(root, subject_id)
+            for root in roots:
+                for folder in sorted(p for p in root.iterdir() if p.is_dir()):
+                    for stored in folder.rglob("*.json"):
+                        if subject_id and named.search(stored.read_text(encoding="utf-8", errors="replace")):
+                            shutil.rmtree(folder)
+                            removed += 1
+                            sets = home / "canvases" / "project"  # the drawings' Paint canvases
+                            for canvases in sets.glob(f"documents-{folder.name}*"):
+                                shutil.rmtree(canvases)
+                            break
+                removed += _purge_path(root, subject_id)
         except Exception as exc:  # noqa: BLE001
             return ErasureLayerResult(
                 layer_id=self.layer_id, status=LayerStatus.FAILED, count=removed,
@@ -2263,6 +2267,71 @@ class DocumentsHandler:
         return _result(self.layer_id, t0, removed, absent=False, absent_reason="",
                        empty_reason="no document mentioned the subject",
                        applied_reason="removed {n} document(s) for subject")
+
+
+def _file_text(path: Path) -> str:
+    """What an uploaded file says, as far as it can be read: plain text, or the XML inside an office file."""
+    with path.open("rb") as handle:
+        head = handle.read(4)
+    if head == b"PK\x03\x04":
+        import zipfile
+
+        out, budget = [], 50_000_000
+        with zipfile.ZipFile(path) as archive:
+            for info in archive.infolist():
+                if info.filename.endswith(".xml") and info.file_size < budget:
+                    budget -= info.file_size
+                    out.append(archive.read(info).decode("utf-8", errors="replace"))
+        return "\n".join(out)
+    with path.open("rb") as handle:
+        return handle.read(20_000_000).decode("utf-8", errors="replace")
+
+
+@dataclass
+class OfficeStorageHandler:
+    """GDPR Art. 17 erasure for the rest of the shared office storage (core/office).
+
+    Workbooks and uploaded files that mention the subject are removed as a whole; a folder named after the
+    subject is renamed. Documents and slide decks have their own handlers above.
+    """
+    tenant_id: str = "_default"
+    layer_id: str = "L-office"
+
+    def purge(self, subject_id: str, request_id: str) -> ErasureLayerResult:
+        t0 = time.time()
+        office = _tenant_home(self.tenant_id) / "office"
+        if not office.is_dir():
+            return _result(self.layer_id, t0, 0, absent=True, absent_reason="office storage absent",
+                           empty_reason="", applied_reason="")
+        removed = 0
+        named = re.compile(rf"(?<![\w.-]){re.escape(subject_id)}(?![\w-]|\.\w)")
+        try:
+            for store in ("sheets", "files"):
+                if not (office / store).is_dir():
+                    continue
+                for folder in sorted(p for p in (office / store).iterdir() if p.is_dir()):
+                    stored = [p for p in folder.rglob("*") if p.is_file() and (p.suffix == ".json" or p.name == "blob")]
+                    if subject_id and any(named.search(_file_text(p)) for p in stored):
+                        shutil.rmtree(folder)
+                        removed += 1
+            index = office / "index.json"
+            if subject_id and index.is_file():
+                data = json.loads(index.read_text(encoding="utf-8"))
+                renamed = [f for f in data.get("folders", {}).values() if named.search(f.get("name", ""))]
+                for entry in renamed:
+                    entry["name"] = "removed"
+                if renamed:
+                    index.write_text(json.dumps(data), encoding="utf-8")
+                    removed += len(renamed)
+            removed += _purge_path(office, subject_id)  # records with an identity key or named after the subject
+        except Exception as exc:  # noqa: BLE001
+            return ErasureLayerResult(
+                layer_id=self.layer_id, status=LayerStatus.FAILED, count=removed,
+                reason=f"office purge error: {type(exc).__name__}: {str(exc)[:200]}",
+                code=ReasonCode.STORE_ERROR.value, duration_ms=int((time.time() - t0) * 1000))
+        return _result(self.layer_id, t0, removed, absent=False, absent_reason="",
+                       empty_reason="nothing in the office storage mentioned the subject",
+                       applied_reason="removed {n} office item(s) for subject")
 
 
 @dataclass
@@ -3213,8 +3282,9 @@ COVERED_DIRS: dict[str, frozenset[str]] = {
     "L-browser":                 frozenset({"browser"}),
     "L-vibe-checkpoints":        frozenset({"vibe"}),
     "L-datasource-connections":  frozenset({"datasource_connections"}),
-    "L-slides":                  frozenset({"slides"}),
-    "L-documents":               frozenset({"documents"}),
+    "L-slides":                  frozenset({"slides", "office"}),
+    "L-documents":               frozenset({"documents", "office"}),
+    "L-office":                  frozenset({"office"}),
     # R4-F4 — were claimed by permanent no-op stubs; now real purges.
     "L7-skill-forge":        frozenset({"skill-forge", "skills", "_shared", "skills_packages",
                                         "global/skill-forge", "global/skills"}),
@@ -3717,7 +3787,8 @@ def real_handler_chain(tenant_id: str = "_default") -> list:
         VibeCheckpointHandler(tenant_id=tenant_id),         # vibe/checkpoints/*.json
         DatasourceConnectionHandler(tenant_id=tenant_id),   # datasource_connections/
         SlidesDeckHandler(tenant_id=tenant_id),             # slides/<deck_id>/
-        DocumentsHandler(tenant_id=tenant_id),              # documents/<doc_id>/
+        DocumentsHandler(tenant_id=tenant_id),              # office/documents/<doc_id>/
+        OfficeStorageHandler(tenant_id=tenant_id),          # office/{sheets,files}/, folder names
         L7SkillForgeHandler(tenant_id=tenant_id),          # R4-F4: was a no-op stub
         L24DataSnapshotHandler(tenant_id=tenant_id),        # R4-F4: was a no-op stub
         # R4-F1: stores the round-2 guard's writer list could not see.

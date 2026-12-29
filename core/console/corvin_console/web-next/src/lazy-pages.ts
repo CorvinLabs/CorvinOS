@@ -305,6 +305,14 @@ export const PaintPage = React.lazy(() =>
   import("@/pages/paint").then((m) => ({ default: m.PaintPage }))
 );
 
+// The office suite's shared storage, and the sidebar page of the Marketplace plugin `sheets`.
+export const StoragePage = React.lazy(() =>
+  import("@/pages/storage").then((m) => ({ default: m.StoragePage }))
+);
+export const SheetsPage = React.lazy(() =>
+  import("@/pages/sheets").then((m) => ({ default: m.SheetsPage }))
+);
+
 // Sidebar page of the Marketplace plugin `documents`.
 export const DocumentsPage = React.lazy(() =>
   import("@/pages/documents").then((m) => ({ default: m.DocumentsPage }))

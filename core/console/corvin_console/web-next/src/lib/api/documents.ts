@@ -16,6 +16,8 @@ export interface Block {
   ordered?: boolean;
   rows?: string[][];
   header?: boolean;
+  /** A table taken from a spreadsheet range; "Refresh linked tables" reads it again. */
+  source?: { wb_id: string; sheet_id: string; range: string } | null;
   asset?: string;
   width_mm?: number;
   caption?: string;

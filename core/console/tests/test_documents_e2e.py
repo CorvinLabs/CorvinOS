@@ -111,7 +111,12 @@ def test_write_draw_export_import_undo_and_audit(client):
             "documents.document_imported", "documents.undone", "documents.redone"} <= events
     assert "Secret" not in chain
 
+    # "Delete" in the app is the trash; deleting for good is the storage's second step
     assert client.delete(f"/documents/{doc_id}").status_code == 200
+    assert doc_id not in [d["doc_id"] for d in client.get("/documents").json()["documents"]]
+    from core.office import service
+
+    service.delete_forever("_default", f"doc:{doc_id}", "user")
     assert client.get(f"/documents/{doc_id}").status_code == 404
     assert not list((home / "tenants" / "_default" / "canvases" / "project").glob(f"documents-{doc_id}*"))
 

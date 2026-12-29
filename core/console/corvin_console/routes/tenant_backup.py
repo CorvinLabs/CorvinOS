@@ -68,6 +68,7 @@ _TENANT_DIRS = (
     "global", "voice", "cowork", "datasource_connections", "plugins",
     "sessions", "packages", "forge", "skill-forge", "session_ledger",
     "learning", "knowledge", "projects", "workflows", "skills", "compute",
+    "office",  # documents, spreadsheets, presentations and files (core/office)
 )
 
 # The live hash chain is excluded via _excluded_relpaths() below (resolved

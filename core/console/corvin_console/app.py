@@ -86,6 +86,8 @@ from .routes import (
     canvas_routes as canvas_route,
     slides_api as slides_route,
     documents_api as documents_route,
+    office_api as office_route,
+    sheets_api as sheets_route,
     tasks as tasks_route,
     task_audit as task_audit_route,
     tools, skills, memory, streams, promote,
@@ -297,6 +299,8 @@ router.include_router(runs.router, tags=["console-runs"])
 router.include_router(canvas_route.router, tags=["console-canvas"])  # ADR-2371 / CONCEPT-0154
 router.include_router(slides_route.router, tags=["console-slides"])  # Marketplace plugin slides
 router.include_router(documents_route.router, tags=["console-documents"])  # Marketplace plugin documents
+router.include_router(office_route.router, tags=["console-office"])  # shared storage of the office apps
+router.include_router(sheets_route.router, tags=["console-sheets"])  # Marketplace plugin sheets
 router.include_router(tasks_route.router, tags=["console-tasks"])
 router.include_router(task_audit_route.router, tags=["console-task-audit"])
 # Phase C — drilldowns

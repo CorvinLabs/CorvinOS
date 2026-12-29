@@ -14,7 +14,8 @@ import threading
 from pathlib import Path
 from typing import Any
 
-from core.paths.tenant import tenant_home
+from core.office import index as office_index
+from core.office import paths as office_paths
 
 from . import audit
 
@@ -80,7 +81,7 @@ def engine(tenant_id: str, module: str = "deck") -> Any:
 
 
 def decks_root(tenant_id: str) -> Path:
-    return tenant_home(tenant_id) / "slides"
+    return office_paths.store(tenant_id, "slides")
 
 
 def deck_path(tenant_id: str, deck_id: str) -> Path:
@@ -101,9 +102,12 @@ def asset_path(tenant_id: str, deck_id: str, name: str) -> Path:
 def list_decks(tenant_id: str) -> list[dict]:
     engine(tenant_id)
     out = []
+    hidden = office_index.trashed(tenant_id)
     for path in decks_root(tenant_id).glob("*/deck.json"):
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
+            if f"deck:{data['deck_id']}" in hidden:
+                continue
             out.append({"deck_id": data["deck_id"], "title": data["title"], "version": data["version"],
                         "slide_count": len(data["slides"]), "updated_at": path.stat().st_mtime})
         except (OSError, ValueError, KeyError):
