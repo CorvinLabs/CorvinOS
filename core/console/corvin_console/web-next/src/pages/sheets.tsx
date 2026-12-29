@@ -423,7 +423,7 @@ export function SheetsPage() {
                     <figure key={chart.chart_id} className="w-full max-w-md rounded border border-gray-300 p-2">
                       <img src={sh.chartUrl(wb.wb_id, chart.chart_id, wb.version)} alt={chart.title || `${chart.type} chart of ${chart.range}`} className="w-full" />
                       <figcaption className="flex items-center gap-2 text-[11px] text-gray-600">
-                        <LiveInput aria-label="Chart title" value={chart.title} placeholder="Chart title" maxLength={200} className="min-w-0 flex-1 rounded border border-gray-300 px-1"
+                        <LiveInput aria-label="Chart title" value={chart.title} placeholder="Chart title" maxLength={200} className="min-w-0 flex-1 rounded border border-gray-300 bg-white px-1 text-gray-900"
                           onSave={(title) => apply({ op: "update_chart", chart_id: chart.chart_id, title })} />
                         <span>{chart.range}</span>
                         <button className="underline" onClick={() => void apply({ op: "remove_chart", chart_id: chart.chart_id })}>Remove</button>
