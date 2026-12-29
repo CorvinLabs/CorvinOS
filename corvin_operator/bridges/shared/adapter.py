@@ -9386,6 +9386,20 @@ def _call_claude_streaming_impl(
     except Exception:  # noqa: BLE001 — telemetry attribution is best-effort
         pass
 
+    # Child Safety (T-0002): the Guardian hooks run only on an engine with native hooks.
+    # While protection is on, a turn on any other engine is refused, never run unprotected.
+    # Checked here, at the engine-agnostic dispatch point every bridge OS turn passes.
+    try:
+        from core.child_safety import engines as _cs_engines  # noqa: PLC0415
+        _cs_refusal = _cs_engines.refusal_for_engine(
+            os.environ.get("CORVIN_TENANT_ID") or "_default",
+            (profile or {}).get("default_engine") or "claude_code")
+    except ImportError:
+        _cs_refusal = None   # no Child Safety code in this build
+    if _cs_refusal:
+        _turn_refused("child_safety_engine", _retry_count)
+        return f"{_status_icon('warning')} {_cs_refusal}"
+
     # ADR-0150 LIC-BRIDGE-ENGINE-CHATTURN-01: charge chat_turns_per_day ONCE here,
     # at the engine-AGNOSTIC dispatch point, so EVERY bridge OS-turn (claude_code,
     # codex_cli, opencode) is metered — not just the claude path. (R8 placed

@@ -27,10 +27,17 @@ grooming protections, and a schedule block is released with "unlock", not with a
 * **Not protected against:** a person with operating-system access to the machine/account (they can edit files or
   stop the console). Detection is pattern based, not a guarantee. The first person to set up becomes the parent -
   do it before handing the device over. Uninstalling the *plugin* removes the page, not the layer: protection stays on.
-* Only the hook path is enforced. Engines without hooks (Codex/OpenCode/Copilot) are not covered (`requires_engine_hooks`).
-* `PreResponse` (reply filter) is defined but not yet dispatched by the bridge adapter.
+* Only an engine with native hooks (Claude Code) can carry the layer (`engines.py`). Enabling is refused with a
+  visible reason while the tenant's OS engine is Codex/OpenCode/Copilot or unknown, and while protection is on the
+  bridge refuses any turn whose engine has no native hooks (checked at the engine dispatch in `adapter.py`).
+  Delegated console turns (ACS) spawn `claude -p` workers; the TDE delegation path is not covered.
+* `PreResponse` (reply filter, `response.py`) runs on the console chat (`chat_runtime`) and on the bridge
+  (`adapter.process_one`: final answer and interim messages, before ledger, TTS and outbox). A replaced
+  answer is never spoken.
 
 ## Tests
 `python -m unittest core.child_safety.tests.test_child_safety` (core + real hook), `core/console/tests/test_child_safety_e2e.py`
 (HTTP, needs `CORVIN_MARKETPLACE_ROOT`/`CORVIN_MARKETPLACE_INDEX`), `web-next/tests/unit/child-safety-page.test.tsx`,
-`corvin_operator/voice/hooks/test_path_gate_child_safety.py`, `corvin_operator/bridges/shared/test_extension_failclosed.py`.
+`corvin_operator/voice/hooks/test_path_gate_child_safety.py`, `corvin_operator/bridges/shared/test_extension_failclosed.py`,
+`core/child_safety/tests/test_engines.py` (each hookless engine: setup refused + bridge turn refused),
+`corvin_operator/bridges/shared/test_child_safety_bridge_reply_e2e.py` (reply filter on the bridge).

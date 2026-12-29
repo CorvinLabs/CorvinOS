@@ -19,7 +19,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from . import audit, state as st
+from . import audit, engines, state as st
 from .state import StateError
 
 TOKEN_TTL_S = 600
@@ -166,6 +166,7 @@ def setup(tenant_id: str, password: str, profile: str) -> dict[str, str]:
 
     if st.load(tenant_id)["configured"]:
         raise StateError("Child Safety is already set up")
+    engines.check_can_enable(tenant_id)   # T-0002: never "on" where the hooks cannot run
     audit.emit("childsafety.setup", tenant_id=tenant_id, profile=profile)  # no audit, no change
     st.mutate(tenant_id, m)
     provision_layer(tenant_id, enabled=True)
@@ -216,6 +217,8 @@ def set_config(tenant_id: str, *, profile: str | None = None, schedule: dict | N
     new_sched = cur["schedule"] if schedule is None else st.validate_schedule(schedule)
     new_tz = cur["timezone"] if timezone is None else st.validate_timezone(timezone)
     new_enabled = cur["enabled"] if enabled is None else bool(enabled)
+    if new_enabled and not cur["enabled"]:
+        engines.check_can_enable(tenant_id)
     count = sum(len(v) for v in new_sched.values())
     audit.emit("childsafety.config_changed", tenant_id=tenant_id, profile=new_profile,
                enabled=new_enabled, window_count=count, timezone=new_tz)
