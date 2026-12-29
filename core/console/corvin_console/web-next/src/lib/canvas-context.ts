@@ -48,9 +48,35 @@ export function getOpenCanvasContext(): OpenCanvasContext | null {
   return current;
 }
 
-/** Appended to an outgoing message while a canvas or a deck is open; empty string otherwise. */
+/** The document the Documents panel shows. */
+export interface OpenDocumentContext {
+  docId: string;
+  version: number;
+  blockId: string | null;
+}
+
+let openDocument: OpenDocumentContext | null = null;
+
+export function setOpenDocumentContext(ctx: OpenDocumentContext | null): void {
+  openDocument = ctx;
+}
+
+function documentHintSuffix(): string {
+  if (!openDocument) return "";
+  return (
+    `\n\n[Document open: doc_id=${openDocument.docId}, base_version=${openDocument.version}, ` +
+    `selected_block_id=${openDocument.blockId ?? "none"}. Use assistant.document to read (show) and change (apply) ` +
+    `this document; the person sees each change at once.]`
+  );
+}
+
+/** Appended to an outgoing message while a canvas, a deck or a document is open; empty string otherwise. */
 export function canvasHintSuffix(): string {
-  if (!current || !current.agentInboxPath) return slidesHintSuffix();
+  return slidesHintSuffix() + documentHintSuffix() + canvasOnlySuffix();
+}
+
+function canvasOnlySuffix(): string {
+  if (!current || !current.agentInboxPath) return "";
   return (
     `\n\n[Canvas open: inbox_path=${current.agentInboxPath}, base_version=${current.version}, ` +
     `owner_scope=${current.ownerScope ?? "chat"}, owner_ref=${current.ownerRef}, canvas_id=${current.canvasId}. ` +
@@ -63,5 +89,5 @@ export function canvasHintSuffix(): string {
 
 /** The hint is for the agent: the chat shows only what the person wrote (also for reloaded history). */
 export function stripCanvasHint(text: string): string {
-  return text.replace(/\n\n\[(?:Canvas open: inbox_path=|Slides open: deck_id=)[^\n]*\]\s*$/, "");
+  return text.replace(/(?:\n\n\[(?:Canvas open: inbox_path=|Slides open: deck_id=|Document open: doc_id=)[^\n]*\])+\s*$/, "");
 }

@@ -85,6 +85,7 @@ from .routes import (
     auth_routes, dashboard, sessions, audit_tail, runs,
     canvas_routes as canvas_route,
     slides_api as slides_route,
+    documents_api as documents_route,
     tasks as tasks_route,
     task_audit as task_audit_route,
     tools, skills, memory, streams, promote,
@@ -295,6 +296,7 @@ router.include_router(a2a_discovery_route.router, tags=["console-a2a-discovery"]
 router.include_router(runs.router, tags=["console-runs"])
 router.include_router(canvas_route.router, tags=["console-canvas"])  # ADR-2371 / CONCEPT-0154
 router.include_router(slides_route.router, tags=["console-slides"])  # Marketplace plugin slides
+router.include_router(documents_route.router, tags=["console-documents"])  # Marketplace plugin documents
 router.include_router(tasks_route.router, tags=["console-tasks"])
 router.include_router(task_audit_route.router, tags=["console-task-audit"])
 # Phase C — drilldowns

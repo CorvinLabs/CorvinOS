@@ -280,6 +280,16 @@ CAPABILITIES: tuple[Capability, ...] = (
         service_fn="operator.forge.forge.slides_tools.call",
     ),
     Capability(
+        id="documents.write",
+        domain="Documents (Word)",
+        status="wired",
+        one_liner="Write and edit a Word document together with the user - text, tables, own drawings; export .docx/PDF (Documents panel). Needs the Documents plugin enabled.",
+        persona_flag="forge_enabled",
+        mcp_server="forge.mcp_server",
+        tool_names=("mcp__forge__assistant.document",),
+        service_fn="operator.forge.forge.documents_tools.call",
+    ),
+    Capability(
         id="a2a.peers",
         domain="A2A (instance-to-instance)",
         status="planned",

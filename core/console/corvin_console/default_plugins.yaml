@@ -99,3 +99,15 @@ plugins:
     reason: >-
       Real PowerPoint files built together with the agent: slides, drawings, video and spoken narration,
       exported as .pptx.
+  - index_id: plugin:buildin-media-documents
+    registry_id: documents
+    name: Documents
+    min_version: "1.0.0"
+    enable: true
+    # First-party (buildin tier, requires_consent: false, network_egress: none). After Paint: a drawing in a
+    # document can be opened in Paint. The page ships in this console's bundle, the agent tool in the forge MCP
+    # server, the routes in documents_api; the document model, .docx export/import and the drawing renderer are
+    # the plugin's. python-docx and Pillow come from the plugin's requirements.txt.
+    reason: >-
+      Word files written together with the agent: text, lists, tables and own drawings, exported as .docx
+      or PDF.

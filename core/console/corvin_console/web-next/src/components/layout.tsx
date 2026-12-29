@@ -34,6 +34,7 @@ import {
   Plug,
   Blocks,
   Palette,
+  FileText,
   FolderKanban,
   Server,
   Settings,
@@ -515,6 +516,7 @@ const MANIFEST_ICONS: Record<string, React.ComponentType<{ className?: string }>
   BookOpen,
   Blocks,
   Palette, // Paint
+  FileText, // Documents
   Settings,
   Zap: Sparkles,
   Shield: ShieldCheck,

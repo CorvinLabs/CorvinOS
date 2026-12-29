@@ -305,6 +305,11 @@ export const PaintPage = React.lazy(() =>
   import("@/pages/paint").then((m) => ({ default: m.PaintPage }))
 );
 
+// Sidebar page of the Marketplace plugin `documents`.
+export const DocumentsPage = React.lazy(() =>
+  import("@/pages/documents").then((m) => ({ default: m.DocumentsPage }))
+);
+
 // Sidebar page of the Marketplace plugin `slides`.
 export const SlidesPage = React.lazy(() =>
   import("@/pages/slides").then((m) => ({ default: m.SlidesPage }))

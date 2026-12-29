@@ -59,7 +59,7 @@ unset CORVIN_MARKETPLACE_ROOT CORVIN_MARKETPLACE_INDEX ANTHROPIC_API_KEY
 # fresh install before it is pushed. Everything else stays fresh (empty home). The release
 # gate runs WITHOUT it.
 if [ -n "${CORVIN_FRESH_MARKETPLACE_REF:-}" ]; then
-  MP_SRC="$(cd "$R/.." && pwd)/Corvin-Marketplace"
+  MP_SRC="${CORVIN_FRESH_MARKETPLACE_CHECKOUT:-$(cd "$R/.." && pwd)/Corvin-Marketplace}"
   mkdir -p "$ROOT/marketplace"
   ( cd "$MP_SRC" && git archive "$CORVIN_FRESH_MARKETPLACE_REF" plugins index ) | tar -x -C "$ROOT/marketplace" || exit 1
   export CORVIN_MARKETPLACE_ROOT="$ROOT/marketplace/plugins/buildin"

@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+### Added — Documents: write Word files together with the agent (2026-12-29)
+- New standard plugin `documents` with its own panel: headings, lists, tables, pictures, drawings (also made by the agent, editable in Paint), templates, page setup, `.docx` import, export as `.docx`, PDF or Markdown. Agent tool `assistant.document`. Installed and enabled on every installation, also the one the VS Code plugin sets up.
+
 ### Added — voice call in the chat and the side chat (2026-12-27)
 - A phone button starts a spoken conversation. Speech recognition (whisper.cpp) and speech output (Piper) run on the console host, free and without cloud calls; what you ask for goes to the chat as a normal message and the answer is read to you. Details: `docs/claude-ref/voice-call.md`.
 

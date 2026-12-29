@@ -2227,6 +2227,45 @@ class SlidesDeckHandler:
 
 
 @dataclass
+class DocumentsHandler:
+    """GDPR Art. 17 erasure for Word documents (Marketplace plugin ``documents``, core/documents).
+
+    ``<tenant>/documents/<doc_id>/`` holds a document, its undo history, pictures and exports. A document
+    whose content or history mentions the subject is removed as a whole, like a slide deck.
+    """
+    tenant_id: str = "_default"
+    layer_id: str = "L-documents"
+
+    def purge(self, subject_id: str, request_id: str) -> ErasureLayerResult:
+        t0 = time.time()
+        root = _tenant_home(self.tenant_id) / "documents"
+        if not root.is_dir():
+            return _result(self.layer_id, t0, 0, absent=True, absent_reason="document store absent",
+                           empty_reason="", applied_reason="")
+        removed = 0
+        named = re.compile(rf"(?<![\w.-]){re.escape(subject_id)}(?![\w-]|\.\w)")
+        try:
+            for folder in sorted(p for p in root.iterdir() if p.is_dir()):
+                for stored in folder.rglob("*.json"):
+                    if subject_id and named.search(stored.read_text(encoding="utf-8", errors="replace")):
+                        shutil.rmtree(folder)
+                        removed += 1
+                        sets = root.parent / "canvases" / "project"  # the drawings' Paint canvases
+                        for canvases in sets.glob(f"documents-{folder.name}*"):
+                            shutil.rmtree(canvases)
+                        break
+            removed += _purge_path(root, subject_id)
+        except Exception as exc:  # noqa: BLE001
+            return ErasureLayerResult(
+                layer_id=self.layer_id, status=LayerStatus.FAILED, count=removed,
+                reason=f"documents purge error: {type(exc).__name__}: {str(exc)[:200]}",
+                code=ReasonCode.STORE_ERROR.value, duration_ms=int((time.time() - t0) * 1000))
+        return _result(self.layer_id, t0, removed, absent=False, absent_reason="",
+                       empty_reason="no document mentioned the subject",
+                       applied_reason="removed {n} document(s) for subject")
+
+
+@dataclass
 class DatasourceConnectionHandler:
     """GDPR Art. 17 erasure for DSI connection manifests (R2-A7).
 
@@ -3175,6 +3214,7 @@ COVERED_DIRS: dict[str, frozenset[str]] = {
     "L-vibe-checkpoints":        frozenset({"vibe"}),
     "L-datasource-connections":  frozenset({"datasource_connections"}),
     "L-slides":                  frozenset({"slides"}),
+    "L-documents":               frozenset({"documents"}),
     # R4-F4 — were claimed by permanent no-op stubs; now real purges.
     "L7-skill-forge":        frozenset({"skill-forge", "skills", "_shared", "skills_packages",
                                         "global/skill-forge", "global/skills"}),
@@ -3677,6 +3717,7 @@ def real_handler_chain(tenant_id: str = "_default") -> list:
         VibeCheckpointHandler(tenant_id=tenant_id),         # vibe/checkpoints/*.json
         DatasourceConnectionHandler(tenant_id=tenant_id),   # datasource_connections/
         SlidesDeckHandler(tenant_id=tenant_id),             # slides/<deck_id>/
+        DocumentsHandler(tenant_id=tenant_id),              # documents/<doc_id>/
         L7SkillForgeHandler(tenant_id=tenant_id),          # R4-F4: was a no-op stub
         L24DataSnapshotHandler(tenant_id=tenant_id),        # R4-F4: was a no-op stub
         # R4-F1: stores the round-2 guard's writer list could not see.
