@@ -12675,6 +12675,27 @@ def _quarantine_poison(inbox_file: Path, reason: str) -> None:
         log(f"poison audit failed: {type(e).__name__}")
 
 
+def _child_safety_filter_reply(text: str) -> str:
+    """Guardian reply filter (Child Safety, PreResponse hooks) for a bridge reply.
+
+    The SAME dispatch the console chat uses (``core.child_safety.response``): a reply an
+    enabled PreResponse layer blocks is replaced by the layer's message before it is
+    recorded, spoken or sent - never only on one surface. Without such a layer this costs
+    one cached directory scan. A layer that is there but cannot be consulted replaces the
+    reply (fail-closed inside ``filter_text``)."""
+    if not text or not text.strip():
+        return text
+    try:
+        from core.child_safety import response as _cs_resp  # noqa: PLC0415
+    except Exception as e:  # noqa: BLE001 - no Child Safety code in this build: nothing to dispatch to
+        log(f"child-safety reply filter unavailable: {e}")
+        return text
+    tid = os.environ.get("CORVIN_TENANT_ID") or "_default"
+    if not _cs_resp.active(tid):
+        return text
+    return _cs_resp.filter_text(tid, text)
+
+
 def process_one(inbox_file: Path, settings: dict) -> None:
     try:
         msg = json.loads(inbox_file.read_text(encoding="utf-8"))
@@ -14038,7 +14059,7 @@ def process_one(inbox_file: Path, settings: dict) -> None:
         except Exception:  # noqa: BLE001
             pass
         body, _ = extract_voice_override(body)
-        body = body.strip()
+        body = _child_safety_filter_reply(body.strip())
         if not body:
             return
         try:
@@ -14346,6 +14367,10 @@ def process_one(inbox_file: Path, settings: dict) -> None:
     # out of the answer BEFORE the split, so the chat-text never carries the
     # markup and the voice path uses the explicit voice version.
     answer, voice_override = extract_voice_override(answer)
+    # Guardian reply filter (Child Safety, T-0001): before the ledger, TTS and the outbox.
+    _cs_answer = _child_safety_filter_reply(answer)
+    if _cs_answer != answer:
+        answer, voice_override = _cs_answer, None   # a blocked reply is never spoken either
 
     # Session ledger — record the turn the moment its answer is final, BEFORE
     # voice synthesis, outbox writes and grading: a kill or an exception in that
