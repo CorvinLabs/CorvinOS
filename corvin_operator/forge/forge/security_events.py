@@ -1188,6 +1188,19 @@ EVENT_SEVERITY: dict[str, str] = {
     "a2a.offline_pair_confirmed":       "INFO",
     "a2a.offline_pair_refused":         "WARNING",
     "a2a.nonce_collision_detected":     "WARNING", # L38: nonce collision in validation
+    # Child Safety / Guardian layer (core/child_safety/audit.py, layer/hooks/guardian_core.py): metadata only.
+    "childsafety.setup": "INFO",
+    "childsafety.auth_ok": "INFO",
+    "childsafety.auth_failed": "WARNING",
+    "childsafety.auth_lockout": "WARNING",
+    "childsafety.config_changed": "INFO",
+    "childsafety.access_set": "INFO",
+    "childsafety.grant_created": "INFO",
+    "childsafety.request_denied": "INFO",
+    "childsafety.password_changed": "WARNING",
+    "childsafety.recovery_used": "CRITICAL",
+    "childsafety.disabled": "CRITICAL",
+    "guardian.access_blocked": "INFO",
     # Layer 4 — Plugin Lifecycle (core/plugins/corvin_plugins/lifecycle.py)
     # Metadata only: plugin_id, error_class. NEVER: error text with sensitive content.
     "plugin.initialization_failed":     "WARNING", # L4: plugin boot error
@@ -5088,6 +5101,19 @@ _EVENT_ALLOWLIST: dict[str, frozenset[str]] = {
     "a2a.nonce_collision_detected": frozenset({
         "tenant_id", "nonce_prefix", "epoch", "collision_count",
     }),
+    # Child Safety / Guardian layer: ids, counts, codes - never a password, text or path.
+    "childsafety.setup": frozenset({"tenant_id", "profile"}),
+    "childsafety.auth_ok": frozenset({"tenant_id"}),
+    "childsafety.auth_failed": frozenset({"tenant_id", "failures"}),
+    "childsafety.auth_lockout": frozenset({"tenant_id", "failures", "locked_s"}),
+    "childsafety.config_changed": frozenset({"tenant_id", "profile", "enabled", "window_count", "timezone"}),
+    "childsafety.access_set": frozenset({"tenant_id", "mode", "minutes"}),
+    "childsafety.grant_created": frozenset({"tenant_id", "kind", "target", "minutes"}),
+    "childsafety.request_denied": frozenset({"tenant_id", "kind", "target"}),
+    "childsafety.password_changed": frozenset({"tenant_id"}),
+    "childsafety.recovery_used": frozenset({"tenant_id"}),
+    "childsafety.disabled": frozenset({"tenant_id"}),
+    "guardian.access_blocked": frozenset({"tenant_id", "profile", "reason"}),
     # CONCEPT-0112 P3 - mirrored by corvin_core/failure_classes.py (no prompt, no ids).
     "turn.failure_classified": frozenset({
         "tenant_id", "failure_class", "reason_code", "source", "exit_code",
