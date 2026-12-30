@@ -60,20 +60,80 @@ jobs:
 
       - run: |
           python -m pip install --upgrade pip
-          pip install pytest pyyaml
+          pip install pytest pytest-timeout pyyaml
           pip install -e .
 
-      - run: pytest tests/e2e/test_windows_installation_e2e.py::TestFullWindowsInstallToConsoleBoot -v --tb=short -m slow --timeout=60
-        continue-on-error: true
+      # Blocking. It ran with `continue-on-error: true` and `--timeout=60` without pytest-timeout installed, so pytest exited on an
+      # unknown argument before any test ran - and the job was green on every run.
+      - run: pytest tests/e2e/test_windows_installation_e2e.py::TestFullWindowsInstallToConsoleBoot -v --tb=short -m slow --timeout=120
+
+  # The console of THIS commit, installed and started the way a person gets it: the VS Code plugin's own host class (the
+  # Marketplace ide_chat ChatController, not a copy of its start path) runs install.ps1 of this checkout on a fresh Windows runner,
+  # then the IDE is closed while it starts the console and opened again - the console must come up and the chat connect.
+  # Blocking: a commit whose console does not boot on Windows through the plugin fails the build.
+  windows-console-boot-through-ide-plugin:
+    name: Windows console boot through the IDE plugin
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: corvinos
+          # no token in the copied .git/config: the plugin runs git in that folder
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: CorvinLabs/Corvin-Marketplace
+          ref: main
+          path: marketplace
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Put this checkout where the plugin installs CorvinOS
+        shell: pwsh
+        run: |
+          # a copy keeps .git and its origin (github.com/CorvinLabs/CorvinOS): the plugin checks the origin before it runs an installer
+          robocopy "$env:GITHUB_WORKSPACE\corvinos" "$env:USERPROFILE\CorvinOS" /E /NFL /NDL /NJH /NJS /NP | Out-Null
+          if ($LASTEXITCODE -ge 8) { exit $LASTEXITCODE }
+          git -C "$env:USERPROFILE\CorvinOS" log --oneline -1
+          exit 0
+      - name: The plugin's runtime dependencies
+        working-directory: marketplace/plugins/buildin/integration/ide_chat/vscode
+        run: npm ci --omit=dev
+      - name: Install, close the IDE while the console starts, open it again
+        working-directory: marketplace/plugins/buildin/integration/ide_chat
+        env:
+          CORVIN_FRESH_RUNNER: "1"
+          CORVINOS_REF: ${{ github.sha }}
+        run: node tests/fresh/windows-scenarios.mjs ide-closed
+      - name: Setup diagnostics and logs
+        if: always()
+        shell: cmd
+        run: |
+          if exist "%LOCALAPPDATA%\corvinos-ide" xcopy /e /i /y "%LOCALAPPDATA%\corvinos-ide" "%RUNNER_TEMP%\diag\corvinos-ide" >nul
+          if exist "%USERPROFILE%\host-e2e" xcopy /e /i /y "%USERPROFILE%\host-e2e" "%RUNNER_TEMP%\diag\host-e2e" >nul
+          copy /y "%TEMP%\corvinos-*.log" "%RUNNER_TEMP%\diag\" >nul 2>&1
+          exit /b 0
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-console-boot-through-ide-plugin
+          path: ${{ runner.temp }}/diag
+          if-no-files-found: ignore
+          retention-days: 14
 
   test-summary:
     name: Test Summary
     runs-on: ubuntu-latest
     if: always()
-    needs: [windows-e2e-tests, windows-slow-tests]
+    needs: [windows-e2e-tests, windows-slow-tests, windows-console-boot-through-ide-plugin]
 
     steps:
       - run: |
           echo "## Windows E2E Test Results"
           echo "- Main tests: ${{ needs.windows-e2e-tests.result }}"
           echo "- Slow tests: ${{ needs.windows-slow-tests.result }}"
+          echo "- Console boot through the IDE plugin: ${{ needs.windows-console-boot-through-ide-plugin.result }}"
+          test "${{ needs.windows-e2e-tests.result }}" = success
+          test "${{ needs.windows-slow-tests.result }}" = success
+          test "${{ needs.windows-console-boot-through-ide-plugin.result }}" = success

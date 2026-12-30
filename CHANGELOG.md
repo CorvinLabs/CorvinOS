@@ -2,6 +2,17 @@
 
 ## [Unreleased]
 
+### Fixed — Windows: the console boot through the IDE plugin is a blocking CI check (2026-12-30)
+- New blocking job *Windows console boot through the IDE plugin* (`.github/workflows/test-windows-installation-e2e.yml`): on a fresh
+  Windows runner the VS Code plugin's own host (Corvin-Marketplace `ide_chat`) runs THIS commit's `install.ps1`, the IDE is closed
+  while it starts the console and opened again - the console must come up and the chat connect, or the build fails.
+- The existing Windows console boot test never ran: it was `continue-on-error: true` and pytest rejected `--timeout` (pytest-timeout
+  was not installed), so the job was green on every run. It now installs pytest-timeout and is blocking.
+- Measured on the runner, what `install.ps1` really leaves: ONE uv tool, editable from the checkout it ran in
+  (`%APPDATA%\uv\tools\corvinos\uv-receipt.toml`, `editable = "C:/Users/<user>/CorvinOS"`), the `\CorvinOS\CorvinOS-AutoRestart`
+  task with its hidden launcher in `<checkout>\.corvin\bin`. The plugin (ide_chat 0.6.126, its ADR-0042) now uses that installation
+  instead of assuming `~/CorvinOS`, and starts the console through that task first.
+
 ### Fixed — CorvinTV: findings of an adversarial review (2026-12-29)
 - **A video that never started no longer blocks new ones.** An open job that no process produces is closed when the limit is reached, and can be cancelled and deleted.
 - **Without a working Chromium a video is refused at once (503)** with the way to install it, instead of failing after it was accepted.
