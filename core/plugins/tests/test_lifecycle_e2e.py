@@ -79,7 +79,7 @@ class TestPluginLifecycleE2E(unittest.TestCase):
     def setUp(self) -> None:
         import tempfile
 
-        self._tmp = tempfile.TemporaryDirectory()
+        self._tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.workdir = Path(self._tmp.name)
         self.corvin_home = self.workdir / "corvin_home"
         self.corvin_home.mkdir()

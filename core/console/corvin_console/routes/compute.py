@@ -19,12 +19,14 @@ from __future__ import annotations
 import logging
 import hashlib
 import json
+import math
 import os
 import re
 import socket
 import sys
 import threading
 import time
+from decimal import Decimal
 from html import escape as _html_escape
 from pathlib import Path
 from typing import Annotated, Any
@@ -1694,6 +1696,21 @@ def artifact_stats(
         "pii_columns": summary.get("pii_tagged_columns", []),
     }
 
+def _json_cell(v: Any) -> Any:
+    """A DuckDB value as the table viewer shows it: JSON has no NaN/Infinity and no bytes, and a DECIMAL is a number."""
+    if isinstance(v, Decimal):
+        v = float(v)
+    if isinstance(v, float):
+        return v if math.isfinite(v) else None
+    if isinstance(v, (bytes, bytearray, memoryview)):
+        return f"<{len(v)} bytes>"
+    if isinstance(v, (list, tuple)):
+        return [_json_cell(x) for x in v]
+    if isinstance(v, dict):
+        return {str(k): _json_cell(x) for k, x in v.items()}
+    return v
+
+
 def _duckdb_table_query(
     artifact_path: "Path",
     *,
@@ -1781,17 +1798,22 @@ def _duckdb_table_query(
         # Final paginated query
         data_sql = f"{base_sql} {order_clause} LIMIT ? OFFSET ?"
         data_params = params + [per_page, offset]
-        result = con.execute(data_sql, data_params).fetchdf()
+        cur = con.execute(data_sql, data_params)
+        names = [d[0] for d in cur.description]
+        fetched = cur.fetchall()
     finally:
         con.close()
 
     # PII redaction (post-fetch — client never sees raw PII values)
-    for col in pii_cols:
-        if col in result.columns:
-            result[col] = "[REDACTED]"
+    redacted = {c for c in pii_cols if c in names}
 
-    schema = [{"name": c, "type": str(result[c].dtype)} for c in result.columns]
-    row_dicts = result.where(result.notnull(), None).to_dict(orient="records")
+    def _cell(col: str, v: Any) -> Any:
+        if col in redacted:
+            return "[REDACTED]"
+        return _json_cell(v)
+
+    schema = [{"name": c, "type": "VARCHAR" if c in redacted else str(col_types.get(c, ""))} for c in names]
+    row_dicts = [{c: _cell(c, v) for c, v in zip(names, row)} for row in fetched]
 
     return {
         "schema":      schema,

@@ -171,7 +171,7 @@ class _SupervisorTestCase(unittest.TestCase):
     def setUp(self):
         import tempfile
 
-        self._tmpdir = tempfile.TemporaryDirectory()
+        self._tmpdir = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.tmp = Path(self._tmpdir.name)
         self.addCleanup(self._tmpdir.cleanup)
 

@@ -103,7 +103,7 @@ class TestInboundWorkerIsolationContract(unittest.TestCase):
         self.addCleanup(self._tmp.cleanup)
         self.tmp = Path(self._tmp.name)
 
-    def _run(self, **grants) -> dict:
+    def _send(self, **grants):
         origins, endpoints = self.tmp / "o", self.tmp / "e"
         origins.mkdir(exist_ok=True)
         endpoints.mkdir(exist_ok=True)
@@ -121,8 +121,11 @@ class TestInboundWorkerIsolationContract(unittest.TestCase):
                                          "recv_key": k_recv, "instance_id": "iid-contract-receiver", "enabled": True,
                                          "default_ttl_s": 60, "our_origin_id": "req"})
         sender = rts.RemoteTriggerSender(endpoints_dir=endpoints, instance_id="iid-contract-sender", forge_se=_mock_se)
-        res = sender.send("peer", instruction="do the task", result_schema={"properties": {"output": {"type": "string"}}},
-                          ttl_s=30, timeout_s=40)
+        return sender.send("peer", instruction="do the task", result_schema={"properties": {"output": {"type": "string"}}},
+                           ttl_s=30, timeout_s=40)
+
+    def _run(self, **grants) -> dict:
+        res = self._send(**grants)
         self.assertTrue(res.ok or res.status in ("ok", "filtered"), msg=f"{res.status} {res.error_category}")
         self.assertEqual(len(_RecordingClaude.seen), 1, "the worker engine must have been spawned exactly once")
         return _RecordingClaude.seen[0]
@@ -132,6 +135,14 @@ class TestInboundWorkerIsolationContract(unittest.TestCase):
         extra = list(kw.get("extra_args") or [])
         self.assertIn("--strict-mcp-config", extra, "a remote worker must load NO MCP server")
         self.assertNotIn("--mcp-config", extra, "nothing may add an MCP config to a remote worker")
+
+    def test_without_the_licence_module_nothing_is_spawned(self):
+        """Missing never means unmetered: most A2A suites install an allowing stub, so only this one would notice."""
+        _RecordingClaude.seen.clear()
+        with mock.patch.dict(sys.modules, {"license.compute_quota": None, "license.limits": None}):
+            res = self._send()
+        self.assertEqual((res.ok, res.data), (False, {"reason": "license"}))
+        self.assertEqual(_RecordingClaude.seen, [])
 
     def test_b_credentials_are_cleared_from_the_environment(self):
         env = self._run().get("env") or {}

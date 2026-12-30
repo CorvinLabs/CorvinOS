@@ -20,6 +20,7 @@ Run standalone: `python3 test_voice_doctor.py`
 """
 from __future__ import annotations
 
+import os
 import sys
 import unittest
 from pathlib import Path
@@ -90,6 +91,12 @@ except ImportError:
     _PYWHISPERCPP_AVAILABLE = False
 
 
+_needs_model = unittest.skipIf(
+    os.environ.get("CORVIN_SKIP_SLOW_TESTS") == "1",
+    "downloads a 514 MB speech model (CORVIN_SKIP_SLOW_TESTS=1); voice-e2e.yml runs this round-trip on every platform",
+)
+
+
 @unittest.skipUnless(
     _PYWHISPERCPP_AVAILABLE,
     "pywhispercpp not installed — real round-trip needs it (ADR-0185 M1 default local STT engine)",
@@ -102,6 +109,7 @@ class RealRoundTripTests(unittest.TestCase):
     test_stt.py::LocalWhisperPywhispercppTests.
     """
 
+    @_needs_model
     def test_stt_round_trip_returns_nonempty_text(self):
         ok, msg = voice_doctor._check_stt(timeout_s=180.0)
         self.assertTrue(ok, msg)
@@ -119,6 +127,7 @@ class RealRoundTripTests(unittest.TestCase):
                 except OSError:
                     pass
 
+    @_needs_model
     def test_full_doctor_run_exits_zero(self):
         rc = voice_doctor.run_doctor()
         self.assertEqual(rc, 0)

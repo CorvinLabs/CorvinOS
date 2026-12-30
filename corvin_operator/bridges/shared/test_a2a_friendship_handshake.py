@@ -57,9 +57,9 @@ _SAVED_LICENSE_MODULES: dict[str, object | None] = {}
 def setUpModule() -> None:
     # Same rationale as test_a2a_bidirectional.py's setUpModule — the free-tier
     # a2a_peers_max / compute-quota gates are irrelevant to wire-protocol tests.
-    for name in ("license.compute_quota", "license.limits"):
-        _SAVED_LICENSE_MODULES[name] = sys.modules.get(name)
-        sys.modules[name] = None  # type: ignore[assignment]
+    import _a2a_quota_stub  # allowing stub: the worker refuses when the module is missing
+
+    _SAVED_LICENSE_MODULES.update(_a2a_quota_stub.install())
     _L44_PATCH.start()
 
 

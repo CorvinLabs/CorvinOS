@@ -29,6 +29,28 @@ def _discovered():
     return root, dirs
 
 
+#: Plugins that are data: boot skips them on purpose, the Marketplace install reads their file (ADR-2366, T-0003).
+DATA_ONLY_TYPES = ("surface", "layer")
+
+
+def _data_problem(plugin_dir, manifest) -> str | None:
+    if manifest.get("plugin_type") == "surface":
+        from corvin_plugins import surface_pack
+
+        path = plugin_dir / str(manifest.get("surface_file") or "")
+        if not path.is_file():
+            return "names no corvin.surface file"
+        _doc, errors, _sha = surface_pack.check(path.read_bytes())
+        return f"surface file refused: {errors[:3]}" if errors else None
+    from corvin_plugins import layer_pack
+
+    try:
+        layer_pack.check(plugin_dir, manifest)
+    except layer_pack.LayerPackError as exc:
+        return f"layer refused: {exc}"
+    return None
+
+
 def test_every_discovered_marketplace_plugin_is_loadable():
     root, dirs = _discovered()
     loadable, problems = [], []
@@ -44,6 +66,13 @@ def test_every_discovered_marketplace_plugin_is_loadable():
             continue
         if plugin_type not in KNOWN_PLUGIN_TYPES:
             problems.append(f"{rel}: plugin_type {plugin_type!r} not in KNOWN_PLUGIN_TYPES")
+            continue
+        if plugin_type in DATA_ONLY_TYPES:
+            why = _data_problem(d, manifest)
+            if why:
+                problems.append(f"{rel}: {why}")
+            else:
+                loadable.append(plugin_id)
             continue
         cls = bootstrap._load_builtin_class(d, plugin_id)
         if cls is None:

@@ -99,7 +99,7 @@ class TestTheSweepReachesRealConsoleTaskDirs(unittest.TestCase):
     def setUp(self):
         import tempfile
 
-        self._tmp = tempfile.TemporaryDirectory()
+        self._tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.home = Path(self._tmp.name)
         # The real layout, as observed on a live install:
         #   <home>/tenants/_default/sessions/web_<sid>/tasks

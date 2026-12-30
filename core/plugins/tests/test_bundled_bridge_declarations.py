@@ -139,7 +139,7 @@ class TestTheLoadPathActuallyLoadsThem(unittest.TestCase):
         p = patch("corvin_plugins.bridges.supervisor._flag_enabled", return_value=True)
         p.start()
         self.addCleanup(p.stop)
-        self._tmp = tempfile.TemporaryDirectory()
+        self._tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(self._tmp.cleanup)
         from pathlib import Path
 

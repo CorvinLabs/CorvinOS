@@ -58,7 +58,7 @@ class _Plugin:
 
 class TestPluginExecutionTimeoutAudit(unittest.TestCase):
     def setUp(self):
-        self._tmp = tempfile.TemporaryDirectory()
+        self._tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.home = Path(self._tmp.name) / "home"
         (self.home / "tenants" / "_default" / "global" / "forge").mkdir(parents=True)
         self._prev = {k: os.environ.get(k) for k in ("VOICE_AUDIT_PATH", "CORVIN_HOME", "CORVIN_TENANT_ID")}

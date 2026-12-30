@@ -737,13 +737,14 @@ class TestDeferredAuditBinding(unittest.TestCase):
     got the record — and a new instance key — in ``<checkout>/.corvin``
     (run-all-tests.sh 2026-11-05, test_dialectic_voice_summary)."""
 
-    _KEYS = ("CORVIN_HOME", "CORVIN_INSTANCE_KEY_PATH")
+    _KEYS = ("CORVIN_HOME", "CORVIN_INSTANCE_KEY_PATH", "CORVIN_INSTANCE_ID_PATH")
 
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
         self.tmp = Path(self._tmp.name)
         self._prev = {k: os.environ.get(k) for k in self._KEYS}
         os.environ.pop("CORVIN_INSTANCE_KEY_PATH", None)
+        os.environ.pop("CORVIN_INSTANCE_ID_PATH", None)
         os.environ["CORVIN_HOME"] = str(self.tmp / "a")
 
     def tearDown(self) -> None:

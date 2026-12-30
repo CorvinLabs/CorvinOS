@@ -546,6 +546,34 @@ class TestPIIRedaction(unittest.TestCase):
         self.assertIn("<redacted:iban>", r)
         self.assertGreaterEqual(counts.get("iban", 0), 1)
 
+    def test_long_unbroken_text_is_redacted_in_linear_time(self) -> None:
+        """100 000 characters without a blank kept the console's event loop busy for over a minute (2026-12-30)."""
+        cr = self._mod()
+        for text in ("x" * 200_000 + " gut", "a." * 100_000, "x" * 200_000 + "@", "7" * 200_000):
+            t0 = time.monotonic()
+            cr.redact_text(text)
+            self.assertLess(time.monotonic() - t0, 3.0, text[:4])
+
+    def test_the_linear_email_search_finds_what_a_plain_sub_finds(self) -> None:
+        import random
+        cr = self._mod()
+        emails = [p for p, cls in cr._PII_TEXT_PATTERNS if cls == "email"]
+        self.assertEqual(len(emails), 2)
+
+        def same(text: str) -> None:
+            for p in emails:
+                self.assertEqual(cr._sub_from_run_starts(p, lambda m: "#", text), p.sub("#", text), repr(text))
+
+        # a long run right behind a hit (review 2026-12-30: a 64-character limit there left part of it standing)
+        same("a@b.com_" + "secretname" * 8 + "@example.org")
+        same("a[at]b[dot]com_" + "secretname" * 8 + "[at]example[dot]org")
+        same("")
+        rnd = random.Random(7)
+        parts = ["a", "b.c", "_", "-", "%", "@", "@", ".de", ".", " ", "[at]", "(dot)", " [dot] ", "com", "x" * 70, "\n", "ü"]
+        for _ in range(20_000):
+            text = "".join(rnd.choice(parts) for _ in range(rnd.randint(2, 14)))
+            same(text)
+
     def test_no_false_positive_on_plain_text(self) -> None:
         cr = self._mod()
         plain = "Heute ist ein schoener Tag ohne PII."

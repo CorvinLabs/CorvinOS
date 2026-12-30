@@ -85,6 +85,31 @@ except Exception:
 #   - IBAN coverage is regex-only (no checksum validation).
 #   - SSN and AHV are anchored to known formats (US/CH only).
 
+# The characters before an address's "@". Searching for ``[...]+@`` tries again from EVERY character of a long unbroken
+# run: 100 000 characters without an "@" took over a minute, on the console's event loop (2026-12-30).
+_LOCAL_RUN_START = re.compile(r"(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]", re.IGNORECASE)
+
+
+def _sub_from_run_starts(pattern: "re.Pattern[str]", replace, text: str) -> str:
+    """``pattern.sub`` for a pattern that begins with ``[A-Za-z0-9._%+-]+``, tried once per run of those characters.
+
+    Starting later inside the same run can only match what starting earlier matches too, so the hits are the same;
+    after a hit the rest of its run is tried from where the hit ended, as ``sub`` does."""
+    out: list[str] = []
+    done = pos = 0
+    while True:
+        m = pattern.match(text, pos)
+        if m is None:
+            start = _LOCAL_RUN_START.search(text, pos + 1)
+            if start is None:
+                break
+            pos = start.start()
+            continue
+        out += [text[done:m.start()], replace(m)]
+        done = pos = m.end()
+    return "".join(out) + text[done:]
+
+
 _PII_TEXT_PATTERNS: list[tuple[re.Pattern[str], str]] = [
     # email — standard format, case-insensitive, robust against trailing punctuation
     (re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}", re.IGNORECASE), "email"),
@@ -161,7 +186,7 @@ def redact_text(text: str) -> tuple[str, dict[str, int]]:
         def _replace(match: re.Match[str], _cls: str = pii_class) -> str:
             counts[_cls] = counts.get(_cls, 0) + 1
             return _redact_token(_cls)
-        out = pattern.sub(_replace, out)
+        out = _sub_from_run_starts(pattern, _replace, out) if pii_class == "email" else pattern.sub(_replace, out)
     # Credit card via Luhn-validated two-step (must run after other patterns
     # to avoid double-matching digit sequences already redacted).
     out = _redact_credit_cards(out, counts)

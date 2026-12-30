@@ -358,6 +358,9 @@ def section_adapter_wiring() -> None:
     print("\n[5/5] adapter wiring — _check_engine_trust_or_fail")
     with tempfile.TemporaryDirectory() as tmp:
         os.environ["CORVIN_HOME"] = tmp
+        import _trust_test_manifests
+
+        _trust_test_manifests.install_current(tmp)
         try:
             ec, et, ad = _fresh_modules()
 

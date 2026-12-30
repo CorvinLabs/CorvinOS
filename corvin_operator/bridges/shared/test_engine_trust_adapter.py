@@ -29,6 +29,8 @@ REPO = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO / "corvin_operator" / "bridges" / "shared"))
 sys.path.insert(0, str(REPO / "corvin_operator" / "forge"))
 
+import _trust_test_manifests  # noqa: E402
+
 PASS = 0
 FAIL = 0
 
@@ -171,6 +173,7 @@ def section_happy_paths() -> None:
     print("\n[2/4] Happy paths (gate passes)")
     with tempfile.TemporaryDirectory() as tmp:
         os.environ["CORVIN_HOME"] = tmp
+        _trust_test_manifests.install_current(tmp)
         try:
             ad, _ = _fresh_modules()
             engine = _StubEngine("claude_code")
@@ -205,6 +208,7 @@ def section_gate_trips() -> None:
     print("\n[3/4] Gate trips (refusal returned, audit emitted)")
     with tempfile.TemporaryDirectory() as tmp:
         os.environ["CORVIN_HOME"] = tmp
+        _trust_test_manifests.install_current(tmp)
         try:
             ad, et = _fresh_modules()
 

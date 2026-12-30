@@ -262,15 +262,26 @@ class TestDuckDBParameterized(unittest.TestCase):
 
             _reset_modules()
             from corvin_console.routes import compute as cmod
-            # Directly call the core DuckDB logic
-            import duckdb
-            path_str = str(csv_path)
-            query = "SELECT * FROM read_csv_auto(?) LIMIT ?"
+            # The route's own function: a copy of its query passed while the route itself needed pandas.
+            from types import SimpleNamespace
+
+            (stage_dir / "stage_summary.json").write_text(
+                json.dumps({"state": "complete", "pii_tagged_columns": ["artist"]}), encoding="utf-8")
+            out = cmod.artifact_preview("pipe_001", "stage_1", SimpleNamespace(tenant_id=tid),
+                                        page=2, per_page=10, sort_col="track_name")
+            self.assertEqual((len(out["rows"]), out["total_rows"], out["total_pages"]), (10, 25, 3))
+            self.assertEqual({r["artist"] for r in out["rows"]}, {"[REDACTED]"})
+            self.assertEqual([c["name"] for c in out["schema"]], out["all_columns"])
+            (artifact_dir / "gaps.csv").write_text("a,b\n1.5,x\nnan,\n", encoding="utf-8")
+            gaps = cmod.artifact_preview("pipe_001", "stage_1", SimpleNamespace(tenant_id=tid), filename="gaps.csv")
+            json.dumps(gaps["rows"], allow_nan=False)
+            self.assertIsNone(gaps["rows"][1]["a"])
             con = duckdb.connect()
-            result = con.execute(query, [path_str, 10]).fetchdf()
+            con.execute("COPY (SELECT '\\xFF\\xFE'::BLOB AS b, 1.25::DECIMAL(9,2) AS d, ['NaN'::DOUBLE, 2.0] AS l) TO '"
+                        + str(artifact_dir / "types.parquet") + "' (FORMAT PARQUET)")
             con.close()
-            self.assertEqual(len(result), 10)
-            self.assertIn("track_name", result.columns)
+            row = cmod.artifact_preview("pipe_001", "stage_1", SimpleNamespace(tenant_id=tid), filename="types.parquet")["rows"][0]
+            self.assertEqual(row, {"b": "<2 bytes>", "d": 1.25, "l": [None, 2.0]})
 
 
 class TestContentDispositionSanitization(unittest.TestCase):

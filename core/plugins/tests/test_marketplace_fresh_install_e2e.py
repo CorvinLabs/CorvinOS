@@ -153,7 +153,7 @@ class _FreshInstallTestCase(unittest.TestCase):
     _INVALID_ID = "fresh-install-invalid"
 
     def setUp(self) -> None:
-        self._tmp = tempfile.TemporaryDirectory()
+        self._tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(self._tmp.cleanup)
         self.home = Path(self._tmp.name) / "home"
         (self.home / "tenants" / "_default" / "global" / "forge").mkdir(parents=True)

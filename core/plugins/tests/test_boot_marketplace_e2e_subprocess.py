@@ -51,6 +51,9 @@ def test_bootstrap_all_in_a_subprocess_loads_every_marketplace_plugin(tmp_path):
     dirs = bootstrap._builtin_plugin_dirs(root)
     if not dirs:
         pytest.skip(f"no Corvin-Marketplace checkout at {root}")
+    # data-only plugins (an IDE window, a layer) have no code to load at boot (ADR-2366, T-0003)
+    data_only = {d for d in dirs if bootstrap.load_from_manifest_safe(d / "plugin.yaml").get("plugin_type") in ("surface", "layer")}
+    dirs = [d for d in dirs if d not in data_only]
     expected_sources = {
         f"marketplace_root:{d.relative_to(root).as_posix()}" for d in dirs
     }
@@ -70,6 +73,8 @@ def test_bootstrap_all_in_a_subprocess_loads_every_marketplace_plugin(tmp_path):
     # 1. every discovered plugin loaded AND is registered in the child process
     assert len(out["loaded"]) >= len(dirs), (len(out["loaded"]), len(dirs), proc.stderr[-2000:])
     assert set(out["loaded"]) <= set(out["registered"])
+    data_ids = {str(bootstrap.load_from_manifest_safe(d / "plugin.yaml").get("plugin_id")) for d in data_only}
+    assert not data_ids & set(out["loaded"]), "a data-only plugin was loaded as code"
 
     # 2. the child's chain lives under the temp home, never the live one
     audit_path = Path(out["audit_path"])

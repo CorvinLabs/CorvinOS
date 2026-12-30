@@ -272,9 +272,7 @@ def _verify_chain(tc, c):
 def _old_registry():
     """``core/projects/registry.py`` as it was at 65b587f2e, loaded beside the current one (Decision 10a table)."""
     import importlib.util
-    import subprocess
-    src = subprocess.run(["git", "-C", str(HERE.parents[1]), "show", "65b587f2e:core/projects/registry.py"],
-                         capture_output=True, text=True, check=True).stdout
+    src = (HERE / "fixtures" / "registry_65b587f2e.py.txt").read_text(encoding="utf-8")   # a CI checkout has no history
     spec = importlib.util.spec_from_loader("core.projects._registry_65b587f2e", loader=None)
     mod = importlib.util.module_from_spec(spec)
     mod.__package__ = "core.projects"

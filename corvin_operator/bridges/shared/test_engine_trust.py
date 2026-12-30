@@ -198,6 +198,18 @@ def section_override_resolution() -> None:
 
 def section_tier_gate() -> None:
     print("\n[3/7] Tier-Gate (verdict)")
+    import _trust_test_manifests
+
+    with tempfile.TemporaryDirectory() as tmp:
+        os.environ["CORVIN_HOME"] = tmp
+        _trust_test_manifests.install_current(tmp)
+        try:
+            _tier_gate_verdicts()
+        finally:
+            _restore_corvin_home()
+
+
+def _tier_gate_verdicts() -> None:
     et = _fresh_module()
 
     # claude_code is high → passes min_tier=medium

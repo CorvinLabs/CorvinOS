@@ -46,9 +46,12 @@ def setUpModule() -> None:
     _patches.append(mock.patch.object(spawn_gates, "check_l44", lambda *a, **kw: None))
     for p in _patches:
         p.start()
-    for name in ("license.compute_quota", "license.limits"):
-        _saved_license[name] = sys.modules.get(name)
-        sys.modules[name] = None  # type: ignore[assignment]
+    import a2a_test_tier  # noqa: PLC0415
+
+    a2a_test_tier.pin_member_tier()
+    import _a2a_quota_stub  # noqa: PLC0415 - allowing stub: the worker refuses when the module is missing
+
+    _saved_license.update(_a2a_quota_stub.install())
 
 
 def tearDownModule() -> None:
