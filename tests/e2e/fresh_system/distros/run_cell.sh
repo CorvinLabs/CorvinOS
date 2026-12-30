@@ -53,7 +53,7 @@ if command -v apt-get >/dev/null; then export DEBIAN_FRONTEND=noninteractive; ap
 elif command -v dnf >/dev/null; then dnf install -y -q --allowerasing git curl ca-certificates shadow-utils sudo >/dev/null
 elif command -v microdnf >/dev/null; then microdnf install -y git curl ca-certificates shadow-utils sudo >/dev/null
 elif command -v pacman >/dev/null; then pacman -Sy --noconfirm git curl ca-certificates sudo >/dev/null
-elif command -v zypper >/dev/null; then zypper -q --non-interactive install git curl ca-certificates sudo shadow >/dev/null
+elif command -v zypper >/dev/null; then zypper -q --non-interactive install git curl ca-certificates sudo shadow tar gzip >/dev/null
 elif command -v apk >/dev/null; then apk add -q git curl ca-certificates shadow sudo >/dev/null
 fi'
 [ "${NO_PREREQ:-0}" = 1 ] || X sh -c "$PREREQ" >>"$LOG" 2>&1 || echo "WARN prerequisites failed" | tee -a "$LOG"
