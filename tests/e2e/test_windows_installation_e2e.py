@@ -733,6 +733,7 @@ class TestFullWindowsInstallToConsoleBoot:
         env = os.environ.copy()
         env["CORVIN_HOME"] = str(install.corvin_home)
         env["CORVIN_CONSOLE_PORT"] = "9999"  # Avoid port conflicts
+        env["CORVIN_TENANT_ID"] = "_default"
 
         # Attempt to import and verify console module can boot
         result = subprocess.run(
@@ -743,7 +744,7 @@ class TestFullWindowsInstallToConsoleBoot:
                     "import sys; sys.path.insert(0, {repo!r})\n"
                     "try:\n"
                     "  from core.console.corvin_console.app import create_app\n"
-                    "  app = create_app(tenant_id='_default')\n"
+                    "  app = create_app()  # the tenant is CORVIN_TENANT_ID (ADR-0007); create_app takes no arguments\n"
                     "  assert app is not None\n"
                     "  print('CONSOLE_IMPORT_OK')\n"
                     "except Exception as e:\n"
