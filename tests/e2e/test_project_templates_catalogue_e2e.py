@@ -217,6 +217,12 @@ class TemplateCatalogueE2E(unittest.TestCase):
         with self._sandboxed() as (c, hdr, root):
             p = self._create(c, hdr, "plugin-and-panel", "Weather panel")
             proj = root / p["project_id"]
+            # creating the project is enough: it is listed under "Plugins", disabled, without loading its code
+            nav = c.get("/v1/console/capabilities/manifest").json()["nav_groups"]
+            listed = next(g for g in nav if g["id"] == "marketplace")["items"]
+            self.assertIn({"panel_id": f"plugin-{p['project_id']}"}, listed)
+            record = next(x for x in c.get("/v1/console/plugins").json()["plugins"] if x["plugin_id"] == p["project_id"])
+            self.assertFalse(record["enabled"])
             man = yaml.safe_load((proj / "plugin" / "plugin.yaml").read_text(encoding="utf-8"))
             self.assertEqual(man["plugin_id"], p["project_id"])
             self.assertEqual(man["console_panel"]["route"], p["project_id"])

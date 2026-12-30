@@ -61,6 +61,8 @@ export function NewProjectDialog({ open, onOpenChange }: { open: boolean; onOpen
     mutationFn: () => createProject(plan!.plan_id, csrf),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: PROJECTS_KEY });
+      // a project with a plugin/ folder is listed under "Plugins" at once, not at the next sidebar poll
+      void qc.invalidateQueries({ queryKey: ["console-manifest"] });
       setS(INITIAL); setPlan(undefined); setError(null); setIdError(null); setPlaceSeeded(false);
       onOpenChange(false);
     },

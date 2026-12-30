@@ -22,6 +22,7 @@ makes that later change non-breaking.
 """
 from __future__ import annotations
 
+import asyncio
 import re
 import threading
 import time
@@ -266,6 +267,34 @@ def _plugin_is_enabled(tenant_id: str, plugin_id: str) -> bool:
         return False
 
 
+def _installed_records(tenant_id: str) -> dict[str, Any]:
+    """The tenant registry's records, read once per request ({} when unreadable: no plugin panel is listed)."""
+    try:
+        from .plugins import _PLUGINS_AVAILABLE, _load
+
+        return dict(_load(tenant_id).records) if _PLUGINS_AVAILABLE else {}
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+def _unregistered_panels(records: dict[str, Any], known: set[str]) -> list[dict]:
+    """Entries for plugins enabled before every plugin got one: enabled, but no row in the panel registry."""
+    from corvin_plugins.state import default_console_panel
+
+    return [{"plugin_id": pid, **(r.console_panel or default_console_panel(r))}
+            for pid, r in sorted(records.items()) if r.enabled and pid not in known]
+
+
+def _listed_panel_element(record: Any, p: dict) -> dict:
+    """What the sidebar entry mounts. A plugin without a page of its own - and any plugin not enabled yet -
+    gets the shell's registry panel (real state, settings, enable): the shell mounts it for a component name
+    it does not ship. The bare ``plugin-inspector`` kind shows none of that."""
+    element = _plugin_panel_element(p)
+    if element["kind"] == "plugin-inspector" or not record.enabled:
+        return {"kind": "react-component", "component": "InstalledPluginPage"}
+    return element
+
+
 def _get_plugin_panels(tenant_id: str = "_default") -> list[dict]:
     """Get all auto-registered plugin panels (Phase 3 Integration).
 
@@ -284,7 +313,11 @@ def _get_plugin_panels(tenant_id: str = "_default") -> list[dict]:
         # enabled. A stale entry (a plugin uninstalled by another tool, or a
         # panel registered by a script on 2026-09-09 for a plugin that was never
         # installed) put "Video Producer" in the sidebar with nothing behind it.
-        panels = [p for p in panels if _plugin_is_enabled(tenant_id, p.get("plugin_id", ""))]
+        # An installed plugin is listed at once; a disabled one hides its panel entry
+        # (PluginLifecycle._sync_console_panel), so "installed" is the test here.
+        records = _installed_records(tenant_id)
+        panels = [p for p in panels if p.get("plugin_id", "") in records]
+        panels += _unregistered_panels(records, {p.get("plugin_id", "") for p in registry.data.get("panels", [])})
         return [
             {
                 "id": f"plugin-{p['plugin_id']}",
@@ -296,7 +329,7 @@ def _get_plugin_panels(tenant_id: str = "_default") -> list[dict]:
                 "nav_group": p.get("group", "marketplace"),
                 "requiredFlag": None,
                 "requiredCapability": None,
-                "element": _plugin_panel_element(p),
+                "element": _listed_panel_element(records[p["plugin_id"]], p),
                 "version": p.get("version", "1.0.0"),
                 "audit_events": ["console_panel_opened", "plugin_executed"],
                 "tenant_scoped": True,
@@ -321,7 +354,7 @@ async def get_capabilities(session: Any = Depends(require_session)) -> dict:
         "contract_version": CONTRACT_VERSION,
         "capabilities": list(CORE_CAPABILITIES),
         "flags": _read_flags(tenant_id),
-        "plugin_panels": _get_plugin_panels(tenant_id),  # Phase 3: auto-registered panels
+        "plugin_panels": await asyncio.to_thread(_get_plugin_panels, tenant_id),  # Phase 3: auto-registered panels
     }
 
 
@@ -777,9 +810,14 @@ async def get_console_manifest(session: Any = Depends(require_session)) -> dict:
     # Read flags (gating logic)
     flags = _read_flags(tenant_id)
 
+    # Projects with a plugin/ folder are the operator's plugins: register the ones not seen yet.
+    from ..project_plugins import sync_project_plugins
+
+    await asyncio.to_thread(sync_project_plugins, tenant_id)
+
     # Collect all panels (builtin + plugin + skill + ai-generated)
     all_panels = _get_builtin_panels()
-    plugin_panels = _get_plugin_panels(tenant_id)
+    plugin_panels = await asyncio.to_thread(_get_plugin_panels, tenant_id)
     all_panels.extend(plugin_panels)
     all_panels.extend(_get_skill_panels(flags))
 

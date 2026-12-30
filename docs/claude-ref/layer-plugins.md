@@ -1150,6 +1150,16 @@ exists, so a clone next to CorvinOS makes the plugins available on that machine 
   `plugin_runtime_lifecycle` allows it and no consent is needed - otherwise the sentence says why and the Marketplace link
   stays. Proof: `tests/unit/manifest-plugin-panel.test.tsx`, `console-manifest-refresh.test.tsx`,
   `web-next/tests/e2e/plugin-panel-sidebar.spec.ts`.
+- **Every enabled plugin gets a sidebar entry, declared `console_panel` or not (2026-12-24, operator directive).**
+  `PluginLifecycle._sync_console_panel` (`core/plugins/corvin_plugins/state.py`) used to no-op entirely when
+  `record.console_panel` was unset — measured: 47 of the 50 bundled marketplace plugins declare none, so almost
+  none of them ever reached the "Plugins" nav group, even once installed and enabled. On `enable` it now falls
+  back to a synthesized generic panel (`label=display_name`, `route="plugin-<slugified plugin_id>"`,
+  `icon="Package"`, `group="marketplace"`) when none was declared, which resolves through the same
+  `_plugin_panel_element` fallback to the zero-frontend-code `plugin-inspector` kind every undeclared panel
+  already used once registered. `disable`/`uninstall` no longer short-circuit on an absent `record.console_panel`
+  either — they always look the entry up by `panel_id` in the registry, so a synthesized entry is hidden/removed
+  exactly like a declared one. Proof: `core/plugins/tests/test_state_lifecycle.py::TestConsolePanelSync`.
 - a private plugin's `console_panel` reaches the sidebar exactly like a marketplace plugin's: on enable, in its
   `group`, as the generic plugin inspector unless it declares another element kind. A custom panel UI waits for
   the sandboxed mount of ADR-2189; do not declare `element_kind: iframe` before that.
@@ -3142,3 +3152,16 @@ Proof: `tests/e2e/test_marketplace_plugin_update_e2e.py`.
 Corvin-Marketplace. Operators see "update available" in Marketplace → Installed after the next
 source refresh. **Not built:** automatic updates (`update_policy` is stored, nothing applies it),
 signed-artifact verification, a rollback endpoint.
+
+## Listed from the moment it exists
+
+Installing a plugin registers its console panel, so it is in the sidebar ("Plugins") before it is enabled; until
+then the entry mounts the shell's registry panel (state, settings, enable), never the plugin's own page. Turning a
+plugin off takes the entry away (Marketplace -> Installed turns it on again). A plugin enabled before entries were
+written for every plugin has no panel row and is listed from its record. The registry is read once per manifest
+request, off the event loop. A project
+carrying `plugin/plugin.yaml` is registered once as a data-only record
+(`corvin_console/project_plugins.py`): disabled, origin `community`, consent required, no
+`class_path`, so no project code is loaded - also not by enabling it. An uninstall stays in effect; the record goes
+when the project leaves the list, and installing the finished plugin under the same id replaces it.
+Proof: `core/console/tests/test_project_plugins_sidebar_e2e.py`.

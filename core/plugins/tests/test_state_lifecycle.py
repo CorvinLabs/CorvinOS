@@ -962,13 +962,33 @@ class TestConsolePanelSync(_Base):
         panel = self.ppr.get_panel_registry("_default").get_panel("plugin-video-producer")
         self.assertIsNone(panel)
 
-    def test_plugin_without_console_panel_never_touches_the_registry(self):
+    def test_plugin_without_console_panel_still_gets_a_default_entry(self):
+        """Operator directive 2026-12-23: every plugin lands under Plugins the
+        moment it is enabled, even one that declares no console_panel of its
+        own — it gets the generic, zero-frontend-code plugin-inspector entry."""
+        self.lc.install(_record("acme-notify"), installed_by="test")
+        self.lc.enable("acme-notify")
+
+        registry = self.ppr.get_panel_registry("_default")
+        panel = registry.get_panel("plugin-acme-notify")
+        self.assertIsNotNone(panel)
+        self.assertTrue(panel["enabled"])
+        self.assertEqual(panel["label"], "Acme Notify")
+        self.assertEqual(panel["group"], "marketplace")
+        self.assertEqual(panel["element_kind"], "plugin-inspector")
+        self.assertEqual([p["panel_id"] for p in registry.get_all_enabled_panels()], ["plugin-acme-notify"])
+
+    def test_default_entry_is_hidden_on_disable_and_removed_on_uninstall(self):
         self.lc.install(_record("acme-notify"), installed_by="test")
         self.lc.enable("acme-notify")
         self.lc.disable("acme-notify")
 
         registry = self.ppr.get_panel_registry("_default")
         self.assertEqual(registry.get_all_enabled_panels(), [])
+        self.assertIsNotNone(registry.get_panel("plugin-acme-notify"), "disable must not delete the registry entry")
+
+        self.lc.uninstall("acme-notify")
+        self.assertIsNone(registry.get_panel("plugin-acme-notify"))
 
     def test_re_enable_after_disable_is_idempotent(self):
         """enable -> disable -> enable must re-show the SAME panel, not raise."""
