@@ -480,10 +480,13 @@ def test_late_popen_after_spawn_timeout_orphans_subprocess() -> None:
     saved_home = os.environ.get("CORVIN_HOME")
     saved_use_engine = os.environ.get("CORVIN_USE_ENGINE_LAYER")
     saved_fake_claude = os.environ.get("ADAPTER_FAKE_CLAUDE")
+    saved_bin = os.environ.get("CORVIN_CLAUDE_BIN")
     try:
         os.environ["CORVIN_HOME"] = str(work / "corvinos")
         os.environ["CORVIN_USE_ENGINE_LAYER"] = "1"
         os.environ.pop("ADAPTER_FAKE_CLAUDE", None)
+        # The engine is a double, but the adapter looks for the CLI first; a CI runner has none.
+        os.environ["CORVIN_CLAUDE_BIN"] = sys.executable
 
         adapter = _fresh_adapter()
         # Same test-local double used by test_adapter_engine_path.py — these
@@ -629,6 +632,10 @@ def test_late_popen_after_spawn_timeout_orphans_subprocess() -> None:
             os.environ.pop("CORVIN_USE_ENGINE_LAYER", None)
         if saved_fake_claude is not None:
             os.environ["ADAPTER_FAKE_CLAUDE"] = saved_fake_claude
+        if saved_bin is None:
+            os.environ.pop("CORVIN_CLAUDE_BIN", None)
+        else:
+            os.environ["CORVIN_CLAUDE_BIN"] = saved_bin
         shutil.rmtree(work, ignore_errors=True)
 
 
