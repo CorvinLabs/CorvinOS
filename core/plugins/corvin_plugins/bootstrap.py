@@ -1331,6 +1331,11 @@ def bootstrap_builtin(
                 "declaration wins; discovery skips it", plugin_id,
             )
             continue
+        if str(manifest.get("plugin_type") or "") == "layer":
+            # T-0003: a layer plugin is data for the Layer Extension API (layer.yaml + hooks), installed into the
+            # tenant's extensions/ by the Marketplace install - there is no plugin class to load at boot.
+            log.debug("builtin %r is a layer plugin (data only) — not loaded at boot", plugin_id)
+            continue
         if str(manifest.get("plugin_type") or "") == "surface":
             # ADR-2366: a surface plugin is data (an IDE window), not code - there is nothing to load at boot. It
             # becomes a tenant record through the Marketplace install or a file import, never through discovery.
