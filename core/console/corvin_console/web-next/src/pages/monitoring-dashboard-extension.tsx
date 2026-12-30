@@ -165,7 +165,7 @@ const RolloutMonitoringDashboard: React.FC = () => {
   // FINDING 8: Show API error banner
   if (metrics.api_error) {
     return (
-      <div className="w-full space-y-6 p-6">
+      <div className="w-full space-y-6">
         <Alert className="border-red-300 bg-red-50">
           <XCircle className="h-4 w-4 text-red-600" />
           <AlertDescription className="text-red-800">
@@ -188,7 +188,7 @@ const RolloutMonitoringDashboard: React.FC = () => {
   const progressPercent = Math.min(100, (metrics.day / 84) * 100);
 
   return (
-    <div className="w-full space-y-6 p-6">
+    <div className="w-full space-y-6">
       {/* Header: 12-Week Timeline */}
       <Card>
         <CardHeader>

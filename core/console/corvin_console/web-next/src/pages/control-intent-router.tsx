@@ -90,7 +90,7 @@ export default function ControlIntentRouterPage() {
 
   if (error instanceof IntentRouterUnavailable) {
     return (
-      <div className="mx-auto max-w-6xl space-y-6 p-6">
+      <div className="space-y-6">
         <header>
           <h1 className="font-serif text-3xl font-light tracking-tight">Intent Router</h1>
         </header>
@@ -105,7 +105,7 @@ export default function ControlIntentRouterPage() {
 
   if (error) {
     return (
-      <div className="mx-auto max-w-6xl space-y-6 p-6">
+      <div className="space-y-6">
         <header>
           <h1 className="font-serif text-3xl font-light tracking-tight">Intent Router</h1>
         </header>
@@ -125,7 +125,7 @@ export default function ControlIntentRouterPage() {
   }
 
   return (
-    <div className="mx-auto max-w-6xl space-y-6 p-6">
+    <div className="space-y-6">
       <header>
         <h1 className="font-serif text-3xl font-light tracking-tight">Intent Router Dashboard</h1>
         <p className="mt-1 text-sm text-muted-foreground">

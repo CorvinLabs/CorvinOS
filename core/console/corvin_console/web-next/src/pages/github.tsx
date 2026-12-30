@@ -290,7 +290,7 @@ export default function GitHubIntegrationPanel() {
   const worker = status.worker_status
 
   return (
-    <div className="max-w-2xl mx-auto space-y-6">
+    <div className="space-y-6">
       <Card>
         <CardContent className="p-6">
           {/* Header */}

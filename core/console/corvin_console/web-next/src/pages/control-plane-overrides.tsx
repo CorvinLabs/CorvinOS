@@ -140,7 +140,7 @@ export default function ControlPlaneOverridesPage() {
   );
 
   return (
-    <div className="container mx-auto p-6">
+    <div className="space-y-6">
       <div className="mb-6">
         <h1 className="text-3xl font-bold">Operator Overrides</h1>
         <p className="mt-1 text-sm text-gray-600">

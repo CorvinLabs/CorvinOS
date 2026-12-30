@@ -56,7 +56,7 @@ export function ModelsPage() {
   );
 
   return (
-    <div className="max-w-7xl mx-auto p-6 space-y-6" data-testid="models-console">
+    <div className="space-y-6" data-testid="models-console">
       <ModelsHeader onGoTo={(tab) => goTo(tab)} />
 
       <Tabs value={active} onValueChange={(v) => { if (isTabId(v)) goTo(v); }}>

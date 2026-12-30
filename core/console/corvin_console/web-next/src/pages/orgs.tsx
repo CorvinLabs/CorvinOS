@@ -1246,7 +1246,7 @@ export function OrgsPage() {
   const orgs = orgsQ.data?.orgs ?? [];
 
   return (
-    <div className="mx-auto max-w-6xl space-y-6">
+    <div className="space-y-6">
       <div className="flex items-end justify-between gap-4">
         <div>
           <h1 className="font-serif text-3xl font-light tracking-tight">Organisations</h1>
