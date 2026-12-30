@@ -187,6 +187,8 @@ export PYTEST
 
 run() {
   local name="$1"; shift
+  # CORVIN_SUITE_ONLY=<regex>: only suites whose name matches (for working on a red one). The total line says so.
+  if [[ -n "${CORVIN_SUITE_ONLY:-}" && ! "$name" =~ $CORVIN_SUITE_ONLY ]]; then return 0; fi
   printf "${CYAN}== %s ==${NC}\n" "$name"
   if "$@"; then
     printf "${GREEN}OK${NC}\n\n"
@@ -419,7 +421,8 @@ run "Python: audit unified"      python3 shared/test_audit_unified.py >/dev/null
 run "Python: forge scopes"      bash -c 'cd ../forge && python3 tests/test_scope_detection.py >/dev/null' || fails=$((fails+1))
 run "Python: forge multi-scope" bash -c 'cd ../forge && python3 tests/test_multi_scope.py >/dev/null' || fails=$((fails+1))
 run "Python: forge cleanup"     bash -c 'cd ../forge && python3 tests/test_cleanup.py >/dev/null' || fails=$((fails+1))
-run "Python: forge plugin"       bash -c 'cd ../forge && f=0; for t in tests/*.py; do [[ "$t" == "tests/test_cleanup.py" || "$t" == "tests/test_requirements.py" || "$t" == "tests/test_audit_detail_floor.py" || "$t" == "tests/test_xbind_guard.py" ]] && continue; python3 "$t" >/dev/null || f=$((f+1)); done; exit $f' || fails=$((fails+1))
+# A file without a __main__ block is a pytest file: started as a script it defines its tests, runs none and "passes".
+run "Python: forge plugin"       bash -c 'cd ../forge && f=0; for t in tests/*.py; do [[ "$t" == "tests/test_cleanup.py" || "$t" == "tests/test_requirements.py" || "$t" == "tests/test_audit_detail_floor.py" || "$t" == "tests/test_xbind_guard.py" ]] && continue; [[ "$t" == "tests/conftest.py" ]] && continue; if grep -q "__main__" "$t"; then python3 "$t" >/dev/null || f=$((f+1)); elif [[ -n "${PYTEST:-}" ]]; then python3 -m pytest "$t" -q -p no:cacheprovider >/dev/null || [[ $? -eq 5 ]] || { echo "$t failed" >&2; f=$((f+1)); }; fi; done; exit $f' || fails=$((fails+1))
 run "Python: paths compat (Phase 1)" bash -c 'cd ../forge && python3 tests/test_paths_compat.py >/dev/null' || fails=$((fails+1))
 run "Python: scope compat (Phase 1)" bash -c 'cd ../forge && python3 tests/test_scope_compat.py >/dev/null' || fails=$((fails+1))
 run "Python: tenants module (ADR-0007 Phase 1.1)" bash -c 'cd ../forge && python3 tests/test_tenants.py >/dev/null' || fails=$((fails+1))

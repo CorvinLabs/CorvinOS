@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import importlib
 import json
+import os
 import sys
 import tempfile
 import time
@@ -24,6 +25,7 @@ import unittest
 import zipfile
 from datetime import datetime
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_video_producer_routes_e2e as _routes  # noqa: E402
@@ -51,7 +53,14 @@ def _wait(pred, timeout=20.0):
 
 class WebsiteTourRouteE2E(unittest.TestCase):
     _base = _routes.VideoProducerRoutesE2E
-    setUp, tearDown, _benign_l44 = _base.setUp, _base.tearDown, _base._benign_l44
+    tearDown, _benign_l44 = _base.tearDown, _base._benign_l44
+
+    def setUp(self):
+        self._base.setUp(self)
+        # The job runner is a recorder, but the route first asks for a claude CLI; a CI runner has none.
+        pin = mock.patch.dict(os.environ, {"CORVIN_CLAUDE_BIN": sys.executable})
+        pin.start()
+        self.addCleanup(pin.stop)
 
     def _post(self, client, csrf, body):
         self._benign_l44()

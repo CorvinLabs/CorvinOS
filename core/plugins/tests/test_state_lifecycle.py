@@ -80,7 +80,7 @@ class _Base(unittest.TestCase):
     """Every test gets an isolated CORVIN_HOME and its own audit chain."""
 
     def setUp(self):
-        self._tmp = tempfile.TemporaryDirectory()
+        self._tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.home = Path(self._tmp.name)
         self._audit_path = self.home / "audit.jsonl"
         os.environ["VOICE_AUDIT_PATH"] = str(self._audit_path)

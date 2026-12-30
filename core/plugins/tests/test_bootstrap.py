@@ -103,7 +103,7 @@ class TestBuildContext(unittest.TestCase):
 
 class TestAssertCompliance(unittest.TestCase):
     def setUp(self):
-        self._tmp = tempfile.TemporaryDirectory()
+        self._tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         # R2-A3: the chain redirect must name the path the resolver picks under
         # this test's own CORVIN_HOME. The boot tripwire no longer tolerates a
         # redirect merely because the process is a pytest run, so a chain parked
@@ -237,7 +237,7 @@ class TestBootstrapTenant(unittest.TestCase):
     def setUp(self):
         cb._registry = cb.BreakerRegistry()
         _Recorder.loaded_with = {}
-        self._tmp = tempfile.TemporaryDirectory()
+        self._tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.home = Path(self._tmp.name)
         os.environ["VOICE_AUDIT_PATH"] = str(self.home / "audit.jsonl")
         self.lc = PluginLifecycle(
@@ -438,7 +438,7 @@ class TestDeclaredPlugins(unittest.TestCase):
 
     def setUp(self):
         _Declared.seen_config = {}
-        self._tmp = tempfile.TemporaryDirectory()
+        self._tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.home = Path(self._tmp.name)
         os.environ["VOICE_AUDIT_PATH"] = str(self.home / "audit.jsonl")
         for pid in list(get_registry().discover()):

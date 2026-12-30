@@ -102,7 +102,9 @@ def test_the_script_builds_runs_and_rates_a_helper_against_a_real_console(world)
     # fails inside the console (create_failed, 409). That is review C2 under a real console: the script reports it
     # verbatim and stops (exit 1), and the console keeps no half project in its list.
     rc, out = _bp(world, "build", str(spec), "--consent", "--expect", code)
-    assert rc == 1 and "project not created (HTTP 409)" in out and "creating the project failed" in out, out
+    # Without a Corvin-Knowledge checkout there is no engine at all and the console says that instead.
+    assert rc == 1 and "project not created (HTTP 409)" in out, out
+    assert "creating the project failed" in out or "no knowledge base is bound" in out, out
     assert "exists - skipped" not in out
     sess = harness.mint_session(sb, "_default")
     assert harness.fetch(srv, sess, "/v1/console/projects/e2e-week-helper").status_code == 404

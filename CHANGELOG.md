@@ -13,6 +13,14 @@
   task with its hidden launcher in `<checkout>\.corvin\bin`. The plugin (ide_chat 0.6.126, its ADR-0042) now uses that installation
   instead of assuming `~/CorvinOS`, and starts the console through that task first.
 
+### Fixed — the test gate in front of a release is meaningful again (2026-12-30)
+- **A very long message no longer freezes the console.** The redaction for the conversation memory took over two minutes for 100 000 characters without a blank; it is linear now and finds the same addresses.
+- **The table preview of compute results works on a plain installation**; it needed pandas, which only the `compute` extra brings.
+- The refusal canary probes Claude Code only and says so. It stored Claude's answers as the scores of Codex, OpenCode and Copilot.
+- 24 red test groups: tests that expected an unmetered A2A worker without a licence module, a claude CLI or a knowledge base on every runner, or fixed line numbers. Ten forge test files were started in a way that ran none of their tests.
+- `scripts/learning_register_relocate.py` moves the learning register's line references after an edit; `CORVIN_SUITE_ONLY=<regex>` runs single suites of `run-all-tests.sh`.
+- Open: the engine trust manifests expired in November and December and need a real re-evaluation.
+
 ### Fixed — review before the 1.0.0 release (2026-12-30)
 - **The console stays responsive with many plugins.** The sidebar read the whole plugin registry once per plugin on every poll (2.3 s with 48 plugins, measured); it is read once, off the event loop.
 - **Pinning a model in a chat that runs on Codex or OpenCode no longer hands that engine a Claude model.**

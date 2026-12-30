@@ -25,7 +25,7 @@ from core.plugins.corvin_plugins.state import TenantRegistry
 @pytest.fixture
 def temp_corvin_home():
     """Temporary ~/.corvin directory for testing."""
-    with tempfile.TemporaryDirectory() as tmpdir:
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmpdir:
         home = Path(tmpdir)
         (home / "tenants" / "_default" / "global").mkdir(parents=True)
         (home / "tenants" / "_default" / "plugins").mkdir(parents=True)
@@ -47,7 +47,7 @@ def temp_corvin_home():
 @pytest.fixture
 def temp_plugin():
     """Temporary plugin directory with plugin.yaml."""
-    with tempfile.TemporaryDirectory() as tmpdir:
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmpdir:
         plugin_dir = Path(tmpdir)
 
         # Create plugin.yaml
@@ -128,7 +128,7 @@ def test_plugin_in_tenant_config_during_registry_sync():
     WHEN: The Console reads installed plugins
     THEN: The plugin is visible from tenant.corvin.yaml (defensive fallback)
     """
-    with tempfile.TemporaryDirectory() as tmpdir:
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmpdir:
         home = Path(tmpdir)
         (home / "tenants" / "_default" / "global").mkdir(parents=True)
         (home / "tenants" / "_default" / "plugins").mkdir(parents=True)

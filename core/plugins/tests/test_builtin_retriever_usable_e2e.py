@@ -60,7 +60,7 @@ def test_builtin_retriever_is_discovered():
 def test_bootstrap_activates_the_retriever():
     """Driving the real loader flips the provider slot away from passthrough."""
     assert type(cr.get_active()).__name__ == "PassthroughContextRetriever"
-    with tempfile.TemporaryDirectory() as home:
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as home:
         loaded = bootstrap.bootstrap_builtin(
             tenant_id="_default", corvin_home=home,
             tenant_config={"spec": {"plugins": {}}},
@@ -74,7 +74,7 @@ def test_bootstrap_activates_the_retriever():
 
 def test_load_builtin_false_opts_out():
     """The documented opt-out (spec.plugins.load_builtin: false) is honoured."""
-    with tempfile.TemporaryDirectory() as home:
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as home:
         loaded = bootstrap.bootstrap_builtin(
             tenant_id="_default", corvin_home=home,
             tenant_config={"spec": {"plugins": {"load_builtin": False}}},

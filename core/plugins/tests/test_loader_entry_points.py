@@ -74,7 +74,7 @@ class _EntryPointProbes(unittest.TestCase):
     _counter = 0
 
     def setUp(self) -> None:
-        self._tmp = tempfile.TemporaryDirectory()
+        self._tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.home = Path(self._tmp.name)
         sys.path.insert(0, str(self.home))
         self._probe_modules: list[str] = []

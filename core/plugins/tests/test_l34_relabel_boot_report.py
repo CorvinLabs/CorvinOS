@@ -35,7 +35,7 @@ CLEAN = (
 
 class RelabelBootReportTests(unittest.TestCase):
     def setUp(self) -> None:
-        self._tmp = tempfile.TemporaryDirectory()
+        self._tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(self._tmp.cleanup)
         self._prev = os.environ.get("CORVIN_HOME")
         os.environ["CORVIN_HOME"] = self._tmp.name

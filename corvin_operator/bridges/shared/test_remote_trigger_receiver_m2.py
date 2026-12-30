@@ -58,14 +58,12 @@ _SAVED_LICENSE_MODULES: dict[str, object | None] = {}
 
 
 def setUpModule() -> None:
-    """Poison the license compute-quota module so spawn_a2a_worker treats the
-    quota gate as absent (ImportError → fail-open path) — see the note near
-    the imports above for why this must not happen at module-import/
-    collection time."""
+    """The quota gate is open (nothing charged, nothing refused): these tests are about the A2A mechanics.
+    Installed here and undone in tearDownModule(), never at import time - see the note near the imports."""
     _FORGE_SE_PATCH_1.start()
-    for name in ("license.compute_quota", "license.limits"):
-        _SAVED_LICENSE_MODULES[name] = sys.modules.get(name)
-        sys.modules[name] = None  # type: ignore[assignment]
+    import _a2a_quota_stub  # allowing stub: the worker refuses when the module is missing
+
+    _SAVED_LICENSE_MODULES.update(_a2a_quota_stub.install())
     _L44_PATCH.start()
 
 

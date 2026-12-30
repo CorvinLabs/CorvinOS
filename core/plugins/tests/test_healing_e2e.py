@@ -88,7 +88,7 @@ class TestHealingRunsForReal(unittest.TestCase):
         SickPlugin.loads = 0
         SickPlugin.unloads = 0
         SickPlugin.healthy_after_restart = True
-        self._tmp = tempfile.TemporaryDirectory()
+        self._tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.home = Path(self._tmp.name)
         # R2-A3: the resolver's own path under CORVIN_HOME (set below).
         self._prev = {k: os.environ.get(k) for k in ("VOICE_AUDIT_PATH", "CORVIN_HOME")}
@@ -218,7 +218,7 @@ class TestGatewayBootWiresHealing(unittest.TestCase):
     """
 
     def setUp(self):
-        self._tmp = tempfile.TemporaryDirectory()
+        self._tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.home = Path(self._tmp.name)
         tenant_global = self.home / "tenants" / "_default" / "global"
         (tenant_global / "auth").mkdir(parents=True)

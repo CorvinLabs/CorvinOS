@@ -24,6 +24,9 @@ sys.path.insert(0, str(REPO / "scripts"))
 import learning_reachability as lr  # noqa: E402
 import zero_caller_sweep as zcs  # noqa: E402
 
+# Each sweep parses the whole tree (about 25 s, twice in one test): the repo-wide 30 s limit does not fit.
+pytestmark = pytest.mark.timeout(300)
+
 SEED = "core/learning/_ratchet_seed_unreachable.py"
 
 

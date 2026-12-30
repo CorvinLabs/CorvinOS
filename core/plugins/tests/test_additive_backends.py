@@ -296,7 +296,7 @@ class TestCoreAuditIsUnaffected(unittest.TestCase):
         import tempfile
 
         _reset_breakers()
-        self._tmp = tempfile.TemporaryDirectory()
+        self._tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self._path = Path(self._tmp.name) / "audit.jsonl"
         import os
 
@@ -511,8 +511,12 @@ class TestTripwire(unittest.TestCase):
         import os
         import tempfile
 
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             os.environ["VOICE_AUDIT_PATH"] = str(Path(tmp) / "audit.jsonl")
+            # its own anchor key: beside a shared one lie the markers of every other test's chain, and that is
+            # not a fresh install (the check says so)
+            shared = os.environ.get("CORVIN_AUDIT_ANCHOR_KEY")
+            os.environ["CORVIN_AUDIT_ANCHOR_KEY"] = str(Path(tmp) / "anchor" / "key")
             try:
                 self.assertTrue(self.tripwire.audit_writer_reachable().ok)
                 result = self.tripwire.audit_chain_intact()
@@ -520,13 +524,17 @@ class TestTripwire(unittest.TestCase):
                 self.assertIn("fresh install", result.detail)
             finally:
                 os.environ.pop("VOICE_AUDIT_PATH", None)
+                if shared is None:
+                    os.environ.pop("CORVIN_AUDIT_ANCHOR_KEY", None)
+                else:
+                    os.environ["CORVIN_AUDIT_ANCHOR_KEY"] = shared
 
     def test_unwritable_audit_dir_fails_the_tripwire(self):
         import os
         import stat
         import tempfile
 
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             locked = Path(tmp) / "locked"
             locked.mkdir()
             locked.chmod(stat.S_IREAD | stat.S_IEXEC)  # r-x: no writes
@@ -554,7 +562,7 @@ class TestTripwire(unittest.TestCase):
         import os
         import tempfile
 
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             path = Path(tmp) / "audit.jsonl"
             os.environ["VOICE_AUDIT_PATH"] = str(path)
             try:
@@ -674,7 +682,7 @@ class TestFanoutNeverLeaks(unittest.TestCase):
         import os
         import tempfile
 
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             path = Path(tmp) / "audit.jsonl"
             os.environ["VOICE_AUDIT_PATH"] = str(path)
             try:
@@ -770,7 +778,7 @@ class TestMandatoryMechanismTripwires(unittest.TestCase):
         from corvin_compliance_reports import tripwire
 
         self.tripwire = tripwire
-        self._tmp = tempfile.TemporaryDirectory()
+        self._tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         # R2-A3: a chain redirect must resolve to the path the resolver would
         # pick under this test's own CORVIN_HOME — the boot tripwire no longer
         # tolerates a redirect just because the process is a pytest run.
@@ -1088,7 +1096,7 @@ class TestHistoricalVsCurrentChainBreakage(unittest.TestCase):
         import json
         import tempfile
 
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             path, _audit = self._chain(tmp, self.tripwire.TAIL_RECORDS + 60)
             self._tamper(path, 2)  # far outside the tail
 
@@ -1114,7 +1122,7 @@ class TestHistoricalVsCurrentChainBreakage(unittest.TestCase):
         import json
         import tempfile
 
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             path, _audit = self._chain(tmp, self.tripwire.TAIL_RECORDS + 20)
             self._tamper(path, self.tripwire.TAIL_RECORDS + 15)  # inside the tail
             before = path.read_text(encoding="utf-8")
@@ -1133,7 +1141,7 @@ class TestHistoricalVsCurrentChainBreakage(unittest.TestCase):
     def test_a_whole_chain_failure_still_refuses_to_boot(self):
         import tempfile
 
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             path, _audit = self._chain(tmp, 20)
             for line in range(20):
                 self._tamper(path, line)  # every record: the lost-anchor-key shape
@@ -1166,7 +1174,7 @@ class TestHistoricalVsCurrentChainBreakage(unittest.TestCase):
     def test_a_clean_chain_passes_both(self):
         import tempfile
 
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             self._chain(tmp, 5)
             self.assertTrue(self.tripwire.audit_chain_intact().ok)
             self.assertTrue(self.tripwire.audit_chain_history_clean().ok)

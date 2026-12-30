@@ -59,6 +59,8 @@ def _git_commit(repo: Path, msg: str):
 
 
 def _kb_init(kb: Path, *, engine: bool) -> None:
+    if engine and not (_KB_SRC / "kb.py").is_file():
+        raise unittest.SkipTest(f"needs the Corvin-Knowledge checkout next to CorvinOS ({_KB_SRC})")
     if engine:
         (kb / "scripts").mkdir(parents=True)
         for f in ("kb.py", "kb_model.py", "kb_lib.py"):

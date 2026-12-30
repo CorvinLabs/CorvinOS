@@ -85,12 +85,17 @@ except Exception:
 #   - IBAN coverage is regex-only (no checksum validation).
 #   - SSN and AHV are anchored to known formats (US/CH only).
 
+# The part before the "@". A plain ``[...]+`` is tried again from EVERY character of a long unbroken run: 100 000
+# characters without an "@" took over a minute, on the console's event loop (2026-12-30). So a run is read in full once,
+# from its start; from inside a run (right after an earlier hit) only the 64 characters an address may have there.
+_LOCAL = r"(?:(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+|[A-Za-z0-9._%+-]{1,64})"
+
 _PII_TEXT_PATTERNS: list[tuple[re.Pattern[str], str]] = [
     # email — standard format, case-insensitive, robust against trailing punctuation
-    (re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}", re.IGNORECASE), "email"),
+    (re.compile(_LOCAL + r"@[A-Za-z0-9.-]+\.[A-Za-z]{2,}", re.IGNORECASE), "email"),
     # email — [at]/[dot] obfuscated variants (e.g. user[at]example[dot]com)
     (re.compile(
-        r"[A-Za-z0-9._%+-]+\s*[\[\(]at[\]\)]\s*[A-Za-z0-9.-]+"
+        _LOCAL + r"\s*[\[\(]at[\]\)]\s*[A-Za-z0-9.-]+"
         r"\s*[\[\(]dot[\]\)]\s*[A-Za-z]{2,}",
         re.IGNORECASE,
     ), "email"),

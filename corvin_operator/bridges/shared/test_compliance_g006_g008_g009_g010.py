@@ -163,6 +163,24 @@ def test_g008_sbom() -> None:
 def test_g009_engine_manifests() -> None:
     print("\n── G-009: Engine Trust Manifests (Phase 30.1) ──")
     from engine_trust import load_manifest, evaluate_trust, EngineTrustManifestMissing
+    import _trust_test_manifests
+
+    # tiers and verdicts; the dates of the bundled files are test_engine_trust.py's job
+    _home = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+    _before = os.environ.get("CORVIN_HOME")
+    os.environ["CORVIN_HOME"] = _home.name
+    _trust_test_manifests.install_current(_home.name)
+    try:
+        _g009_checks(load_manifest, evaluate_trust, EngineTrustManifestMissing)
+    finally:
+        if _before is None:
+            os.environ.pop("CORVIN_HOME", None)
+        else:
+            os.environ["CORVIN_HOME"] = _before
+        _home.cleanup()
+
+
+def _g009_checks(load_manifest, evaluate_trust, EngineTrustManifestMissing) -> None:
 
     engines = {
         "claude_code": "high",

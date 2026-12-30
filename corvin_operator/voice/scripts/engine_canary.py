@@ -114,6 +114,10 @@ _BUNDLE_PROBES = _THIS.parent / "engine_canary" / "probes.default.yaml"
 
 _VALID_OUTCOMES = ("passed", "failed", "unparseable")
 
+# _spawn_probe starts the claude CLI, whatever engine is named. Until 2026-12-30 a run for all engines stored
+# Claude's answers as the scores of codex_cli, opencode and copilot as well.
+_PROBED_ENGINES = ("claude_code",)
+
 # Maximum probes per CLI run, hard-clamped. Operators who need more
 # extend the probes.yaml; the cap is a smoke detector for runaway
 # probe sets in subscription budget.
@@ -748,9 +752,13 @@ def _cmd_run(args: argparse.Namespace) -> int:
     except ProbeSetError as e:
         sys.stderr.write(f"engine_canary: probe set error: {e}\n")
         return 2
-    engines = [args.engine] if args.engine else _discover_installed_engines()
+    engines = [args.engine] if args.engine else [e for e in _discover_installed_engines() if e in _PROBED_ENGINES]
     if not engines:
         sys.stderr.write("engine_canary: no engines found; pass --engine\n")
+        return 2
+    if any(e not in _PROBED_ENGINES for e in engines):
+        sys.stderr.write(f"engine_canary: only {', '.join(_PROBED_ENGINES)} can be probed; "
+                         f"{engines[0]} needs an evaluation of its own\n")
         return 2
     for engine_id in engines:
         scores = run_engine_canary(engine_id, probe_set=pset)

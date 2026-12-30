@@ -35,7 +35,7 @@ class _Base(unittest.TestCase):
 
     def setUp(self) -> None:
         ep.clear_all()
-        self._tmp = tempfile.TemporaryDirectory()
+        self._tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         home = Path(self._tmp.name)
         self._prev_home = os.environ.get("CORVIN_HOME")
         os.environ["CORVIN_HOME"] = str(home)

@@ -90,8 +90,11 @@ def federation_pair(tmp_path, monkeypatch):
     monkeypatch.setenv("CORVIN_TENANT_ID", TENANT)
     monkeypatch.setenv("CORVIN_A2A_FEED_DIR", str(tmp_path / "feed"))
     monkeypatch.setattr(spawn_gates, "check_l44", lambda *a, **kw: None)
+    import _a2a_quota_stub  # allowing stub: the worker refuses when the module is missing
+
     for name in ("license.compute_quota", "license.limits"):
-        monkeypatch.setitem(sys.modules, name, None)
+        monkeypatch.setitem(sys.modules, name, sys.modules.get(name))      # undone by monkeypatch
+    _a2a_quota_stub.install()
     _RecordingEngine.spawns = []
     _RecordingEngine.gate = None
     a2a_federation._SEEN._items.clear()

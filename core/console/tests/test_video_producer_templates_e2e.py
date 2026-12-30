@@ -7,9 +7,11 @@ record, survives a new request), and that the chosen template id reaches the run
 from __future__ import annotations
 
 import json
+import os
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_video_producer_routes_e2e as _routes  # noqa: E402
@@ -18,7 +20,7 @@ from test_video_producer_routes_e2e import _RecordingRunner, _route_module, _san
 H = lambda csrf: {"X-CSRF-Token": csrf}  # noqa: E731
 V = "/v1/console/video"
 WANT = {"standard", "short", "marketing", "code_debugging", "research", "didactic", "tutorial", "release_notes",
-        "executive_brief", "postmortem", "faq", "website"}  # website = the tour mode (ADR-2336), listed like every template
+        "executive_brief", "postmortem", "faq", "website", "code_tour"}  # website = the tour mode (ADR-2336), listed like every template
 
 
 def _events(home: Path, event: str) -> list:
@@ -36,7 +38,14 @@ def _events(home: Path, event: str) -> list:
 
 class VideoTemplatesE2E(unittest.TestCase):
     _base = _routes.VideoProducerRoutesE2E
-    setUp, tearDown, _benign_l44 = _base.setUp, _base.tearDown, _base._benign_l44
+    tearDown, _benign_l44 = _base.tearDown, _base._benign_l44
+
+    def setUp(self):
+        self._base.setUp(self)
+        # The job runner is a recorder, but the route first asks for a claude CLI; a CI runner has none.
+        pin = mock.patch.dict(os.environ, {"CORVIN_CLAUDE_BIN": sys.executable})
+        pin.start()
+        self.addCleanup(pin.stop)
 
     def _post(self, client, csrf, body):
         self._benign_l44()

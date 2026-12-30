@@ -51,6 +51,10 @@ def simulated_windows(monkeypatch, tmp_path):
     _FakeJob.instances.clear()
     monkeypatch.setattr(_winproc, "WinJob", _FakeJob)
     monkeypatch.setattr(runner_mod.sys, "platform", "win32")
+    real_popen = subprocess.Popen
+    # The runner passes Windows creation flags; the POSIX Popen underneath this simulation refuses them.
+    monkeypatch.setattr(runner_mod.subprocess, "Popen",
+                        lambda *a, **kw: real_popen(*a, **{k: v for k, v in kw.items() if k != "creationflags"}))
     reg = Registry(tmp_path)
     reg.create("echo", "echo tool", ECHO_SCHEMA, ECHO_IMPL)
     return reg

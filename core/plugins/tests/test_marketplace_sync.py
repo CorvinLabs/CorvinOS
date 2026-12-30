@@ -72,7 +72,7 @@ class _FakeResponse:
 
 class EnsureMarketplaceSourceTests(unittest.TestCase):
     def setUp(self):
-        self._tmp = tempfile.TemporaryDirectory()
+        self._tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(self._tmp.cleanup)
         self.home = Path(self._tmp.name) / "home"
         self.home.mkdir()
@@ -223,7 +223,7 @@ class ResolveBuiltinDirSyncRetryTests(unittest.TestCase):
     bootstrap.ensure_marketplace_source() before raising "no local source"."""
 
     def setUp(self):
-        self._tmp = tempfile.TemporaryDirectory()
+        self._tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(self._tmp.cleanup)
         for key in list(sys.modules):
             if key.startswith("corvin_console"):
