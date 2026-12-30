@@ -1062,6 +1062,9 @@ def _create_project(tenant_id: str, plan_id: str, rec: "PlanRecord") -> dict[str
             pass
     with _plans_lock:
         _plans.pop(plan_id, None)
+    from .project_plugins import sync_project_plugins  # noqa: PLC0415 - imports the routes package
+
+    sync_project_plugins(tenant_id, fresh=rec.project_id)
     return {"project": get_project(tenant_id, rec.project_id), "written": applied["written"], "actions": applied["actions"]}
 
 

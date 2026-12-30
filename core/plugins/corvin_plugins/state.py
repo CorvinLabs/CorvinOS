@@ -534,6 +534,30 @@ def _default_corvin_home() -> Path:
     return corvin_home()
 
 
+
+def _default_plugin_panel_route(plugin_id: str) -> str:
+    """A URL-safe nav route for a plugin that declares no ``console_panel`` of
+    its own. The id is already limited to ``[a-z0-9._-]`` (``manifest._PLUGIN_ID_RE``)
+    and kept as it is, so ``a_b`` and ``a-b`` get two routes; only ``.`` is
+    replaced, because a path with a dot reads as a file name."""
+    return f"plugin-{plugin_id.replace('.', '~')}"
+
+
+def default_console_panel(record: PluginRecord) -> dict:
+    """The sidebar entry of a plugin that declares no ``console_panel``."""
+    return {
+        "label": record.display_name or record.plugin_id,
+        "route": _default_plugin_panel_route(record.plugin_id),
+        "icon": "Package",
+        "group": "marketplace",
+    }
+
+
+def is_project_placeholder(record: PluginRecord) -> bool:
+    """A data-only record listed for a project folder (``corvin_console/project_plugins.py``): it runs no code."""
+    return record.installed_by == "project" and record.class_path is None
+
+
 def _audit(event_type: str, details: dict, *, tenant_id: str) -> None:
     """Emit a real hash-chained audit event; never raise into the caller."""
     try:
@@ -697,13 +721,22 @@ class PluginLifecycle:
         """
         self._require_enabled("install")
         with self._mutation() as reg:
-            return self._install_locked(reg, record, installed_by=installed_by)
+            stored = self._install_locked(reg, record, installed_by=installed_by)
+        # Listed under "Plugins" from the moment it exists, not only once enabled.
+        self._sync_console_panel(stored, "enable")
+        return stored
 
     def _install_locked(
         self, reg: TenantRegistry, record: PluginRecord, *, installed_by: str
     ) -> PluginRecord:
         if reg.has(record.plugin_id):
-            raise PluginAlreadyInstalled(f"{record.plugin_id} is already installed")
+            existing = reg.get(record.plugin_id)
+            if installed_by == "project" or not is_project_placeholder(existing):
+                raise PluginAlreadyInstalled(f"{record.plugin_id} is already installed")
+            # The finished plugin takes the id of its own project's entry; "already installed" would report a
+            # success while none of its code runs. It starts disabled, with its own consent.
+            reg.records[record.plugin_id] = PluginRecord.from_dict({**existing.to_dict(), "enabled": False})
+            self._uninstall_locked(reg, record.plugin_id, purge_state=False)
 
         # A tenant-scope install may not persist a privileged boot layer: the
         # read-side downgrade would catch it on the next load, but the file on
@@ -969,21 +1002,32 @@ class PluginLifecycle:
 
     def _sync_console_panel(self, record: PluginRecord, action: str) -> None:
         """Reflect an enable/disable/uninstall transition onto the plugin's
-        declared Console panel (ADR-0561/ADR-0455), so the sidebar entry
+        Console panel (ADR-0561/ADR-0455), so the sidebar entry
         appears/disappears with the plugin — no frontend redeploy.
 
+        Operator directive 2026-12-23: every integrated plugin lands under the
+        "Plugins" nav group immediately, not only the few that bother to
+        declare a ``console_panel`` in their manifest (measured: 47 of 50
+        bundled plugins don't, and previously got no sidebar entry at all). A
+        plugin with no declared panel still gets the generic, zero-frontend-
+        code "plugin-inspector" entry (capabilities.py's documented fallback —
+        config + audit + enable/disable) on enable, so the operator sees at a
+        glance that it is integrated. A plugin that DOES declare a richer
+        panel (react-component/iframe) keeps using it unchanged.
+
         Best-effort: a panel-registry failure must never block the plugin
-        transition itself, so every error is logged and swallowed.
+        transition itself, so every error is logged and swallowed. No early
+        return on a missing declared panel: disable/uninstall must still
+        reach the registry by `panel_id` alone, to clean up an entry this
+        method itself synthesized on enable.
         """
-        panel = record.console_panel
-        if not panel:
-            return
         panel_id = f"plugin-{record.plugin_id}"
         try:
             from core.plugins.plugin_panel_registry import get_panel_registry
 
             registry = get_panel_registry(self.tenant_id)
             if action == "enable":
+                panel = record.console_panel or default_console_panel(record)
                 registry.ensure_panel(record.plugin_id, {"id": panel_id, **panel})
             elif action == "disable":
                 if registry.get_panel(panel_id):

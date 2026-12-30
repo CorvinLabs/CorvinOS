@@ -133,7 +133,8 @@ class TestPrivatePluginSources(unittest.TestCase):
             panel = next((p for p in man["panels"] if p["id"] == "plugin-private_demo"), None)
             self.assertIsNotNone(panel, [p["id"] for p in man["panels"]])
             self.assertEqual(panel["route"], "private-demo")
-            self.assertEqual(panel["element"]["kind"], "plugin-inspector")   # no plugin code in the browser
+            # no plugin code in the browser: the shell's own registry panel
+            self.assertEqual(panel["element"], {"kind": "react-component", "component": "InstalledPluginPage"})
             group = next(g for g in man["nav_groups"] if g["id"] == "marketplace")
             self.assertIn("plugin-private_demo", [i["panel_id"] for i in group["items"]])
 
