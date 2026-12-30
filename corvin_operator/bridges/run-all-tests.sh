@@ -86,7 +86,7 @@ fi
 # `corvin_operator/forge/` importable as a `forge` NAMESPACE package, which then
 # shadows the real `forge` package for the rest of a pytest process.
 export _REPO_ROOT="$(cd ../.. && pwd)"
-export PYTHONPATH="$_REPO_ROOT:$_REPO_ROOT/core/console:$_REPO_ROOT/core/gateway:$_REPO_ROOT/core/plugins:$_REPO_ROOT/core/compliance:$_REPO_ROOT/core/compute:$_REPO_ROOT/core/delegate:$_REPO_ROOT/core/orchestration:$_REPO_ROOT/core/workflows:$_REPO_ROOT/core/observability:$_REPO_ROOT/core/awpkg${PYTHONPATH:+:$PYTHONPATH}"
+export PYTHONPATH="$_REPO_ROOT:$_REPO_ROOT/core/console:$_REPO_ROOT/core/gateway:$_REPO_ROOT/core/plugins:$_REPO_ROOT/core/compliance:$_REPO_ROOT/core/compute:$_REPO_ROOT/core/delegate:$_REPO_ROOT/core/orchestration:$_REPO_ROOT/core/workflows:$_REPO_ROOT/core/observability:$_REPO_ROOT/core/awpkg:$_REPO_ROOT/corvin_operator/bridges/tests/runner_site${PYTHONPATH:+:$PYTHONPATH}"
 
 # Protected-chain tripwire. Snapshot size + tail of every hash-chained audit
 # file of the live installs this run could reach — this checkout's .corvin and
