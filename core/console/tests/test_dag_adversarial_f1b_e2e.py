@@ -97,16 +97,17 @@ def worker_rule() -> dict:
 
 W = {"agent": "w", "instructions": "WORKER"}
 # name, manager replies, node d fails?, expected manager calls, expected worker calls
+# An answer the protocol does not know fails the node (ADR-2338); it used to count as completed.
 MANAGER_LIES = [
-    ("unknown_decision", [{"decision": "EXPLODE"}], False, 1, 0),
-    ("no_decision_key", [{"foo": 1}], False, 1, 0),
-    ("lowercase_decision", [{"decision": "delegate", "workers": [W]}], False, 1, 0),
+    ("unknown_decision", [{"decision": "EXPLODE"}], True, 1, 0),
+    ("no_decision_key", [{"foo": 1}], True, 1, 0),
+    ("lowercase_decision", [{"decision": "delegate", "workers": [W]}], True, 1, 0),
     ("manager_returns_a_list", [[1, 2]], True, 1, 0),
     ("workers_is_a_string", [{"decision": "DELEGATE", "workers": "abc"}], True, 1, 0),
     ("workers_is_a_dict", [{"decision": "DELEGATE", "workers": {"agent": "x"}}], True, 1, 0),
     ("workers_is_a_number", [{"decision": "DELEGATE", "workers": 5}], True, 1, 0),
     ("worker_without_agent", [{"decision": "DELEGATE", "workers": [{"instructions": "WORKER"}]}], True, 1, 0),
-    ("workers_null_runs_to_the_loop_cap", [{"decision": "DELEGATE", "workers": None}], False, 3, 0),
+    ("workers_is_null", [{"decision": "DELEGATE", "workers": None}], True, 1, 0),
     ("confidence_is_text", [{"decision": "COMPLETE", "result": {"x": 1}, "confidence": "high"}], True, 1, 0),
     ("confidence_is_nan", [{"decision": "COMPLETE", "result": {"x": 1}, "confidence": float("nan")}], False, 1, 0),
     ("worker_names_a_model_it_may_not_have",
@@ -286,7 +287,10 @@ def test_every_spawn_of_the_legacy_node_executor_denies_the_host_access_tools(tm
         {"id": "loop", "type": "delegation_loop", "agent": "d", "depends_on": [], "instructions": "MARK-LOOP",
          "config": {"manager": "m", "budget": {"max_loops": 1, "max_total_workers": 1}}},
     ])
-    shim.set_rules([{"match": {"kind": "legacy_node", "prompt_regex": "MARK-PLAIN"}, "action": {"reply": "alpha\nbeta"}}])
+    shim.set_rules([{"match": {"kind": "legacy_node", "prompt_regex": "MARK-PLAIN"}, "action": {"reply": "alpha\nbeta"}},
+                    # without a decision the loop fails and the run stops before the fan_out items
+                    {"match": {"kind": "legacy_node", "prompt_regex": "MARK-LOOP"},
+                     "action": {"reply": {"decision": "COMPLETE", "result": {"x": 1}}}}])
     with live_sandbox(tmp_path) as (client, home, tid):
         _make(tid, "wf", graph)
         rid, events = run_with_rid(client, "wf")

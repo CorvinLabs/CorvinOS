@@ -239,13 +239,17 @@ def test_an_upstream_output_over_the_argument_limit_fails_the_next_dag_node_and_
     graph = doc([agent("big"), agent("next", ["big"]), merge("join", ["big"], ["big.blob"])])
     with live_sandbox(tmp_path) as (client, home, tid):
         _make(tid, "wf", graph)
-        before = len(_chain_events(tid, "engine.span.end"))
+        opened, before = (len(_chain_events(tid, f"engine.span.{x}")) for x in ("start", "end"))
         events = _run(client, "wf")
         failed = [e for e in events if e.get("type") == "node_failed" and e.get("node_id") == "next"]
         assert failed, events[-4:]
-        assert "argument limit" in json.dumps(failed[0]) or "E2BIG" in json.dumps(failed[0]), failed[0]
+        # The acceptable-use gate refuses first: it reads a text in full or not at all.
+        reason = json.dumps(failed[0])
+        assert any(r in reason for r in ("too long to be safety-checked", "argument limit", "E2BIG")), failed[0]
         assert events[-1]["type"] == "run_completed" and events[-1]["ok"] is False
         assert [r for r in shim.nodes() if "MARK-NEXT" in r["prompt"]] == []     # nothing reached the CLI
-        errs = [d for d in _chain_events(tid, "engine.span.end")[before:] if d["status"] == "error"]
-        assert len(errs) == 1, "the span opened for the refused spawn must end in error, exactly once"
+        ends = _chain_events(tid, "engine.span.end")[before:]
+        assert len(ends) == len(_chain_events(tid, "engine.span.start")[opened:]) >= 1, "every opened span is closed"
+        errs = [d for d in ends if d["status"] == "error"]
+        assert len(errs) == (0 if "too long to be safety-checked" in reason else 1), "a gate refusal opens no span"
         assert_chain_intact(tid)
