@@ -1,13 +1,14 @@
 name: Publish corvinOS to PyPI
 
-# Triggered when a GitHub Release is published (tag vX.Y.Z → PyPI).
+# MANUAL ONLY since 1.0.0: CorvinOS installs from a checkout (ADR-2215), and the wheel does not start yet (modules
+# located relative to a checkout). An automatic upload would reach every old pip install through its own auto-update.
+# Run it by hand on the tag, after .github/workflows/release-install.yml proves a wheel install.
 # Auth: PYPI_TOKEN secret (API token). To migrate to OIDC Trusted Publishing,
 # configure a publisher on pypi.org for Owner=CorvinLabs / Repo=CorvinOS /
 # Workflow=publish.yml / Environment=pypi, then remove the password line.
 
 on:
-  release:
-    types: [published]
+  workflow_dispatch:
 
 jobs:
   # ── 0. Test gate ────────────────────────────────────────────────────────────

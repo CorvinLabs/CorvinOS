@@ -10,7 +10,7 @@ from typing import Callable, Dict, Optional
 
 from .checks.reachability import ReachabilityCheck
 from .checks.audit_trail import AuditTrailCheck
-from .checks.test_evidence import TestEvidenceCheck
+from .checks.evidence import TestEvidenceCheck
 from .checks.docs_sync import DocsSyncCheck
 from .checks.reproducibility import ReproducibilityCheck
 from .scoring import ScoringEngine

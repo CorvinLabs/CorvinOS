@@ -178,6 +178,10 @@ def verify(base: str, *, voice: bool, lang: str, dist: Path | None, wait_s: floa
 
 
 def main(argv: list[str] | None = None) -> int:
+    # A redirected Windows console writes cp1252, which has no check or cross mark: replace, never crash.
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="replace")
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--url", default="http://127.0.0.1:8765")
     ap.add_argument("--voice", action="store_true", help="also run the TTS → STT round trip")

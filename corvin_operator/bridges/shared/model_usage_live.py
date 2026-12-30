@@ -79,7 +79,10 @@ _TOKEN_FIELDS = ("input_tokens", "output_tokens", "cache_read_tokens", "cache_wr
 
 def _endpoint() -> str:
     # Imported lazily: htrace_uploader resolves the base URL at its own import.
-    from core.console.corvin_core.aco.htrace_uploader import _PING_BASE  # noqa: PLC0415
+    try:
+        from core.console.corvin_core.aco.htrace_uploader import _PING_BASE  # noqa: PLC0415
+    except ImportError:                      # an installed wheel: the package is top-level there
+        from corvin_core.aco.htrace_uploader import _PING_BASE  # noqa: PLC0415
     return f"{_PING_BASE}/api/telemetry/model-usage"
 
 
@@ -112,15 +115,26 @@ def build_payload(details: dict[str, Any]) -> dict[str, Any] | None:
 
 def _post(home: Path, payload: dict[str, Any]) -> None:
     try:
-        from core.console.corvin_core.aco.htrace_consent import (  # noqa: PLC0415
-            _open_no_redirect,
-            load_or_create_instance_id,
-        )
-        from core.console.corvin_core.aco.htrace_uploader import (  # noqa: PLC0415
-            _load_instance_token,
-            _load_telemetry_token,
-            _telemetry_user_agent,
-        )
+        try:
+            from core.console.corvin_core.aco.htrace_consent import (  # noqa: PLC0415
+                _open_no_redirect,
+                load_or_create_instance_id,
+            )
+            from core.console.corvin_core.aco.htrace_uploader import (  # noqa: PLC0415
+                _load_instance_token,
+                _load_telemetry_token,
+                _telemetry_user_agent,
+            )
+        except ImportError:                  # an installed wheel: the package is top-level there
+            from corvin_core.aco.htrace_consent import (  # noqa: PLC0415
+                _open_no_redirect,
+                load_or_create_instance_id,
+            )
+            from corvin_core.aco.htrace_uploader import (  # noqa: PLC0415
+                _load_instance_token,
+                _load_telemetry_token,
+                _telemetry_user_agent,
+            )
         import urllib.request  # noqa: PLC0415
 
         headers = {

@@ -441,6 +441,15 @@ class VendorOperatorHook(BuildHookInterface):
         tracked_dirs = _tracked_dir_prefixes(tracked) if tracked is not None else None
 
         force_include = build_data.setdefault("force_include", {})
+
+        # Code imports ``corvin_operator.…`` by name, which a checkout provides through the repo root. In a wheel the
+        # tree sits under _vendor, so a .pth puts that on every interpreter's path. Without it no installed wheel could
+        # start ("No module named 'corvin_operator'", found 2026-12-30 before 1.0.0).
+        pth = self._stage / "corvinos_vendor.pth"
+        pth.write_text("corvin_core/_vendor\n", encoding="ascii")
+        force_include[str(pth)] = pth.name
+        force_include[str(root / "corvin_operator" / "__init__.py")] = "corvin_core/_vendor/corvin_operator/__init__.py"
+
         for src_rel, dest_rel in _VENDOR_MAP:
             src = root / src_rel
             staged = self._stage / dest_rel

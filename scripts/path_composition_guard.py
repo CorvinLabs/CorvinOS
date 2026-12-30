@@ -94,7 +94,7 @@ PATH_CTORS = frozenset({"Path", "PurePath", "PosixPath", "WindowsPath",
 TEST_NAMED_PRODUCTION = frozenset({
     "core/audit/test_isolation.py",
     "core/plugins/plugin_builder/testing_framework/test_runners.py",
-    "core/skills/os_skills/definition_of_done_verifier/checks/test_evidence.py",
+    "core/skills/os_skills/definition_of_done_verifier/checks/evidence.py",
 })
 EXCLUDED_TOP_DIRS = frozenset({"benchmark", "benchmarks"})
 _FIXTURE_SCRIPT_RE = re.compile(r"^scripts/e2e_[^/]*_fixture\.py$")

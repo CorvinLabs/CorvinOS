@@ -21,7 +21,9 @@ after its next update; nothing is lost and no data is migrated. The entry "1.0.0
 
 ### Fixed — installation, tested on every platform before the release (2026-12-30)
 - **Linux without a user session** (a container, `su`, a fresh ssh on a current systemd): `./install.sh` ended with exit 1 at the very last step. It now starts the console directly.
-- New release gate `.github/workflows/release-install.yml`: install, install again, health check, update, uninstall and reinstall on Windows (PowerShell 5.1 and 7), macOS and Ubuntu, upgrades from older states, six Linux distributions, the wheel over the last PyPI release, and the VS Code plugin's setup scenarios.
+- `scripts/verify_install.py` no longer crashes with `UnicodeEncodeError` when its output is redirected on Windows.
+- The PyPI upload is manual only: CorvinOS installs from a checkout (ADR-2215) and the wheel does not start yet, so publishing a release no longer uploads it.
+- New release gate `.github/workflows/release-install.yml`: install, install again, health check, update, uninstall and reinstall on Windows (PowerShell 5.1 and 7), macOS and Ubuntu, upgrades from older states, six Linux distributions, and the VS Code plugin's setup scenarios.
 - Security updates of the console's and the bridges' dependencies (Vite, React Router, DOMPurify, ws, axios and others) and of oauthlib, semver and filelock.
 - Codex, Copilot and OpenCode carry the lowest trust tier: they were not evaluated for this release.
 

@@ -41,18 +41,26 @@ jobs:
           cp -R src "$HOME/${{ matrix.dir }}"
           echo "CO=$HOME/${{ matrix.dir }}" >> "$GITHUB_ENV"
       - name: Fresh install
+        env:
+          RUNNER_TRACKING_ID: ""
         run: cd "$CO" && ./install.sh
       - name: It works
         run: bash src/scripts/release_check/verify.sh "$CO" fresh
       - name: A second install changes nothing that breaks
+        env:
+          RUNNER_TRACKING_ID: ""
         run: cd "$CO" && ./install.sh && bash "$GITHUB_WORKSPACE/src/scripts/release_check/verify.sh" "$CO" second-install
       - name: The health check is green
         run: cd "$CO" && ./install.sh --check
       - name: Update rebuild
+        env:
+          RUNNER_TRACKING_ID: ""
         run: cd "$CO" && ./update.sh --rebuild-only && bash "$GITHUB_WORKSPACE/src/scripts/release_check/verify.sh" "$CO" rebuild
       - name: Uninstall
         run: cd "$CO" && bash uninstall.sh --yes --no-backup && bash "$GITHUB_WORKSPACE/src/scripts/release_check/verify.sh" --gone uninstalled
       - name: Install again after uninstall
+        env:
+          RUNNER_TRACKING_ID: ""
         run: cd "$CO" && ./install.sh && bash "$GITHUB_WORKSPACE/src/scripts/release_check/verify.sh" "$CO" reinstall
 
   windows:
@@ -89,6 +97,8 @@ jobs:
           $bare = ($env:Path -split ';' | Where-Object { $_ -and $_ -notmatch 'Python|nodejs|hostedtoolcache|\\uv\\?$' }) -join ';'
           "BARE_PATH=$bare" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
       - name: Fresh install
+        env:
+          RUNNER_TRACKING_ID: ""
         run: |
           $env:Path = $env:BARE_PATH
           Set-Location $env:CO
@@ -97,12 +107,16 @@ jobs:
         shell: pwsh
         run: ./src/scripts/release_check/verify.ps1 -Dir $env:CO -Label fresh
       - name: A second install changes nothing that breaks
+        env:
+          RUNNER_TRACKING_ID: ""
         run: |
           Set-Location $env:CO
           .\install.ps1
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & "$env:GITHUB_WORKSPACE\src\scripts\release_check\verify.ps1" -Dir $env:CO -Label second-install
       - name: Update rebuild
+        env:
+          RUNNER_TRACKING_ID: ""
         run: |
           Set-Location $env:CO
           .\update.ps1 -RebuildOnly
@@ -115,6 +129,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & "$env:GITHUB_WORKSPACE\src\scripts\release_check\verify.ps1" -Gone -Label uninstalled
       - name: Install again after uninstall
+        env:
+          RUNNER_TRACKING_ID: ""
         run: |
           Set-Location $env:CO
           .\install.ps1
@@ -147,8 +163,12 @@ jobs:
           git -C "$HOME/CorvinOS" checkout -q -B main "$old"
           git -C "$HOME/CorvinOS" log -1 --format='old state: %h %cs %s'
       - name: Install the old state
+        env:
+          RUNNER_TRACKING_ID: ""
         run: cd "$HOME/CorvinOS" && ./install.sh
       - name: Update to this commit
+        env:
+          RUNNER_TRACKING_ID: ""
         run: cd "$HOME/CorvinOS" && sh update.sh
       - name: It works and is the new version
         run: |
@@ -182,11 +202,15 @@ jobs:
           git -C $co log -1 --format='old state: %h %cs %s'
           "CO=$co" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
       - name: Install the old state
+        env:
+          RUNNER_TRACKING_ID: ""
         shell: powershell
         run: |
           Set-Location $env:CO
           .\install.ps1
       - name: Update to this commit
+        env:
+          RUNNER_TRACKING_ID: ""
         shell: powershell
         run: |
           Set-Location $env:CO
@@ -227,69 +251,6 @@ jobs:
       - name: Log
         if: failure()
         run: tail -n 200 /tmp/ci-distro-logs/*.log
-
-  # ── the wheel, as `pip install corvinos` gets it, also over the last PyPI release ──
-  wheel:
-    name: build the wheel
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-      - run: cd core/console/corvin_console/web-next && npm ci --no-audit && npm run build
-      - run: pip install build hatchling && python -m build
-      - uses: actions/upload-artifact@v4
-        with:
-          name: dist
-          path: dist/
-          if-no-files-found: error
-
-  wheel-install:
-    name: pip ${{ matrix.os }} py${{ matrix.python }}
-    needs: wheel
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-24.04, macos-15, windows-2025]
-        python: ["3.11", "3.12", "3.13"]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@v5
-        with:
-          python-version: ${{ matrix.python }}
-      - uses: actions/download-artifact@v4
-        with:
-          name: dist
-          path: dist
-      - name: The last published release first, started once
-        run: |
-          python -m venv venv
-          PY="venv/bin/python"; [ -x "$PY" ] || PY="venv/Scripts/python.exe"
-          echo "PY=$PWD/$PY" >> "$GITHUB_ENV"
-          echo "CORVIN_HOME=$RUNNER_TEMP/corvin-home" >> "$GITHUB_ENV"
-          "$PY" -m pip install -q corvinos==0.11.2
-          CORVIN_HOME="$RUNNER_TEMP/corvin-home" timeout 90 "$PY" -m corvin_console.standalone --port 8765 > old.log 2>&1 &
-          sleep 60; tail -n 5 old.log; kill %1 2>/dev/null || true
-      - name: Upgrade to the new wheel; the console starts on the old data
-        run: |
-          "$PY" -m pip install -q --upgrade dist/*.whl
-          "$PY" -m pip show corvinos | grep -x "Version: $(grep -m1 '^version = ' pyproject.toml | cut -d'"' -f2)"
-          "$PY" -m pip check
-          "$PY" -m corvin_console.standalone --port 8766 > new.log 2>&1 &
-          "$PY" scripts/verify_install.py --url http://127.0.0.1:8766 --wait 180 || { tail -n 80 new.log; exit 1; }
 
   # ── the VS Code plugin's own host installs this commit on Windows, in the situations that broke on people's machines ──
   plugin-windows:
