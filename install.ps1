@@ -2537,6 +2537,38 @@ if ($NoStart) {
         }
     }
 
+    # Start through the autostart entry just registered, so the console does NOT belong to this window: a console
+    # started as a child of the installer's PowerShell died with it (release matrix, 2026-12-31: serving during the
+    # install, gone a step later). The direct start below stays as the fallback, with its output in the log files.
+    if (-not $script:ConsoleReady -and -not $script:ConsoleFailure -and $autostartReady) {
+        try {
+            if ($autostartVia -eq "task") {
+                Start-ScheduledTask -TaskName $taskName -TaskPath $taskPath -ErrorAction Stop
+            } else {
+                Start-Process -FilePath "wscript.exe" -ArgumentList "//B `"$(Get-StartupLauncherPath)`"" -ErrorAction Stop
+            }
+            Write-Log -Message "Console starting through its autostart entry; waiting up to ${StartTimeoutSeconds}s for $ConsoleUrl ..." -Level "Info"
+            $taskDeadline = (Get-Date).AddSeconds($StartTimeoutSeconds)
+            $firstSign = (Get-Date).AddSeconds(45)
+            while ((Get-Date) -lt $taskDeadline) {
+                $health = Get-ConsoleHealth -TargetPort $Port -TimeoutSeconds 5
+                if ($health.Serving) { $script:ConsoleReady = $true; break }
+                if ($health.SpaMissing) { break }
+                # nothing listens and no console process exists: the entry did not run (no interactive session)
+                if (-not $health.Listening -and (Get-Date) -gt $firstSign -and
+                    -not (Get-Process -Name "corvinos-serve" -ErrorAction SilentlyContinue)) { break }
+                Start-Sleep -Milliseconds 500
+            }
+            if ($script:ConsoleReady) {
+                Write-Log -Message "Console is serving the app at $ConsoleUrl" -Level "Success"
+            } else {
+                Write-Log -Message "The autostart entry did not bring the console up -- starting it directly" -Level "Info"
+            }
+        } catch {
+            Write-Log -Message "Could not start the autostart entry: $($_.Exception.Message)" -Level "Info"
+        }
+    }
+
     if (-not $script:ConsoleReady -and -not $script:ConsoleFailure) {
         $serveCmd = Get-Command corvinos-serve -ErrorAction SilentlyContinue
         if (-not $serveCmd) {
