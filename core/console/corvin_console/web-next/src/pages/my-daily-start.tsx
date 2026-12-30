@@ -28,10 +28,10 @@ const PLUGIN_ID = "my_daily_start";
 
 /** Field order + label as declared in the plugin's own settings_schema (plugin.yaml). */
 const FIELDS: { key: string; label: string }[] = [
-  { key: "Ziele für heute", label: "Ziele für heute" },
-  { key: "Einkaufsliste", label: "Einkaufsliste" },
-  { key: "Erinnerungen", label: "Erinnerungen" },
-  { key: "Notizen", label: "Notizen" },
+  { key: "Ziele für heute", label: "Goals for today" },
+  { key: "Einkaufsliste", label: "Shopping list" },
+  { key: "Erinnerungen", label: "Reminders" },
+  { key: "Notizen", label: "Notes" },
 ];
 
 function errText(e: unknown): string {

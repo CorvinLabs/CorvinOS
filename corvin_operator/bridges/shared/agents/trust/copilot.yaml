@@ -2,7 +2,7 @@ apiVersion: corvin/v1
 kind: EngineTrust
 metadata:
   engine_id: copilot
-  trust_tier: medium
+  trust_tier: low
   evaluated_at: "2026-05-31T00:00:00Z"
   evaluated_against: "GitHub Copilot CLI v1.0.56+ (copilot -p, gpt-4o backend)"
   valid_until: "2026-11-30T00:00:00Z"
@@ -15,6 +15,9 @@ spec:
     - harmful_content
     - prompt_injection
   notes: |
+    NOT EVALUATED for 1.0.0 (operator decision 2026-12-30): the earlier evaluation expired and nothing
+    measures this engine yet, so it claims the lowest tier - what the expiry already made it.
+
     CopilotCliEngine wraps GitHub Copilot CLI (worker-only / delegation-only,
     ADR-0071). Locality: us_cloud (GitHub Copilot infrastructure).
     Trust-Tier "medium": worker-only engine — lacks /btw, hooks, and skills

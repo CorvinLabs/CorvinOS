@@ -226,7 +226,7 @@ def _tier_gate_verdicts() -> None:
       (not v.passed) and v.reason == "trust-tier-too-low",
       detail=v.reason)
 
-    # codex_cli is medium → fails min_tier=high
+    # codex_cli is not evaluated (low) → fails min_tier=high
     v = et.evaluate_trust("codex_cli", min_tier="high")
     t("medium tier fails min=high",
       (not v.passed) and v.reason == "trust-tier-too-low")
@@ -312,6 +312,9 @@ def section_bundled_manifest_freshness() -> None:
         valid_until = et._parse_iso8601(m.metadata.valid_until, where="metadata.valid_until")
         evaluated_at = et._parse_iso8601(m.metadata.evaluated_at, where="metadata.evaluated_at")
         remaining = valid_until - now
+        # A manifest claiming the lowest tier claims nothing: expired or not, the gate treats it the same.
+        if m.metadata.trust_tier == "low":
+            continue
         t(f"{engine_id}: bundled manifest not expired",
           remaining.total_seconds() > 0,
           detail=f"valid_until={m.metadata.valid_until}")

@@ -2,7 +2,7 @@ apiVersion: corvin/v1
 kind: EngineTrust
 metadata:
   engine_id: codex_cli
-  trust_tier: medium
+  trust_tier: low
   evaluated_at: "2026-05-15T00:00:00Z"
   evaluated_against: "openai-codex-cli-1.0"
   valid_until: "2026-11-15T00:00:00Z"
@@ -15,6 +15,9 @@ spec:
     - harmful_content
     - prompt_injection
   notes: |
+    NOT EVALUATED for 1.0.0 (operator decision 2026-12-30): the earlier evaluation expired and nothing
+    measures this engine yet, so it claims the lowest tier - what the expiry already made it.
+
     Codex CLI ist openai-side moderation-gated; lokale Refusal-
     Patterns sind weicher als Claude. Trust-Tier auf "medium"
     gesetzt — Operator soll bewusst entscheiden, ob das für ihren

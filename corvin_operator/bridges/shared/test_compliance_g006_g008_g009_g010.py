@@ -185,8 +185,8 @@ def _g009_checks(load_manifest, evaluate_trust, EngineTrustManifestMissing) -> N
     engines = {
         "claude_code": "high",
         "opencode": "low",
-        "codex_cli": "medium",
-        "copilot": "medium",
+        "codex_cli": "low",
+        "copilot": "low",
     }
 
     for eid, expected_tier in engines.items():
