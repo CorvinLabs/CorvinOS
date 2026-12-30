@@ -69,6 +69,9 @@ jobs:
             dir: "My Projects\\Corvin Ös"
     runs-on: ${{ matrix.os }}
     timeout-minutes: 75
+    defaults:
+      run:
+        shell: ${{ matrix.shell }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -86,7 +89,6 @@ jobs:
           $bare = ($env:Path -split ';' | Where-Object { $_ -and $_ -notmatch 'Python|nodejs|hostedtoolcache|\\uv\\?$' }) -join ';'
           "BARE_PATH=$bare" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
       - name: Fresh install
-        shell: ${{ matrix.shell }}
         run: |
           $env:Path = $env:BARE_PATH
           Set-Location $env:CO
@@ -95,28 +97,24 @@ jobs:
         shell: pwsh
         run: ./src/scripts/release_check/verify.ps1 -Dir $env:CO -Label fresh
       - name: A second install changes nothing that breaks
-        shell: ${{ matrix.shell }}
         run: |
           Set-Location $env:CO
           .\install.ps1
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & "$env:GITHUB_WORKSPACE\src\scripts\release_check\verify.ps1" -Dir $env:CO -Label second-install
       - name: Update rebuild
-        shell: ${{ matrix.shell }}
         run: |
           Set-Location $env:CO
           .\update.ps1 -RebuildOnly
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & "$env:GITHUB_WORKSPACE\src\scripts\release_check\verify.ps1" -Dir $env:CO -Label rebuild
       - name: Uninstall
-        shell: ${{ matrix.shell }}
         run: |
           Set-Location $env:CO
           .\uninstall.ps1 -Yes -NoBackup
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & "$env:GITHUB_WORKSPACE\src\scripts\release_check\verify.ps1" -Gone -Label uninstalled
       - name: Install again after uninstall
-        shell: ${{ matrix.shell }}
         run: |
           Set-Location $env:CO
           .\install.ps1
