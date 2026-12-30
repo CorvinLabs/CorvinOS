@@ -44,6 +44,15 @@ except ImportError:
 logger = logging.getLogger(__name__)
 
 
+def _corvinos_version() -> str:
+    from importlib.metadata import PackageNotFoundError, version
+
+    try:
+        return version("corvinos")
+    except PackageNotFoundError:
+        return "unknown"
+
+
 class OTELExportError(Exception):
     """Raised when OTEL export fails (recoverable)."""
 
@@ -209,7 +218,7 @@ class OTELExporter:
                 "tenant_id": self.tenant_id,
                 "instance_id": self.instance_id,
                 "geo.granularity": self.geo_granularity,
-                "service.version": "2.0.0",  # TODO: load from CORVIN_VERSION env var
+                "service.version": _corvinos_version(),
             })
 
             # Transport by endpoint shape: a URL → OTLP/HTTP protobuf (the

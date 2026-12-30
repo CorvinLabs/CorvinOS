@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [1.0.0] — 2026-12-31
+
+The first stable release. The repository counted up to 2.0.0 while it was developed, but no 2.0.0 was ever published: the last
+version on PyPI is 0.11.2, so `pip install -U corvinos` moves forward to 1.0.0. A checkout updates by commit and shows 1.0.0
+after its next update; nothing is lost and no data is migrated. The entry "1.0.0 — 2026-09-10" below was the release candidate.
+
 ### Fixed — Windows: the console boot through the IDE plugin is a blocking CI check (2026-12-30)
 - New blocking job *Windows console boot through the IDE plugin* (`.github/workflows/test-windows-installation-e2e.yml`): on a fresh
   Windows runner the VS Code plugin's own host (Corvin-Marketplace `ide_chat`) runs THIS commit's `install.ps1`, the IDE is closed
