@@ -276,6 +276,12 @@ class TestDuckDBParameterized(unittest.TestCase):
             gaps = cmod.artifact_preview("pipe_001", "stage_1", SimpleNamespace(tenant_id=tid), filename="gaps.csv")
             json.dumps(gaps["rows"], allow_nan=False)
             self.assertIsNone(gaps["rows"][1]["a"])
+            con = duckdb.connect()
+            con.execute("COPY (SELECT '\\xFF\\xFE'::BLOB AS b, 1.25::DECIMAL(9,2) AS d, ['NaN'::DOUBLE, 2.0] AS l) TO '"
+                        + str(artifact_dir / "types.parquet") + "' (FORMAT PARQUET)")
+            con.close()
+            row = cmod.artifact_preview("pipe_001", "stage_1", SimpleNamespace(tenant_id=tid), filename="types.parquet")["rows"][0]
+            self.assertEqual(row, {"b": "<2 bytes>", "d": 1.25, "l": [None, 2.0]})
 
 
 class TestContentDispositionSanitization(unittest.TestCase):

@@ -26,6 +26,7 @@ import socket
 import sys
 import threading
 import time
+from decimal import Decimal
 from html import escape as _html_escape
 from pathlib import Path
 from typing import Annotated, Any
@@ -1695,6 +1696,21 @@ def artifact_stats(
         "pii_columns": summary.get("pii_tagged_columns", []),
     }
 
+def _json_cell(v: Any) -> Any:
+    """A DuckDB value as the table viewer shows it: JSON has no NaN/Infinity and no bytes, and a DECIMAL is a number."""
+    if isinstance(v, Decimal):
+        v = float(v)
+    if isinstance(v, float):
+        return v if math.isfinite(v) else None
+    if isinstance(v, (bytes, bytearray, memoryview)):
+        return f"<{len(v)} bytes>"
+    if isinstance(v, (list, tuple)):
+        return [_json_cell(x) for x in v]
+    if isinstance(v, dict):
+        return {str(k): _json_cell(x) for k, x in v.items()}
+    return v
+
+
 def _duckdb_table_query(
     artifact_path: "Path",
     *,
@@ -1794,7 +1810,7 @@ def _duckdb_table_query(
     def _cell(col: str, v: Any) -> Any:
         if col in redacted:
             return "[REDACTED]"
-        return None if isinstance(v, float) and not math.isfinite(v) else v      # JSON has no NaN/Infinity
+        return _json_cell(v)
 
     schema = [{"name": c, "type": "VARCHAR" if c in redacted else str(col_types.get(c, ""))} for c in names]
     row_dicts = [{c: _cell(c, v) for c, v in zip(names, row)} for row in fetched]

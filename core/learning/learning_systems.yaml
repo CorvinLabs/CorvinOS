@@ -254,7 +254,7 @@ systems:
     callers:
       - corvin_operator/bridges/shared/adapter.py:6302:shadow_classify_task
       - corvin_operator/bridges/shared/adapter.py:7840:report_turn_outcome
-      - corvin_operator/bridges/shared/adapter.py:7840:report_turn_outcome
+      - corvin_operator/bridges/shared/adapter.py:7879:report_turn_outcome
       - core/console/corvin_core/task_manager.py:684:_update_model_selection_confidence
       # reader: GET /v1/console/v1/engine/config -> the Models page task cards
       - core/console/corvin_console/routes/engine_api.py:667:optimizer.get_stats

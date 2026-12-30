@@ -18,7 +18,7 @@
 - **The table preview of compute results works on a plain installation**; it needed pandas, which only the `compute` extra brings.
 - The refusal canary probes Claude Code only and says so. It stored Claude's answers as the scores of Codex, OpenCode and Copilot.
 - 24 red test groups: tests that expected an unmetered A2A worker without a licence module, a claude CLI or a knowledge base on every runner, or fixed line numbers. Ten forge test files were started in a way that ran none of their tests.
-- `scripts/learning_register_relocate.py` moves the learning register's line references after an edit; `CORVIN_SUITE_ONLY=<regex>` runs single suites of `run-all-tests.sh`.
+- `scripts/learning_register_relocate.py` moves the learning register's line references along with the cited lines after an edit; `CORVIN_SUITE_ONLY=<regex>` runs single suites of `run-all-tests.sh`.
 - Open: the engine trust manifests expired in November and December and need a real re-evaluation.
 
 ### Fixed — review before the 1.0.0 release (2026-12-30)

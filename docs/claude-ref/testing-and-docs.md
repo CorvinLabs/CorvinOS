@@ -29,6 +29,9 @@ suite (`tests/projects/`, `tests/e2e/test_project*.py`, the settings stream, the
 names `Corvin-Knowledge` or `Marketplace` into a failure - before, every such suite skipped, pytest exited 0 and the
 runner printed OK. A new sibling guard must name one of the two in its reason. Run with the flag locally to prove a
 run is not vacuous: `CORVIN_REQUIRE_SIBLINGS=1 bash corvin_operator/bridges/run-all-tests.sh`.
+`.github/workflows/publish.yml` has the Marketplace only, so there the projects suites skip.
+
+`CORVIN_SUITE_ONLY="<regex>"` runs only the suites whose name matches, for working on a red one.
 
 ### The plugin lifecycle E2E
 

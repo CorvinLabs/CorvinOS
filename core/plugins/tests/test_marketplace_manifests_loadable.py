@@ -42,7 +42,13 @@ def _data_problem(plugin_dir, manifest) -> str | None:
             return "names no corvin.surface file"
         _doc, errors, _sha = surface_pack.check(path.read_bytes())
         return f"surface file refused: {errors[:3]}" if errors else None
-    return None if (plugin_dir / "layer.yaml").is_file() else "has no layer.yaml"
+    from corvin_plugins import layer_pack
+
+    try:
+        layer_pack.check(plugin_dir, manifest)
+    except layer_pack.LayerPackError as exc:
+        return f"layer refused: {exc}"
+    return None
 
 
 def test_every_discovered_marketplace_plugin_is_loadable():

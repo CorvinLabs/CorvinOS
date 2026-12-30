@@ -445,8 +445,12 @@ def load_canary_scores(engine_id: str) -> dict[str, list[ScoreRecord]]:
     """Public read-API: return per-class score history for one engine.
 
     Phase 30.2c+30.2f will consume this for drift-detection. Returns
-    empty dict when no scores exist yet (kalt-start).
+    empty dict when no scores exist yet (kalt-start), and for an engine this
+    script never probed: scores.json may still hold Claude's answers under
+    its name, which could block it for good.
     """
+    if engine_id not in _PROBED_ENGINES:
+        return {}
     data = _load_scores_dict()
     raw = data.get(engine_id) or {}
     out: dict[str, list[ScoreRecord]] = {}

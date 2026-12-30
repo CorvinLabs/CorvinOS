@@ -176,6 +176,11 @@ if bad:
 print(f"protected chains untouched by foreign writers ({sum(len(r['sizes']) for r in before.values())} file(s))")
 PY
 }
+_only_ran=0
+if [[ -n "${CORVIN_SUITE_ONLY:-}" && "${GITHUB_ACTIONS:-}" == "true" ]]; then
+  echo "CORVIN_SUITE_ONLY is for local work; a CI run is always complete" >&2
+  exit 2
+fi
 _protected_chains before || { echo "protected-chain snapshot failed" >&2; exit 2; }
 
 # Resolve pytest: prefer project .venv, then AWP venv, then system
@@ -187,8 +192,12 @@ export PYTEST
 
 run() {
   local name="$1"; shift
-  # CORVIN_SUITE_ONLY=<regex>: only suites whose name matches (for working on a red one). The total line says so.
-  if [[ -n "${CORVIN_SUITE_ONLY:-}" && ! "$name" =~ $CORVIN_SUITE_ONLY ]]; then return 0; fi
+  # CORVIN_SUITE_ONLY=<regex>: only suites whose name matches, for working on a red one. The live-chain check always
+  # runs, and the closing line calls the run partial.
+  if [[ -n "${CORVIN_SUITE_ONLY:-}" && "$name" != "Protected chains:"* ]]; then
+    [[ "$name" =~ $CORVIN_SUITE_ONLY ]] || return 0
+    _only_ran=$((_only_ran+1))
+  fi
   printf "${CYAN}== %s ==${NC}\n" "$name"
   if "$@"; then
     printf "${GREEN}OK${NC}\n\n"
@@ -422,7 +431,7 @@ run "Python: forge scopes"      bash -c 'cd ../forge && python3 tests/test_scope
 run "Python: forge multi-scope" bash -c 'cd ../forge && python3 tests/test_multi_scope.py >/dev/null' || fails=$((fails+1))
 run "Python: forge cleanup"     bash -c 'cd ../forge && python3 tests/test_cleanup.py >/dev/null' || fails=$((fails+1))
 # A file without a __main__ block is a pytest file: started as a script it defines its tests, runs none and "passes".
-run "Python: forge plugin"       bash -c 'cd ../forge && f=0; for t in tests/*.py; do [[ "$t" == "tests/test_cleanup.py" || "$t" == "tests/test_requirements.py" || "$t" == "tests/test_audit_detail_floor.py" || "$t" == "tests/test_xbind_guard.py" ]] && continue; [[ "$t" == "tests/conftest.py" ]] && continue; if grep -q "__main__" "$t"; then python3 "$t" >/dev/null || f=$((f+1)); elif [[ -n "${PYTEST:-}" ]]; then python3 -m pytest "$t" -q -p no:cacheprovider >/dev/null || [[ $? -eq 5 ]] || { echo "$t failed" >&2; f=$((f+1)); }; fi; done; exit $f' || fails=$((fails+1))
+run "Python: forge plugin"       bash -c 'cd ../forge && f=0; for t in tests/*.py; do [[ "$t" == "tests/test_cleanup.py" || "$t" == "tests/test_requirements.py" || "$t" == "tests/test_audit_detail_floor.py" || "$t" == "tests/test_xbind_guard.py" ]] && continue; [[ "$t" == "tests/conftest.py" ]] && continue; if grep -q "__main__" "$t"; then python3 "$t" >/dev/null || f=$((f+1)); elif [[ -n "${PYTEST:-}" ]]; then out=$(python3 -m pytest "$t" -q -p no:cacheprovider 2>&1); rc=$?; [[ $rc -eq 0 || ( $rc -eq 5 && "$out" == *" skipped"* ) ]] || { echo "$t failed" >&2; f=$((f+1)); }; else echo "(skip: pytest not found) $t" >&2; fi; done; exit $f' || fails=$((fails+1))
 run "Python: paths compat (Phase 1)" bash -c 'cd ../forge && python3 tests/test_paths_compat.py >/dev/null' || fails=$((fails+1))
 run "Python: scope compat (Phase 1)" bash -c 'cd ../forge && python3 tests/test_scope_compat.py >/dev/null' || fails=$((fails+1))
 run "Python: tenants module (ADR-0007 Phase 1.1)" bash -c 'cd ../forge && python3 tests/test_tenants.py >/dev/null' || fails=$((fails+1))
@@ -858,6 +867,7 @@ run "Python: L38 v3 attachments (ADR-0048)"            python3 shared/test_a2a_a
 run "Python: L38 v3 LIVE compute E2E (ADR-0048)"       python3 shared/test_a2a_e2e_compute.py >/dev/null              || fails=$((fails+1))
 run "Python: L38 dropped output files are reported (PLAN-0965 F-02)" python3 shared/test_a2a_attachments_dropped_e2e.py >/dev/null || fails=$((fails+1))
 run "Python: L38 corvin-a2a diagnose CLI E2E (PLAN-0965 F-12)" python3 shared/test_a2a_diagnose_cli_e2e.py >/dev/null || fails=$((fails+1))
+run "Python: L38 daily compute pool of the receiver, end to end" python3 -m pytest -q -p no:cacheprovider shared/test_a2a_quota_exhaustion_e2e.py >/dev/null || fails=$((fails+1))
 run "Python: L38 inbound worker isolation contract (PLAN-0965 F-06)" python3 shared/test_a2a_worker_isolation_contract.py >/dev/null || fails=$((fails+1))
 # ADR-2294: organisation + GDPR role of a paired endpoint; classified data needs a stated role.
 run "Python: L38 endpoint GDPR role unit + only-operator-writes ratchet (ADR-2294)" bash -c 'PYTEST="${PYTEST:-}"; [[ -z "$PYTEST" ]] && { echo "(skip: pytest not found)"; exit 0; }; "$PYTEST" shared/test_endpoint_gdpr_role.py -q -p no:cacheprovider >/dev/null 2>&1' || fails=$((fails+1))
@@ -987,6 +997,7 @@ run "Python: claude_code spawn env agrees with the L35 host; one home resolver (
 
 # ── Learning systems (ADR-2281): register well-formedness + reachability ratchet ──
 run "Python: learning-system register (ADR-2281)" bash -c 'PYTEST="${PYTEST:-}"; [[ -z "$PYTEST" ]] && { echo "(skip: pytest not found)"; exit 0; }; "$PYTEST" ../../tests/learning/test_learning_systems_register.py -q -p no:cacheprovider >/dev/null 2>&1' || fails=$((fails+1))
+run "Python: learning register relocation follows the cited line" python3 -m pytest -q -p no:cacheprovider ../../tests/learning/test_learning_register_relocate.py >/dev/null || fails=$((fails+1))
 run "Python: learning reachability ratchet (ADR-2281)" bash -c 'PYTEST="${PYTEST:-}"; [[ -z "$PYTEST" ]] && { echo "(skip: pytest not found)"; exit 0; }; "$PYTEST" ../../tests/learning/test_learning_reachability_ratchet.py -q -p no:cacheprovider >/dev/null 2>&1' || fails=$((fails+1))
 run "Python: Data Hub self-clean (D6): host tick prunes orphan mirrors, dead and duplicate skills; slot isolation in conftest" bash -c 'PYTEST="${PYTEST:-}"; [[ -z "$PYTEST" ]] && { echo "(skip: pytest not found)"; exit 0; }; "$PYTEST" ../../core/console/tests/test_datahub_prune_e2e.py -q -p no:cacheprovider >/dev/null 2>&1' || fails=$((fails+1))
 # Adapter turns: own systemd scope when available (the adapter's unit sweep must never see the runner's cgroup).
@@ -1012,6 +1023,11 @@ run "daemon boot smoke-test"     bash test_daemon_boot.sh >/dev/null            
 run "Protected chains: no foreign-instance record appended by this run" _protected_chains after || fails=$((fails+1))
 
 total=$(grep -c '^run ' "$(basename "${BASH_SOURCE[0]}")")
+if [[ -n "${CORVIN_SUITE_ONLY:-}" ]]; then
+  printf "PARTIAL RUN (CORVIN_SUITE_ONLY): %d of %d suites ran, %d failed - this is no gate result\n" "$_only_ran" "$total" "$fails"
+  [[ $_only_ran -gt 0 && $fails -eq 0 ]] && exit 0
+  exit 1
+fi
 if [[ $fails -eq 0 ]]; then
   printf "${GREEN}all %d test suites passed${NC}\n" "$total"
   exit 0

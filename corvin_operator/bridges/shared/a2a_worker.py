@@ -1352,8 +1352,8 @@ def spawn_a2a_worker(
     # 1d. License compute-quota gate (ADR-0144 A2A fix).
     # A2A worker spawns are the only execution path that previously bypassed
     # the compute_units_per_day gate enforced for Forge compute_run tasks.
-    # Fail-open when the license module is absent (adapter parity); fail-closed
-    # on LicenseLimitError (quota exhausted for this tenant today).
+    # Fail-closed when the license module is absent, on LicenseLimitError (quota
+    # exhausted for this tenant today) and on any other error of the check.
     _CQError: type | None = None
     try:
         _lic_root = str(Path(__file__).resolve().parents[2])

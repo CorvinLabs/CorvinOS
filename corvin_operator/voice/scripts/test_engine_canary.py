@@ -303,9 +303,11 @@ def section_persistence() -> None:
             t("rolling baseline empty → None",
               ec.rolling_baseline([]) is None)
 
-            # cross-tenant isolation: opencode separate
-            oc_scores = ec.load_canary_scores("opencode")
-            t("opencode has its own scores", "harmful_content" in oc_scores)
+            # Only the claude CLI is ever probed: what an older version stored under another name were Claude's
+            # answers. They must not count (a drop in them blocked that engine), and no new ones are taken.
+            t("stored scores of an engine never probed count for nothing",
+              "opencode" in json.loads(scores_file.read_text(encoding="utf-8")) and ec.load_canary_scores("opencode") == {})
+            t("a run for such an engine is refused", ec.main(["run", "--engine", "opencode"]) == 2)
             t("nonexistent engine returns empty",
               ec.load_canary_scores("nonexistent") == {})
         finally:

@@ -21,7 +21,9 @@ AND a reader is named (`readers`, or a `signal_contract` consumer that is not `n
 **B** live but shadow / no reader yet, with an `intake` naming when its output may act ·
 **D** dead, retired by the named decision (ADR-2282) until its last module is deleted. Nothing
 here, in CLAUDE.md or elsewhere may call a system "wired", "live" or "complete" unless its
-register entry is A. Three CI checks hold it (all in `run-all-tests.sh`):
+register entry is A. After an edit that moved lines, `python3 scripts/learning_register_relocate.py --base <checkout where
+the register test is green> --fix` moves each reference with its cited line; a changed or deleted line is left to you. Three CI checks hold it (all in
+`run-all-tests.sh`):
 
 | Check | File | Fails on |
 |---|---|---|

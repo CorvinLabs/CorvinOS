@@ -68,7 +68,8 @@ def _last_result(stdout: io.StringIO) -> dict:
 @unittest.skipIf(srv._DataSourceRegistry is None, "compute plugin not importable in this env")
 class TestDatasourceConnectWired(unittest.TestCase):
     def setUp(self):
-        self.home_tmp = tempfile.TemporaryDirectory(prefix="corvin-m3-ds-")
+        # A background audit write may still land here while the directory is removed.
+        self.home_tmp = tempfile.TemporaryDirectory(prefix="corvin-m3-ds-", ignore_cleanup_errors=True)
         self.home = Path(self.home_tmp.name)
         (self.home / "tenants" / "_default").mkdir(parents=True)
         self.env_patch = mock.patch.dict(os.environ, {"CORVIN_HOME": str(self.home)})

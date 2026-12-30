@@ -554,18 +554,25 @@ class TestPIIRedaction(unittest.TestCase):
             cr.redact_text(text)
             self.assertLess(time.monotonic() - t0, 3.0, text[:4])
 
-    def test_the_linear_email_patterns_find_what_the_plain_ones_found(self) -> None:
+    def test_the_linear_email_search_finds_what_a_plain_sub_finds(self) -> None:
         import random
-        import re
         cr = self._mod()
-        plain = [re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}", re.I),
-                 re.compile(r"[A-Za-z0-9._%+-]+\s*[\[\(]at[\]\)]\s*[A-Za-z0-9.-]+\s*[\[\(]dot[\]\)]\s*[A-Za-z]{2,}", re.I)]
+        emails = [p for p, cls in cr._PII_TEXT_PATTERNS if cls == "email"]
+        self.assertEqual(len(emails), 2)
+
+        def same(text: str) -> None:
+            for p in emails:
+                self.assertEqual(cr._sub_from_run_starts(p, lambda m: "#", text), p.sub("#", text), repr(text))
+
+        # a long run right behind a hit (review 2026-12-30: a 64-character limit there left part of it standing)
+        same("a@b.com_" + "secretname" * 8 + "@example.org")
+        same("a[at]b[dot]com_" + "secretname" * 8 + "[at]example[dot]org")
+        same("")
         rnd = random.Random(7)
         parts = ["a", "b.c", "_", "-", "%", "@", "@", ".de", ".", " ", "[at]", "(dot)", " [dot] ", "com", "x" * 70, "\n", "ü"]
         for _ in range(20_000):
             text = "".join(rnd.choice(parts) for _ in range(rnd.randint(2, 14)))
-            for old, (new, _cls) in zip(plain, cr._PII_TEXT_PATTERNS):
-                self.assertEqual([m.span() for m in new.finditer(text)], [m.span() for m in old.finditer(text)], repr(text))
+            same(text)
 
     def test_no_false_positive_on_plain_text(self) -> None:
         cr = self._mod()
