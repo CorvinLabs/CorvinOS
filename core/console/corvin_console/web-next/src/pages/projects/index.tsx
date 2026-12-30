@@ -139,7 +139,7 @@ export default function ProjectsPage() {
   const loadError = projects.error instanceof ApiError ? projects.error.message : projects.error ? "Could not load projects." : null;
 
   return (
-    <div className="mx-auto w-full max-w-5xl space-y-5 p-4 md:p-6" data-testid="projects-page">
+    <div className="space-y-5" data-testid="projects-page">
       <header className="flex flex-wrap items-center justify-between gap-3">
         <div className="min-w-0">
           <h1 className="flex items-center gap-2 text-xl font-semibold">

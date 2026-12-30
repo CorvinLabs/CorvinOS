@@ -44,7 +44,7 @@ export function MarketplacePage() {
   );
 
   return (
-    <div className="max-w-7xl mx-auto p-6 space-y-6" data-testid="marketplace-console">
+    <div className="space-y-6" data-testid="marketplace-console">
       <MarketplaceHeader onGoTo={goTo} />
 
       <Tabs value={active} onValueChange={(v) => { if (isTabId(v)) goTo(v); }}>

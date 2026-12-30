@@ -188,6 +188,13 @@ export const NAV_GROUPS: NavGroup[] = [
       // this list makes it reachable. tests/unit/panel-nav-wiring.test.ts verifies
       // the two stay in sync.
       { to: "/app/vibe-engineering", label: "Learnings", icon: Brain },
+      // Audit & Compliance, moved out of "system" and placed directly under Learnings
+      // (operator request 2026-12-24). Licensing Audit was folded into this panel as its
+      // "Learning events" section (2026-09-20): it read the same
+      // /v1/console/v1/licensing/audit-events store the Learnings panel's "Audit Events"
+      // tab did, so the records had two homes and neither was the compliance page where
+      // an auditor looks. Its route (/app/licensing-audit) redirects here.
+      { to: "/app/compliance",     label: "Audit & Compliance", icon: ShieldCheck, sensitive: true },
     ],
   },
   // The work itself, under the same name as in VS Code (operator request 2026-12-29).
@@ -195,7 +202,7 @@ export const NAV_GROUPS: NavGroup[] = [
     id: "workspace",
     label: "Workspace",
     items: [
-      // "Tasks": the Task-Tracking SSOT (routes/task_tracking.py) + runtime activity — directly below Learnings. Sidebar label per operator request 2026-09-22; the route stays /app/initiatives for existing links.
+      // "Tasks": the Task-Tracking SSOT (routes/task_tracking.py) + runtime activity. Sidebar label per operator request 2026-09-22; the route stays /app/initiatives for existing links.
       { to: "/app/initiatives", label: "Tasks", icon: ListChecks },
       // Projects (ADR-2315): the tenant's project folders. Also a PANELS entry (registry.tsx).
       { to: "/app/projects", label: "Projects", icon: FolderKanban },
@@ -298,12 +305,6 @@ export const NAV_GROUPS: NavGroup[] = [
     items: [
       { to: "/app/api-keys",       label: "API Keys",           icon: KeyRound, sensitive: true },
       { to: "/app/tenant-backup",  label: "Backup & Restore",   icon: HistoryIcon, sensitive: true },
-      // Licensing Audit was folded into the Audit & Compliance panel as its
-      // "Learning events" section (2026-09-20). It read the same
-      // /v1/console/v1/licensing/audit-events store the Learnings panel's
-      // "Audit Events" tab did, so the records had two homes and neither was
-      // the compliance page where an auditor looks. Its route redirects here.
-      { to: "/app/compliance",     label: "Audit & Compliance", icon: ShieldCheck, sensitive: true },
       { to: "/app/ldd",            label: "Quality",            icon: Boxes },
       // Ex-"Observability" group, moved here so it sits directly above Settings.
       { to: "/app/quality",        label: "Quality Gates",      icon: CheckCircle },

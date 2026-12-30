@@ -1871,7 +1871,7 @@ export function BridgesPage() {
   const hasAny = configured.length > 0;
 
   return (
-    <div className="mx-auto max-w-5xl space-y-8">
+    <div className="space-y-8">
       {/* Header */}
       <div className="flex items-end justify-between gap-4">
         <div>

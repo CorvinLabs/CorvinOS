@@ -174,7 +174,7 @@ export function DashboardPage() {
   const activeEngineInstalled = engineStatus[activeEngine]?.installed ?? true; // optimistic if no data yet
 
   return (
-    <div className="mx-auto max-w-6xl space-y-8">
+    <div className="space-y-8">
       {/* ── Header ── */}
       <div className="flex items-end justify-between gap-4">
         <div>

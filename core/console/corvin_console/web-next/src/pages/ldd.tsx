@@ -81,7 +81,7 @@ export function LddPage() {
 
   if (q.isLoading || (q.isError && q.isFetching)) {
     return (
-      <div className="mx-auto max-w-5xl space-y-4">
+      <div className="space-y-4">
         <Skeleton className="h-10 w-1/3" />
         <Skeleton className="h-64 w-full" />
       </div>
@@ -99,7 +99,7 @@ export function LddPage() {
   }
 
   return (
-    <div className="mx-auto max-w-5xl space-y-6">
+    <div className="space-y-6">
       {!q.data.master_enabled && (
         <Card className="border-destructive/40 bg-destructive/5">
           <CardContent className="flex items-center justify-between py-4">

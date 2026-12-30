@@ -47,7 +47,7 @@ import { A2AAuditTrail } from "@/components/compliance/A2AAuditTrail";
 
 export function CompliancePage() {
   return (
-    <div className="mx-auto max-w-6xl space-y-6">
+    <div className="space-y-6">
       <header>
         <h1 className="font-serif text-3xl font-light tracking-tight">Audit & Compliance</h1>
         <p className="mt-1 text-sm text-muted-foreground">

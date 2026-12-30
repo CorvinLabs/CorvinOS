@@ -121,7 +121,7 @@ export function VoiceSummariesPage() {
   });
 
   return (
-    <div className="mx-auto w-full max-w-3xl space-y-6 p-6">
+    <div className="space-y-6">
       <div className="flex items-center gap-3">
         <Headphones className="h-6 w-6 text-muted-foreground" />
         <div>

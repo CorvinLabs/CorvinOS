@@ -286,7 +286,7 @@ export function OTELTelemetryPage() {
   if (q.isError || !q.data) {
     const off = q.error instanceof ApiError && q.error.status === 404;
     return (
-      <div className="max-w-6xl mx-auto p-6">
+      <div>
         <Card className="border-destructive/30 bg-destructive/10"><CardContent className="py-6 flex items-center gap-2 text-destructive text-sm">
           <AlertCircle size={18} /> {off ? "Telemetry overview is not available on this build." : "The telemetry overview could not be loaded."}
         </CardContent></Card>
@@ -301,7 +301,7 @@ export function OTELTelemetryPage() {
   const optedOut = d.channels.filter((c) => c.status === "disabled").length;
 
   return (
-    <div className="max-w-6xl mx-auto p-6 space-y-6" data-testid="telemetry-page">
+    <div className="space-y-6" data-testid="telemetry-page">
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
           <h1 className="text-3xl font-bold flex items-center gap-2"><Gauge className="w-7 h-7" /> Telemetry</h1>

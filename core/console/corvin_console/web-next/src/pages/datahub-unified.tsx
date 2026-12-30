@@ -112,7 +112,7 @@ export default function DataHubUnified() {
   const blocked = (analysis?.security.secret ?? 0) > 0;
 
   return (
-    <div className="space-y-6 p-6">
+    <div className="space-y-6">
       <h1 className="text-3xl font-bold">DataHub</h1>
 
       <Card className="p-6 space-y-4">

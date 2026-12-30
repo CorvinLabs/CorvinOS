@@ -225,7 +225,7 @@ export default function CustomProviderPage() {
   const currentStepIndex = STEPS.findIndex((s) => s.id === step);
 
   return (
-    <div className="space-y-6 p-6">
+    <div className="space-y-6">
       {/* Header */}
       <div className="flex items-center gap-3">
         <Database className="h-8 w-8 text-accent" />

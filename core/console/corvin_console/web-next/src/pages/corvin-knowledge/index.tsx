@@ -93,7 +93,7 @@ export function CorvinKnowledgePage() {
   const switcher = <SpaceSwitch space={space} onChange={setSpace} />;
   if (space === "personal") {
     return (
-      <div className="max-w-7xl mx-auto p-6 space-y-6" data-testid="corvin-knowledge-panel">
+      <div className="space-y-6" data-testid="corvin-knowledge-panel">
         <div>
           <div className="flex items-center gap-3 mb-1">
             <NetworkIcon className="w-8 h-8 text-accent" />
@@ -258,7 +258,7 @@ function ProjectKnowledge({ spaceSwitch }: { spaceSwitch: React.ReactNode }) {
   const failedParts = parts.filter((p) => p.state === "error");
 
   return (
-    <div className="max-w-7xl mx-auto p-6 space-y-6" data-testid="corvin-knowledge-panel">
+    <div className="space-y-6" data-testid="corvin-knowledge-panel">
       <div>
         <div className="flex items-center gap-3 mb-1">
           <NetworkIcon className="w-8 h-8 text-accent" />

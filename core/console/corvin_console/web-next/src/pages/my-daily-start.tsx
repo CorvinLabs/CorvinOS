@@ -79,7 +79,7 @@ export function MyDailyStartPage() {
   };
 
   return (
-    <div className="flex h-full flex-col gap-4 overflow-y-auto p-4">
+    <div className="flex h-full flex-col gap-4 overflow-y-auto">
       <div className="flex items-center justify-between">
         <h1 className="text-xl font-semibold">Daily Start</h1>
         <Button variant="outline" size="sm" onClick={load} disabled={loading}>

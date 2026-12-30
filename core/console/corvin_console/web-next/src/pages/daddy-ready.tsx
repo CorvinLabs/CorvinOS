@@ -244,7 +244,7 @@ export function DaddyReadyPage() {
   const { session } = useAuth();
   const csrf = session?.csrf_token ?? "";
   return (
-    <div className="flex h-full flex-col gap-4 overflow-y-auto p-4">
+    <div className="flex h-full flex-col gap-4 overflow-y-auto">
       <h1 className="text-xl font-semibold">DaddyReady</h1>
       <Tabs defaultValue="overview">
         <TabsList>

@@ -729,7 +729,7 @@ export function SettingsPage() {
   const data = q.data;
 
   return (
-    <div className="mx-auto max-w-4xl space-y-6">
+    <div className="space-y-6">
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <h1 className="font-serif text-3xl font-light tracking-tight">Settings</h1>

@@ -283,7 +283,7 @@ export function VoicePage() {
   // a transient error (isError=true but isFetching=true means a retry is in flight).
   if (profileQ.isLoading || (profileQ.isError && profileQ.isFetching)) {
     return (
-      <div className="mx-auto max-w-5xl space-y-4">
+      <div className="space-y-4">
         <Skeleton className="h-10 w-1/3" />
         <Skeleton className="h-64 w-full" />
         <Skeleton className="h-48 w-full" />
@@ -302,7 +302,7 @@ export function VoicePage() {
   }
 
   return (
-    <div className="mx-auto max-w-5xl space-y-6">
+    <div className="space-y-6">
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <div className="flex items-center gap-2">

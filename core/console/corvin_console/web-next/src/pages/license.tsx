@@ -119,7 +119,7 @@ export function LicensePage() {
 
   if (isLoading) {
     return (
-      <div className="mx-auto max-w-3xl space-y-4 p-6">
+      <div className="space-y-4">
         <Skeleton className="h-8 w-48" />
         <Skeleton className="h-32 w-full" />
         <Skeleton className="h-48 w-full" />
@@ -129,7 +129,7 @@ export function LicensePage() {
 
   if (error || !lic) {
     return (
-      <div className="mx-auto max-w-3xl p-6">
+      <div>
         <Card>
           <CardContent className="pt-6 text-center text-muted-foreground">
             <AlertCircle className="mx-auto mb-2 h-8 w-8 text-destructive" />
@@ -146,7 +146,7 @@ export function LicensePage() {
   const expiryWarning = daysUntilExpiry !== null && daysUntilExpiry <= 30 && daysUntilExpiry > 0;
 
   return (
-    <div className="mx-auto max-w-3xl space-y-6 px-4 py-8">
+    <div className="space-y-6">
       {/* Header */}
       <div className="flex items-start justify-between gap-4">
         <div>

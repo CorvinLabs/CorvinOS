@@ -125,11 +125,11 @@ export function DailyStartPage() {
   }, [csrf, lang, serverTz]);
 
   if (state.isLoading) {
-    return <div className="flex items-center gap-2 p-6 text-sm text-muted-foreground"><Loader2 className="h-4 w-4 animate-spin" /> Loading Daily Start…</div>;
+    return <div className="flex items-center gap-2 text-sm text-muted-foreground"><Loader2 className="h-4 w-4 animate-spin" /> Loading Daily Start…</div>;
   }
   if (state.isError || !state.data) {
     return (
-      <div className="p-6" data-testid="daily-start-panel">
+      <div className="space-y-4" data-testid="daily-start-panel">
         <Card><CardContent className="flex items-center gap-2 p-4 text-sm text-destructive">
           <AlertCircle className="h-4 w-4" /> Daily Start could not be loaded: {errText(state.error)}
         </CardContent></Card>
@@ -141,7 +141,7 @@ export function DailyStartPage() {
   const busy = command.isPending;
 
   return (
-    <div className="mx-auto flex max-w-4xl flex-col gap-4 p-4 md:p-6" data-testid="daily-start-panel" data-marker="daily-start-panel-v1">
+    <div className="flex flex-col gap-4" data-testid="daily-start-panel" data-marker="daily-start-panel-v1">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h1 className="flex items-center gap-2 text-2xl font-semibold"><Sparkles className="h-6 w-6 text-primary" /> Daily Start</h1>
