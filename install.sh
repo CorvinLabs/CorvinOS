@@ -829,8 +829,9 @@ CONSOLE_URL="http://localhost:8765/console/"
 HEALTHZ_URL="http://localhost:8765/v1/console/healthz"
 SERVER_PID=""
 USE_SYSTEMD=0
-if [ "$(uname -s 2>/dev/null)" = "Linux" ] && command -v systemctl >/dev/null 2>&1 \
-   && systemctl --user cat corvin-webui.service >/dev/null 2>&1; then
+# A unit FILE is not enough: newer systemd answers `--user cat` without any user bus
+# (containers, su, a fresh ssh), and the restart below then ended the install with exit 1.
+if _ck_have_systemd && systemctl --user cat corvin-webui.service >/dev/null 2>&1; then
     USE_SYSTEMD=1
 fi
 

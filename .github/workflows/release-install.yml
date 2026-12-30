@@ -20,7 +20,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-22.04, ubuntu-24.04, macos-14, macos-15]
+        os: [ubuntu-22.04, ubuntu-24.04, macos-15, macos-15-intel]
         dir: [CorvinOS]
         include:
           - os: ubuntu-24.04
@@ -137,11 +137,11 @@ jobs:
           path: src
           fetch-depth: 0
           persist-credentials: false
-      - name: An origin whose release branch is this commit, and a checkout of the old state
+      - name: An origin whose main is this commit, and a checkout of the old state
         run: |
           git init -q --bare "$RUNNER_TEMP/origin.git"
-          git -C src push -q "$RUNNER_TEMP/origin.git" HEAD:refs/heads/next
-          git clone -q "$RUNNER_TEMP/origin.git" "$HOME/CorvinOS" -b next
+          git -C src push -q "$RUNNER_TEMP/origin.git" HEAD:refs/heads/main
+          git clone -q "$RUNNER_TEMP/origin.git" "$HOME/CorvinOS" -b main
           old=$(git -C "$HOME/CorvinOS" rev-list -1 --before="${{ matrix.from }}T23:59:59" HEAD)
           test -n "$old"
           git -C "$HOME/CorvinOS" checkout -q -B main "$old"
@@ -149,7 +149,7 @@ jobs:
       - name: Install the old state
         run: cd "$HOME/CorvinOS" && ./install.sh
       - name: Update to this commit
-        run: cd "$HOME/CorvinOS" && CORVIN_BRANCH=next sh update.sh
+        run: cd "$HOME/CorvinOS" && sh update.sh
       - name: It works and is the new version
         run: |
           test "$(git -C "$HOME/CorvinOS" rev-parse HEAD)" = "$(git -C src rev-parse HEAD)"
@@ -169,13 +169,13 @@ jobs:
           path: src
           fetch-depth: 0
           persist-credentials: false
-      - name: An origin whose release branch is this commit, and a checkout of the old state
+      - name: An origin whose main is this commit, and a checkout of the old state
         shell: pwsh
         run: |
           git init -q --bare "$env:RUNNER_TEMP\origin.git"
-          git -C src push -q "$env:RUNNER_TEMP\origin.git" HEAD:refs/heads/next
+          git -C src push -q "$env:RUNNER_TEMP\origin.git" HEAD:refs/heads/main
           $co = Join-Path $env:USERPROFILE "CorvinOS"
-          git clone -q "$env:RUNNER_TEMP\origin.git" $co -b next
+          git clone -q "$env:RUNNER_TEMP\origin.git" $co -b main
           $old = git -C $co rev-list -1 --before="${{ matrix.from }}T23:59:59" HEAD
           if (-not $old) { throw "no commit before ${{ matrix.from }}" }
           git -C $co checkout -q -B main $old
@@ -189,7 +189,6 @@ jobs:
       - name: Update to this commit
         shell: powershell
         run: |
-          $env:CORVIN_BRANCH = "next"
           Set-Location $env:CO
           .\update.ps1
       - name: It works and is the new version
@@ -342,7 +341,7 @@ jobs:
     timeout-minutes: 120
     steps:
       - name: This commit where the plugin installs CorvinOS
-        run: git clone -q --depth 2 --branch "${{ github.ref_name }}" https://github.com/${{ github.repository }}.git "$HOME/CorvinOS"
+        run: git clone -q --branch "${{ github.ref_name }}" https://github.com/${{ github.repository }}.git "$HOME/CorvinOS"
       - uses: actions/checkout@v4
         with:
           repository: CorvinLabs/Corvin-Marketplace

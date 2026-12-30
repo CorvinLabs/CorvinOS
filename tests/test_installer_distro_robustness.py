@@ -45,3 +45,14 @@ def test_playwright_driver_missing_libatomic_names_the_package(monkeypatch, tool
     out = "playwright/driver/node: error while loading shared libraries: libatomic.so.1: cannot open shared object file"
     assert browser_mod._driver_lib_remedy(out) == want
     assert browser_mod._driver_lib_remedy("all good") == ""
+
+
+def test_a_unit_counts_only_with_a_user_session():
+    """Newer systemd answers `--user cat` without any user bus: install.sh then restarted a unit it could not
+    reach and ended with exit 1 (Arch container, 2026-12-30)."""
+    from pathlib import Path
+
+    text = (Path(__file__).resolve().parents[1] / "install.sh").read_text(encoding="utf-8")
+    block = text[text.index("\nUSE_SYSTEMD=0\n"):]
+    block = block[:block.index("USE_SYSTEMD=1")]
+    assert "_ck_have_systemd" in block and "--user cat corvin-webui.service" in block
