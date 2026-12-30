@@ -588,8 +588,13 @@ def case_10_free_tier_refused() -> None:
     nothing reaches disk — the seeding helpers above pin ``member`` on purpose,
     this case keeps the refusal itself proven. Skills are no longer member-only:
     ADR-2095 (1c1f7aa64) gives the free tier ``skill_forge_per_day`` skill
-    writes, so a first free-tier skill create SUCCEEDS."""
-    print("\n=== case 10: free tier: skill within quota, tool creation refused ===")
+    writes, so a first free-tier skill create SUCCEEDS.
+
+    While ``license.limits.FORGE_FREE_UNLOCK`` is on (operator decision 2026-11-18) tool creation is open too;
+    this case follows that one switch, so turning it off demands the refusal again."""
+    from corvin_operator.license.limits import FORGE_FREE_UNLOCK
+
+    print("\n=== case 10: free tier: skill within quota, tool creation follows FORGE_FREE_UNLOCK ===")
     sandbox = _make_sandbox("10")
     home = sandbox / "home"
     slot = sandbox / "slot"
@@ -605,7 +610,10 @@ def case_10_free_tier_refused() -> None:
     try:
         _create_forge_tool(home, slot, channel_id=cid, name="free_tool",
                            tier="free")
-        bad("free tier: forge tool creation was NOT refused")
+        if FORGE_FREE_UNLOCK:
+            ok("free tier: forge tool creation allowed (FORGE_FREE_UNLOCK)")
+        else:
+            bad("free tier: forge tool creation was NOT refused")
     except subprocess.CalledProcessError as e:
         if "forge.create denied" in (e.stderr or ""):
             ok("free tier: forge tool creation refused (forge.create denied)")
@@ -615,7 +623,7 @@ def case_10_free_tier_refused() -> None:
     leaked = [p for p in _sessions_root(home).rglob("*")
               if p.is_file() and "free_tool" in p.name] \
         if _sessions_root(home).exists() else []
-    eq(leaked, [], "free tier: no forge tool written to the session scope")
+    eq(bool(leaked), FORGE_FREE_UNLOCK, "free tier: a forge tool is in the session scope only while unlocked")
     shutil.rmtree(sandbox, ignore_errors=True)
 
 

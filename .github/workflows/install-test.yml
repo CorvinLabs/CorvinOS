@@ -178,14 +178,15 @@ jobs:
     if: github.ref == 'refs/heads/main'
     steps:
       - uses: actions/checkout@v4
-      - name: Verify version in pyproject.toml vs install.sh
+      - name: Verify one version in pyproject.toml, uv.lock and the README badge
         run: |
           VERSION_TOML=$(grep '^version = ' pyproject.toml | cut -d'"' -f2)
-          VERSION_INSTALL=$(grep 'CORVIN_MIN_VERSION=' install.sh | cut -d'"' -f2)
-          if [ "$VERSION_TOML" = "$VERSION_INSTALL" ]; then
+          VERSION_LOCK=$(grep -A1 '^name = "corvinos"$' uv.lock | grep '^version' | cut -d'"' -f2)
+          VERSION_BADGE=$(grep -o 'badge/version-[0-9.]*' README.md | head -1 | cut -d- -f2)
+          if [ "$VERSION_TOML" = "$VERSION_LOCK" ] && [ "$VERSION_TOML" = "$VERSION_BADGE" ]; then
             echo "✓ Version sync: $VERSION_TOML"
           else
-            echo "✗ Version mismatch: pyproject.toml=$VERSION_TOML install.sh=$VERSION_INSTALL"
+            echo "✗ Version mismatch: pyproject.toml=$VERSION_TOML uv.lock=$VERSION_LOCK README=$VERSION_BADGE"
             exit 1
           fi
       - name: Check git is clean (no uncommitted changes)

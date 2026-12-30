@@ -19,6 +19,19 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      # The suite installs plugins from a Corvin-Marketplace checkout NEXT TO CorvinOS (see test.yml); without it
+      # the plugin-from-idea suite fails and nothing can be published.
+      - name: Check out Corvin-Marketplace (sibling)
+        uses: actions/checkout@v4
+        with:
+          repository: CorvinLabs/Corvin-Marketplace
+          path: _siblings/Corvin-Marketplace
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Place the sibling next to the checkout
+        run: |
+          mv _siblings/Corvin-Marketplace ..
+          rmdir _siblings
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:

@@ -13,6 +13,16 @@
   task with its hidden launcher in `<checkout>\.corvin\bin`. The plugin (ide_chat 0.6.126, its ADR-0042) now uses that installation
   instead of assuming `~/CorvinOS`, and starts the console through that task first.
 
+### Fixed — review before the 1.0.0 release (2026-12-30)
+- **The console stays responsive with many plugins.** The sidebar read the whole plugin registry once per plugin on every poll (2.3 s with 48 plugins, measured); it is read once, off the event loop.
+- **Pinning a model in a chat that runs on Codex or OpenCode no longer hands that engine a Claude model.**
+- `/model` works in the console and in VS Code; before, it was answered with "Unknown command".
+- `/model` takes only models this installation knows. Other text is refused and reaches neither the CLI nor the audit record.
+- A model for one task no longer ends the chat's own pin, and the reply is in the language you wrote in.
+- A project's plugin entry goes when the project leaves the list, and installing the finished plugin replaces it instead of reporting "already installed".
+- Security: PyAV 18.1.1 / 19.1.0 replaces the withdrawn 18.1.0 (memory corruption while decoding audio).
+- The release workflow checks out the Marketplace its tests need, and the version check compares the places that carry the version.
+
 ### Fixed — CorvinTV: findings of an adversarial review (2026-12-29)
 - **A video that never started no longer blocks new ones.** An open job that no process produces is closed when the limit is reached, and can be cancelled and deleted.
 - **Without a working Chromium a video is refused at once (503)** with the way to install it, instead of failing after it was accepted.
@@ -37,6 +47,17 @@
 
 ### Added — voice call in the chat and the side chat (2026-12-27)
 - A phone button starts a spoken conversation. Speech recognition (whisper.cpp) and speech output (Piper) run on the console host, free and without cloud calls; what you ask for goes to the chat as a normal message and the answer is read to you. Details: `docs/claude-ref/voice-call.md`.
+
+### Added — pin a model by saying so in the chat (2026-12-25)
+- `nutze opus`, `nutze opus für diese Aufgabe`, `nutze opus: <task>`, `/model auto` — on the bridges and the console / VS Code chat. Without a pin, model routing decides per message. `/new` ends a pin. It applies to Claude turns.
+
+### Fixed — every enabled plugin now gets a Console sidebar entry, not only the 3 that declared one (2026-12-24)
+- `PluginLifecycle._sync_console_panel` used to skip the "Plugins" nav sync entirely unless the plugin's manifest
+  declared a `console_panel` — measured: 47 of the 50 bundled marketplace plugins don't, so almost none of them
+  ever showed up under Plugins once installed and enabled, even though the manifest/sidebar pipeline (ADR-0561)
+  was already live for the few that did. A plugin with no declared panel now gets a generic entry (settings, state,
+  enable) from the moment it is installed; plugins enabled before this version are listed too. Turning a plugin off
+  takes the entry away. A project with a `plugin/plugin.yaml` is listed the same way, disabled, without running its code.
 
 ### Fixed — OpenAI speech-to-text defaults to `whisper-1`, never translates (2026-12-21)
 - A same-day experiment moved the default to `gpt-4o-transcribe` for quality, but a German voice note then came back translated to English despite an explicit `language="de"` - a documented quirk of the LLM-based GPT-4o transcription models. **New default: `whisper-1`**, the classic acoustic model with no translation behaviour to leak into the transcription endpoint. `CORVIN_STT_OPENAI_MODEL` still overrides it either way.
