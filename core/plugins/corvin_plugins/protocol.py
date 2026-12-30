@@ -343,4 +343,6 @@ KNOWN_PLUGIN_TYPES: frozenset[str] = frozenset({
     "context_retriever",     # CEL/TDE — ContextRetriever (ADR-0599)
     # ADR-2366 (a shared IDE window, data only: no code, no on_load - its whole content is its ide_surface)
     "surface",               # IDE — a corvin.surface v1 window (CONCEPT-0152)
+    # T-0003 (a Layer Extension API layer shipped as data: layer.yaml + hooks, no on_load - see layer_pack.py)
+    "layer",                 # Layer — an ext.* extension layer installed from the Marketplace
 })

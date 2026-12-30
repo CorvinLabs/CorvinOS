@@ -118,3 +118,22 @@ event_type, hook, reason` — NEVER hook input/output content.
 - Auto-enable after `corvin-layer add` (disabled until explicit enable).
 - Degrade silently on a missing `requires: corvin.*` (must fail-to-load).
 - `import anthropic` from `extension_registry.py` / `extension_api.py`.
+
+## Installing a layer from the Marketplace (T-0003)
+
+A Marketplace plugin with `plugin_type: layer` is a layer delivered as data. Its `plugin.yaml` names the layer directory
+(`layer_dir`, relative to the plugin, containing `layer.yaml` and its hook scripts) and may declare
+`layer_uninstall_guard: <name>`. `core/plugins/corvin_plugins/layer_pack.py` does the install work; the routes live in
+`core/console/corvin_console/routes/marketplace_install.py`.
+
+| Step | What happens |
+|---|---|
+| install | `layer_dir` must sit inside the plugin directory, `layer.yaml` must pass `parse_manifest` (so `corvin.*` names are refused) and every hook script must exist inside the layer. The files are copied to `<tenant>/extensions/<name>/`; a layer that cannot be installed rolls the plugin record back. |
+| enable / disable | The plugin's enabled state is mirrored onto the layer's `.enabled` marker (default-off until the plugin is enabled). |
+| uninstall | The lifecycle still requires the plugin to be disabled first; the layer directory is removed after the record. |
+| guard | `GUARDS` maps a guard name to a check that runs before disable and uninstall. `parent_confirmation` (Child Safety) allows the change only with a valid parent session token (`parent_token` in the request body) while protection is on. An unknown guard name, or a guard that raises, REFUSES (403, audited `marketplace.layer_change_refused`). |
+
+A layer plugin is not loaded at boot (`bootstrap` skips it): the Layer Extension API loads the installed layer exactly as
+a hand-installed one, with deny-wins merging and no way to override a core deny. The Marketplace UI shows the 403 detail
+(`parent_confirmation_required`); a dedicated parent-token prompt in the UI is not built yet.
+

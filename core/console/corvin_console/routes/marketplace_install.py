@@ -52,6 +52,7 @@ import logging
 import re
 import threading
 import uuid
+from pathlib import Path
 from collections import OrderedDict
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
@@ -455,11 +456,17 @@ def _run_install(
     except PluginAlreadyInstalled:
         # Idempotent success, not a failure - recognised by the installer's TYPE (``code ==
         # "already_installed"``), never by the words of its message (review 2026-10-21, PLG-13).
+        _enabled = _enable_step(rec, plugin_id, record, consent) if enable else {}
+        if record.plugin_type == "layer":
+            try:
+                _layer_after_install(rec, plugin_id, record, plugin_dir, manifest, _enabled, enable_requested=enable)
+            except Exception as exc:  # noqa: BLE001 - the plugin stays installed; the layer step is reported
+                _enabled = {**_enabled, "enabled": False, "enable_error": f"layer: {type(exc).__name__}: {exc}"[:300]}
         return _done("Already installed", {
             "registry_id": record.plugin_id,
             "already_installed": True,
             "requires_consent": record.consent_required(),
-            **(_enable_step(rec, plugin_id, record, consent) if enable else {}),
+            **_enabled,
         })
     except PluginError as exc:
         return _fail(str(exc))
@@ -492,14 +499,79 @@ def _run_install(
     # dict `_done()` returns, which a poller never sees) — so the modal could
     # not offer a same-flow "Enable now" action or know whether it needs
     # consent. Mirroring them onto the job (see `_done`) closes that gap.
+    _enabled = {}
+    if record.plugin_type == "layer":
+        # T-0003: the layer's files go into the tenant's extensions/ BEFORE the plugin may be enabled; a layer that
+        # cannot be installed (bad layer.yaml, hook outside the plugin) rolls the record back - no half-installed
+        # protection layer that the registry calls installed.
+        try:
+            from corvin_plugins import layer_pack  # noqa: PLC0415
+
+            layer_pack.install(rec.tenant_id, plugin_dir, manifest, enable=False)
+        except Exception as exc:  # noqa: BLE001
+            try:
+                _lifecycle(rec.tenant_id).uninstall(record.plugin_id)
+            except Exception:  # noqa: BLE001
+                pass
+            return _fail(f"layer install failed: {type(exc).__name__}: {exc}"[:300])
+    if enable:
+        _enabled = _enable_step(rec, plugin_id, record, consent)
+        if record.plugin_type == "layer" and _enabled.get("enabled"):
+            try:
+                from corvin_plugins import layer_pack  # noqa: PLC0415
+
+                layer_pack.set_enabled(rec.tenant_id, plugin_dir, manifest, True)
+            except Exception as exc:  # noqa: BLE001
+                _enabled = {"enabled": False, "enable_error": f"layer: {type(exc).__name__}: {exc}"[:300]}
     return _done("Installation completed", {
         "registry_id": record.plugin_id,
         "version": version,
         "tenant_id": rec.tenant_id,
         "origin": record.origin.value,
         "requires_consent": record.consent_required(),
-        **(_enable_step(rec, plugin_id, record, consent) if enable else {}),
+        **_enabled,
     })
+
+
+def _layer_plugin(plugin_id: str) -> Optional[tuple]:
+    """``(plugin_dir, manifest)`` when ``plugin_id`` is a ``layer`` plugin (T-0003), else ``None``. A manifest that
+    cannot be read answers ``None`` - the caller's own lookup then reports the real problem."""
+    try:
+        plugin_dir, manifest = _resolve.load_manifest(plugin_id)
+    except Exception:  # noqa: BLE001
+        return None
+    if str(manifest.get("plugin_type") or "") != "layer":
+        return None
+    return plugin_dir, manifest
+
+
+def _layer_guard(rec: session_auth.SessionRecord, plugin_id: str, body: Optional[Dict[str, Any]]) -> Optional[tuple]:
+    """For a layer plugin, run the guard the plugin declares (``layer_uninstall_guard``) BEFORE the registry is
+    touched: removing or switching off a protection layer is exactly what the guard exists to control. Returns the
+    layer's ``(plugin_dir, manifest)`` or ``None`` for any other plugin; raises 403 when the guard refuses."""
+    layer = _layer_plugin(plugin_id)
+    if layer is None:
+        return None
+    from corvin_plugins import layer_pack  # noqa: PLC0415
+
+    try:
+        layer_pack.check_uninstall(rec.tenant_id, layer[1], body or {})
+    except layer_pack.LayerUninstallRefused as exc:
+        _audit(rec, "marketplace.layer_change_refused", plugin_id)
+        raise HTTPException(status_code=403, detail={"error": exc.code, "message": str(exc)}) from exc
+    return layer
+
+
+def _layer_after_install(rec: session_auth.SessionRecord, plugin_id: str, record: Any, plugin_dir: Path,
+                         manifest: Dict[str, Any], extra: Dict[str, Any], *, enable_requested: bool) -> Dict[str, Any]:
+    """Install the layer's files and mirror the plugin's enabled state onto its ``.enabled`` marker. The plugin
+    record already exists; a layer that cannot be installed rolls the record back and fails the job."""
+    from corvin_plugins import layer_pack  # noqa: PLC0415
+
+    layer_pack.install(rec.tenant_id, plugin_dir, manifest, enable=False)
+    if enable_requested and extra.get("enabled"):
+        layer_pack.set_enabled(rec.tenant_id, plugin_dir, manifest, True)
+    return extra
 
 
 def _enable_step(rec: session_auth.SessionRecord, plugin_id: str, record: Any, consent: bool) -> Dict[str, Any]:
@@ -784,10 +856,15 @@ async def uninstall_plugin(
     if not _LIFECYCLE_AVAILABLE:
         raise HTTPException(status_code=503, detail="plugin subsystem unavailable")
     registry_id = _registry_id_or_400(plugin_id)
+    layer = _layer_guard(rec, plugin_id, body)      # T-0003: a protection layer leaves only with its guard's OK
     try:
         _lifecycle(rec.tenant_id).uninstall(registry_id)
     except Exception as exc:  # noqa: BLE001
         raise HTTPException(status_code=_mutation_status(exc), detail=_mutation_detail(exc)) from exc
+    if layer is not None:
+        from corvin_plugins import layer_pack  # noqa: PLC0415
+
+        layer_pack.uninstall(rec.tenant_id, layer[0], layer[1])
     _audit(rec, "marketplace.uninstall", plugin_id)
     # The audit trail outlives the plugin (GDPR Art. 30) — say so.
     return {
@@ -810,10 +887,15 @@ async def enable_plugin(
         raise HTTPException(status_code=503, detail="plugin subsystem unavailable")
     registry_id = _registry_id_or_400(plugin_id)
     granted = "console" if (body and body.get("consent_granted")) else None
+    layer = _layer_plugin(plugin_id)
     try:
         rec_out = _lifecycle(rec.tenant_id).enable(registry_id, consent_granted_by=granted)
     except Exception as exc:  # noqa: BLE001
         raise HTTPException(status_code=_mutation_status(exc), detail=_mutation_detail(exc)) from exc
+    if layer is not None and rec_out.enabled:
+        from corvin_plugins import layer_pack  # noqa: PLC0415
+
+        layer_pack.set_enabled(rec.tenant_id, layer[0], layer[1], True)
     _audit(rec, "marketplace.enable", plugin_id)
     return {"status": "enabled", "plugin_id": plugin_id, "registry_id": registry_id,
             "enabled": rec_out.enabled}
@@ -823,16 +905,22 @@ async def enable_plugin(
 async def disable_plugin(
     plugin_id: str,
     rec: Annotated[session_auth.SessionRecord, Depends(require_csrf)],
+    body: Optional[Dict[str, Any]] = Body(None),
 ) -> Dict[str, Any]:
     """Disable a plugin — delegates to ``PluginLifecycle.disable`` (real)."""
     plugin_id = _validate_plugin_id(plugin_id)
     if not _LIFECYCLE_AVAILABLE:
         raise HTTPException(status_code=503, detail="plugin subsystem unavailable")
     registry_id = _registry_id_or_400(plugin_id)
+    layer = _layer_guard(rec, plugin_id, body)      # switching a protection layer off is as sensitive as removing it
     try:
         rec_out = _lifecycle(rec.tenant_id).disable(registry_id)
     except Exception as exc:  # noqa: BLE001
         raise HTTPException(status_code=_mutation_status(exc), detail=_mutation_detail(exc)) from exc
+    if layer is not None:
+        from corvin_plugins import layer_pack  # noqa: PLC0415
+
+        layer_pack.set_enabled(rec.tenant_id, layer[0], layer[1], False)
     _audit(rec, "marketplace.disable", plugin_id)
     return {"status": "disabled", "plugin_id": plugin_id, "registry_id": registry_id,
             "enabled": rec_out.enabled}

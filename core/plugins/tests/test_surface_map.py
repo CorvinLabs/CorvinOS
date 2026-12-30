@@ -385,6 +385,8 @@ def test_the_unconsumed_set_is_recorded_not_incidental():
         "web_surface",
         # ADR-2366: routes/ide_surfaces.py lists and invokes enabled surface records by plugin_id.
         "surface",
+        # T-0003: routes/marketplace_install.py installs, switches and removes a layer plugin by plugin_id.
+        "layer",
     }
 
 

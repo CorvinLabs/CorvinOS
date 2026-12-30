@@ -121,6 +121,21 @@ SURFACES: tuple[ExtensionSurface, ...] = (
         ),
     ),
     ExtensionSurface(
+        plugin_type="layer",
+        # No code and no provider registry (T-0003): a layer plugin is the Marketplace delivery of a Layer Extension API
+        # layer (layer.yaml + hook scripts). layer_pack copies it into the tenant's extensions/ and ExtensionRegistry
+        # - which already runs the hooks deny-wins - loads it from there.
+        ctx_handle="plugin_id",
+        provider_module=None,
+        template=None,
+        consumed_by="core/console/corvin_console/routes/marketplace_install.py",
+        dead_reason=None,
+        invariant=(
+            "Data only: it can add an ext.* layer, never a corvin.* one and never override a core deny; a layer that "
+            "declares layer_uninstall_guard cannot be removed or switched off without that guard's approval."
+        ),
+    ),
+    ExtensionSurface(
         plugin_type="summary_provider",
         ctx_handle="summary_registry",
         provider_module="summary_provider",
