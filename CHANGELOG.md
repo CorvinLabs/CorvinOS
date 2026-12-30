@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## [0.9.0] — 2026-12-31
+
+Test build of 1.0.0 for a hand test on Windows. Same code; not published.
+
 ## [1.0.0] — 2026-12-31
 
 The first stable release. The repository counted up to 2.0.0 while it was developed, but no 2.0.0 was ever published: the last
