@@ -3392,6 +3392,28 @@ from the first recorded one to today with 0: unlike a cost, a run count IS
 measured on a day with no run, and without the fill a two-month pause collapses
 into adjacent bars.
 
+## Chat-spoken model pin (2026-12-25)
+
+Routing is automatic by default. A user can override it for their own chat by typing (bridges and console / VS Code,
+`corvin_operator/bridges/shared/model_pin.py`):
+
+| Message | Effect |
+|---|---|
+| `nutze opus` · `use sonnet` · `/model haiku` | pinned for this chat until `automatisch`, `/model auto` or `/new` |
+| `nutze opus für diese Aufgabe` · `… einmal` | the next turn only |
+| `nutze opus: <task>` | this task only, in the same message |
+
+A one-task pin puts the chat's own pin back afterwards. The reply is in the language of the directive, English for a
+bare `/model`.
+
+The directive must be the whole message (or a prefix followed by `:`); a sentence that merely names a model is an
+ordinary turn. The pin lives in `model_pin.json` in the chat directory, applies only to the `claude_code` engine (a
+Codex or OpenCode turn keeps its own model) and
+outranks the tenant `os_model` default. A version the registry does not know is not pinned: the newest model of that
+family is, and the reply says so; other text after `/model` is refused, so nothing typed reaches the CLI or the audit
+record. Audit event: `chat.model_pin_changed`. E2E:
+`core/console/tests/test_model_pin_surfaces_e2e.py`.
+
 ## Three-tier OS-model routing (ADR-0952, 2026-09-20)
 
 Operator report: *"wieso wird hier immer haiku verwendet — sollte nicht medium

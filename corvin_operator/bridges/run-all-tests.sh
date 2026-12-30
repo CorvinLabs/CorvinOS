@@ -209,6 +209,7 @@ run "Python: adapter task operator flag" python3 shared/test_adapter_task_operat
 run "Python: adapter turn task (pickup→close once)" python3 shared/test_adapter_turn_task.py >/dev/null || fails=$((fails+1))
 run "Python: bridge settings SSOT (daemon file)" python3 shared/test_bridge_settings_ssot.py >/dev/null || fails=$((fails+1))
 run "Python: adapter cowork"     python3 shared/test_adapter_cowork.py >/dev/null     || fails=$((fails+1))
+run "Python: chat model pin"     python3 shared/test_model_pin.py >/dev/null           || fails=$((fails+1))
 run "Python: adapter skill-inject" python3 shared/test_adapter_skill_inject.py >/dev/null || fails=$((fails+1))
 run "Python: bridge turn names the shipped plugin-from-idea skill (ADR-0190 capability map)" python3 shared/test_adapter_capability_skill_hint.py >/dev/null || fails=$((fails+1))
 run "Python: agent cards - plugin-declared loop owned by a SkillForge skill, host-recorded run lets a rating count (ADR-2341)" bash -c 'PYTEST="${PYTEST:-}"; [[ -z "$PYTEST" ]] && { echo "(skip: pytest not found)"; exit 0; }; "$PYTEST" ../../tests/learning/test_agent_card_learning_loop_e2e.py ../../tests/skills/test_corvin_plugin_from_idea_skill.py -q -p no:cacheprovider >/dev/null 2>&1' || fails=$((fails+1))

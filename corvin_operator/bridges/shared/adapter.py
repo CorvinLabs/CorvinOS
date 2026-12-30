@@ -2195,6 +2195,24 @@ def _inbox_sender_is_read_only(
     )
 
 
+def _non_claude_profile_model(profile: dict) -> "str | None":
+    """The profile's model for a Codex/OpenCode turn: a chat pin names a Claude model and never applies there."""
+    return profile.get("_model_before_chat_pin", profile.get("model"))
+
+
+def _consume_model_pin(channel: str, chat_key: str) -> None:
+    """A ``once`` model pin ends with the turn that just read it."""
+    try:
+        try:
+            from . import model_pin as _mp  # type: ignore
+        except ImportError:
+            import model_pin as _mp  # type: ignore
+        _mp.consume_once(_session_dir(channel, chat_key,
+                                      os.environ.get("CORVIN_TENANT_ID", "_default")))
+    except Exception as e:  # noqa: BLE001
+        log(f"model_pin consume failed for {channel}:{chat_key}: {e}")
+
+
 def _resolve_chat_profile(channel: str, chat_key: str, *, owner_turn: bool = False) -> dict:
     """Resolve the profile for (channel, chat_key) from bridges/<channel>/settings.json.
     Reads the file fresh (via _load_channel_settings) so
@@ -2247,6 +2265,32 @@ def _resolve_chat_profile(channel: str, chat_key: str, *, owner_turn: bool = Fal
             log(f"cowork resolve failed for {persona_name!r}: {e}")
     elif persona_name and _cowork is None:
         log(f"profile requests persona={persona_name!r} but cowork not installed — ignoring")
+
+    # Chat-spoken model pin ("nutze opus 5.6" / "/model ...", model_pin.py).
+    # Tier 2 of resolve_os_model_with_source — wins over the tenant-wide
+    # Tier 2.5 default, loses to an explicit profile["model"] already set
+    # above only if THAT came from this same mechanism; a user's live
+    # directive is meant to override a static persona/profile default, so it
+    # is applied last and unconditionally overwrites profile["model"].
+    try:
+        from . import model_pin as _mp  # type: ignore
+    except ImportError:
+        try:
+            import model_pin as _mp  # type: ignore
+        except Exception:  # noqa: BLE001
+            _mp = None  # type: ignore
+    if _mp is not None:
+        try:
+            tid = os.environ.get("CORVIN_TENANT_ID", "_default")
+            sdir = _session_dir(channel, chat_key, tid)
+            pinned = _mp.read_pin(sdir)
+            if pinned:
+                profile = dict(profile)
+                # The engine is resolved later (persona, tenant, env): the other engines read this instead.
+                profile["_model_before_chat_pin"] = profile.get("model")
+                profile["model"] = pinned
+        except Exception as e:  # noqa: BLE001 — a pin read must never break a turn
+            log(f"model_pin read failed for {channel}:{chat_key}: {e}")
     return profile
 
 
@@ -2789,6 +2833,7 @@ def _spawn_detached_bg_worker(
             # keeps the same persona/engine/model.
             try:
                 _bg_profile = _resolve_chat_profile(channel, chat_key)
+                _consume_model_pin(channel, chat_key)
                 json.dumps(_bg_profile)  # serialisability probe
             except Exception:  # noqa: BLE001
                 _bg_profile = None
@@ -8090,7 +8135,7 @@ def _call_codex_streaming_via_engine(
                           "persona": profile.get("name", "")})
 
     # ADR-0123 Tier 1.5: persona os_model pin falls back when no explicit /model set
-    model = profile.get("model") or profile.get("_persona_os_model") or None
+    model = _non_claude_profile_model(profile) or profile.get("_persona_os_model") or None
     system_parts: list[str] = _chat_status_rule_part()  # ADR-2269: same rule as Claude turns
     if (ap := profile.get("append_system")):
         if isinstance(ap, str) and ap.strip():
@@ -8430,7 +8475,7 @@ def _call_opencode_streaming_via_engine(
 
     # ADR-0123 Tier 1.5: persona os_model pin falls back when no explicit /model set
     model = (
-        profile.get("model")
+        _non_claude_profile_model(profile)
         or profile.get("_persona_os_model")
         or "ollama-cloud/qwen3-coder-next"
     )
@@ -13401,6 +13446,7 @@ def process_one(inbox_file: Path, settings: dict) -> None:
                         # background turn keeps the same persona/engine/model.
                         try:
                             _bg_profile = _resolve_chat_profile(channel, chat_key)
+                            _consume_model_pin(channel, chat_key)
                             json.dumps(_bg_profile)  # serialisability probe
                         except Exception:  # noqa: BLE001
                             _bg_profile = None
@@ -13802,6 +13848,42 @@ def process_one(inbox_file: Path, settings: dict) -> None:
             _archive_inbox(inbox_file)
             return
 
+        # Chat-spoken model pin ("nutze opus 5.6" / "/model opus-5-6", ADR
+        # pending, model_pin.py) — same plain-text-only gate as /plugin-builder
+        # above: a directive must be the user's own typed words, never a
+        # synthesized attachment caption.
+        _mp_chat_key = chat_id or sender
+        try:
+            from . import model_pin as _mp_mod  # type: ignore
+        except ImportError:
+            try:
+                import model_pin as _mp_mod  # type: ignore
+            except Exception:  # noqa: BLE001
+                _mp_mod = None  # type: ignore
+        if _mp_mod is not None:
+            try:
+                _mp_sdir = _session_dir(channel, str(_mp_chat_key),
+                                         os.environ.get("CORVIN_TENANT_ID") or "_default")
+                _mp_reply = _mp_mod.handle_directive(
+                    prompt, session_dir=_mp_sdir, channel=channel,
+                    tenant_id=os.environ.get("CORVIN_TENANT_ID") or "_default")
+            except Exception as e:  # noqa: BLE001 — a pin fault must never break the turn
+                log(f"model_pin dispatch failed for {channel}:{_mp_chat_key}: {e}")
+                _mp_reply = None
+            if _mp_reply is not None:
+                _ledger_record_side_turn(channel, str(_mp_chat_key), prompt, _mp_reply,
+                                         msg_id=str(msg_id or ""), sender=str(sender or ""))
+                ack_envelope = {"channel": channel, "to": sender, "text": _mp_reply}
+                if chat_id is not None:
+                    ack_envelope["chat_id"] = chat_id
+                _atomic_write_outbox(
+                    OUTBOX / f"{msg_id}_00.json",
+                    json.dumps(ack_envelope, ensure_ascii=False, indent=2),
+                )
+                PROCESSED.mkdir(exist_ok=True)
+                _archive_inbox(inbox_file)
+                return
+
     # Observer-transcript prepend (Layer 16, Phase 2 + Layer 17 re-validation).
     # If read-only senders in this chat have left a transcript since the
     # last owner turn, fold it in front of the actual prompt as a clearly
@@ -13897,6 +13979,7 @@ def process_one(inbox_file: Path, settings: dict) -> None:
     # changeen without Adapter-Restart sofort take effect (Hot-Reload).
     _owner_turn = _owner_private_turn(msg, channel, chat_key, sender, observer_entries)
     profile = _resolve_chat_profile(channel, chat_key, owner_turn=_owner_turn)
+    _consume_model_pin(channel, chat_key)
 
     # Auto-Routing (layer 5): wenn keine Persona gepinnt + Router available,
     # lass Haiku entscheiden welche Spezial-Persona passt. Bei Unsicherheit

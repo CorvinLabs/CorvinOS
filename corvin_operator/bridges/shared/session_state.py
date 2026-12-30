@@ -419,6 +419,8 @@ def reset_claude_session_state(workdir: Path, *, reason: str = "unspecified",
     except (OSError, ValueError, AttributeError):
         _prev_session = ""
 
+    if reason in MANUAL_RESET_REASONS:  # /new ends a chat's model pin
+        (workdir / "model_pin.json").unlink(missing_ok=True)
     removed = _wipe_state(workdir)
     if workdir.name.startswith(ROUTE_SESSION_PREFIX):
         # A route session: the chat's boundary is recorded against the CHAT workdir.

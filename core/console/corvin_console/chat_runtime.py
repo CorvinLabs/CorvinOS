@@ -7287,6 +7287,26 @@ async def _stream_turn_impl(
         yield {"type": "done"}
         return
 
+    # Chat-spoken model pin ("nutze opus für diese Aufgabe", model_pin.py).
+    if not recovery:
+        _pin_reply = None
+        try:
+            import model_pin as _model_pin  # type: ignore  # noqa: PLC0415
+            if _model_pin.parse_directive(prompt) is not None:
+                # Off the loop: it writes the audit chain.
+                _pin_reply = await asyncio.to_thread(
+                    _model_pin.handle_directive, prompt, session_dir=sess.workdir,
+                    tenant_id=sess.tenant_id, channel=CHANNEL)
+        except Exception:  # noqa: BLE001 — a pin fault must never break the turn
+            _log.warning("model pin directive failed", exc_info=True)
+        if _pin_reply is not None:
+            # Off the loop and awaited before the first yield: the gate inside can be a model call of seconds.
+            await asyncio.to_thread(record_side_turn, sess, prompt, _pin_reply)
+            yield {"type": "delta", "text": _pin_reply}
+            yield {"type": "result", "text": _pin_reply, "usage": None}
+            yield {"type": "done"}
+            return
+
     # BGT-15 (2026-10-21): a recovery re-run records `prompt` as the user's own words; the
     # restart prefix is an instruction to the ENGINE and is added at the spawn sites only
     # (the native CLI's stdin message and the ACS delegation spec), never to anything persisted.
@@ -7393,6 +7413,17 @@ async def _stream_turn_impl(
                         profile_for_model_resolve["model"] = tenant_os_model
                 except Exception:  # noqa: BLE001
                     pass  # Failed to read tenant setting; fall through to Tier 3 (autoselect)
+
+            # The user's own chat pin outranks the tenant default.
+            if _os_engine == "claude_code":
+                try:
+                    import model_pin as _model_pin  # type: ignore  # noqa: PLC0415
+                    _chat_pin = _model_pin.read_pin(sess.workdir)
+                    if _chat_pin:
+                        profile_for_model_resolve["model"] = _chat_pin
+                        _model_pin.consume_once(sess.workdir)
+                except Exception:  # noqa: BLE001
+                    _log.warning("model pin read failed", exc_info=True)
 
             _os_model = _model_selector.resolve_os_model(
                 profile_for_model_resolve if profile_for_model_resolve else None,

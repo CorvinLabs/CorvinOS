@@ -65,7 +65,8 @@ _CCC_CMDS = frozenset({"/create", "/erase"})
 # advertised commands (see slash_command_parser.format_help()) fell into the
 # generic "Unknown command" branch below before stream_turn ever saw them —
 # found by the ADR-0215 adversarial review, 2026-07-23.
-_PASSTHROUGH_CMDS = frozenset({"/delegate", "/use-engine", "/engine-auto", "/debug-engine"})
+# "/model" is answered by the chat's model pin (model_pin.handle_directive) at the start of stream_turn.
+_PASSTHROUGH_CMDS = frozenset({"/delegate", "/use-engine", "/engine-auto", "/debug-engine", "/model"})
 
 # Performed by the frontend (abort the live stream / navigate sessions). If they
 # reach the server, give a pointer instead of an LLM turn.
@@ -109,6 +110,7 @@ _HELP = (
     "engine for this turn\n"
     "- `/engine-auto <task>` — explicit auto-detection (normal behavior)\n"
     "- `/debug-engine <task>` — show engine-selection signals for this turn\n"
+    "- `/model opus|sonnet|haiku [once]`, `/model auto` — pin the model of this chat, or route automatically again\n"
     "- `/btw <note>` — steer the reply that is running right now\n"
     "- `/plugin-builder` — interview-driven plugin design (Idea/Architecture/ADR"
     "/Plan + scaffold), `/plugin-builder status|cancel` — check or stop it\n"
