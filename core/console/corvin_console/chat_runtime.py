@@ -9666,6 +9666,12 @@ async def _stream_turn_impl(
             except json.JSONDecodeError:
                 continue
             etype = evt.get("type")
+            if etype in ("assistant", "result"):
+                # ADR-0001 (Child Safety): a PreResponse layer may replace the model's text BEFORE it is recorded,
+                # shown or spoken. Without such a layer this is one cached check.
+                from core.child_safety import response as _cs_resp  # noqa: PLC0415
+                if _cs_resp.active(sess.tenant_id):
+                    evt = await asyncio.to_thread(_cs_resp.filter_event, sess.tenant_id, evt)
             if _bg is not None and etype == "system":                          # ADR-2236
                 _bg_trs = _bg.feed(evt, time.time())                            # ADR-2236
                 for _tr in _bg_trs:                                             # ADR-2236

@@ -52,6 +52,21 @@ HookContext = _ext_api.HookContext
 _NAME_RE = re.compile(r"^[a-z0-9_][a-z0-9._-]{0,127}$")
 _CORE_PREFIX = "corvin."
 
+# ── hook events an extension may subscribe to (Guardian ADR, Part A) ─────────
+# PreToolUse is wired through voice/hooks/ext_gate.py; UserPromptSubmit likewise.
+# PreResponse is dispatched by the bridge adapter before a reply is shown
+# (engines without a native hook path get it from the adapter, not from hooks.json).
+HOOK_EVENTS: tuple[str, ...] = ("PreToolUse", "UserPromptSubmit", "PreResponse")
+FAIL_MODES: tuple[str, ...] = ("open", "closed")
+_AUDIT_NS_RE = re.compile(r"^[a-z][a-z0-9_]{1,31}$")
+#: Namespaces an extension may NOT claim for its own audit events (core owners).
+RESERVED_AUDIT_NAMESPACES: frozenset[str] = frozenset({
+    "corvin", "ext", "path_gate", "console", "forge", "skill", "slides", "canvas",
+    "ide", "learning", "consent", "audit", "security", "system", "a2a", "compute",
+    "egress", "data", "license", "layer", "voice", "bridge",
+})
+_SEVERITIES = ("INFO", "WARNING", "ERROR", "CRITICAL")
+
 # ── five-scope model (ADR-0007 / ADR-0142 storage table) ─────────────────────
 # Resolution order: most-specific first. For `provides`, most-specific wins; for
 # `hooks`, ALL matching-scope extensions run (deny-wins applies regardless).
@@ -164,6 +179,16 @@ class ExtensionManifest:
     provides: list[dict[str, Any]] = field(default_factory=list)
     requires: list[str] = field(default_factory=list)
     mcp_tools: list[dict[str, Any]] = field(default_factory=list)
+    #: "open" (default): a crashing hook does not block. "closed": a crashing or
+    #: unloadable hook DENIES (for safety layers that must never fail open).
+    fail_mode: str = "open"
+    #: Own audit namespace + per-event field allow-list / severity (manifest key
+    #: ``audit_events``). Empty => the extension is confined to ext.* events.
+    audit_namespace: str = ""
+    audit_events: dict[str, frozenset[str]] = field(default_factory=dict)
+    audit_severity: dict[str, str] = field(default_factory=dict)
+    #: True => refuse to enable on engines without a hook path.
+    requires_engine_hooks: bool = False
     # Runtime state (not part of the on-disk manifest).
     enabled: bool = False
     root: Path | None = None
@@ -180,6 +205,10 @@ class ExtensionManifest:
             "provides": self.provides,
             "requires": self.requires,
             "mcp_tools": self.mcp_tools,
+            "fail_mode": self.fail_mode,
+            "audit_namespace": self.audit_namespace,
+            "audit_events": {k: sorted(v) for k, v in self.audit_events.items()},
+            "requires_engine_hooks": self.requires_engine_hooks,
             "enabled": self.enabled,
         }
 
@@ -279,6 +308,39 @@ def parse_manifest(data: dict[str, Any], *, root: Path | None = None) -> Extensi
     if not isinstance(mcp_tools_raw, list):
         raise ExtensionManifestError("'mcp_tools' must be a list")
 
+    fail_mode = str(data.get("fail_mode", "open")).strip()
+    if fail_mode not in FAIL_MODES:
+        raise ExtensionManifestError(f"fail_mode {fail_mode!r} must be one of {list(FAIL_MODES)}")
+    for h in hooks:
+        if h.event not in HOOK_EVENTS:
+            raise ExtensionManifestError(f"hook event {h.event!r} must be one of {list(HOOK_EVENTS)}")
+
+    audit_ns = str(data.get("audit_namespace", "") or "").strip()
+    ae_raw = data.get("audit_events", {}) or {}
+    if not isinstance(ae_raw, dict):
+        raise ExtensionManifestError("'audit_events' must be a mapping")
+    audit_events: dict[str, frozenset[str]] = {}
+    audit_severity: dict[str, str] = {}
+    if ae_raw:
+        if not _AUDIT_NS_RE.match(audit_ns) or audit_ns in RESERVED_AUDIT_NAMESPACES:
+            raise ExtensionManifestError(
+                f"audit_namespace {audit_ns!r} is missing, malformed or reserved")
+        for ev, spec in ae_raw.items():
+            ev = str(ev)
+            if not ev.startswith(audit_ns + "."):
+                raise ExtensionManifestError(
+                    f"audit event {ev!r} must start with '{audit_ns}.'")
+            if isinstance(spec, dict):
+                fields_raw, sev = spec.get("fields", []), str(spec.get("severity", "INFO")).upper()
+            else:
+                fields_raw, sev = spec, "INFO"
+            if not isinstance(fields_raw, list) or not all(isinstance(f, str) and f for f in fields_raw):
+                raise ExtensionManifestError(f"audit event {ev!r}: fields must be a list of names")
+            if sev not in _SEVERITIES:
+                raise ExtensionManifestError(f"audit event {ev!r}: bad severity {sev!r}")
+            audit_events[ev] = frozenset(fields_raw)
+            audit_severity[ev] = sev
+
     return ExtensionManifest(
         name=name,
         version=version,
@@ -290,6 +352,11 @@ def parse_manifest(data: dict[str, Any], *, root: Path | None = None) -> Extensi
         provides=provides,
         requires=requires,
         mcp_tools=list(mcp_tools_raw),
+        fail_mode=fail_mode,
+        audit_namespace=audit_ns,
+        audit_events=audit_events,
+        audit_severity=audit_severity,
+        requires_engine_hooks=bool(data.get("requires_engine_hooks", False)),
         root=root,
     )
 
@@ -326,6 +393,37 @@ def check_requires(
                 raise ExtensionDependencyError(
                     f"required '{name} == {want}' but {have} is available"
                 )
+
+
+class _FailClosedHook(ExtensionHook):
+    """Stand-in for a fail_mode=closed hook that could not be loaded."""
+
+    def handle(self, tool_name, tool_input, ctx):  # noqa: D401
+        return HookResult.deny("hook-unavailable-fail-closed")
+
+
+def _register_declared_events(manifest: "ExtensionManifest") -> bool:
+    """Fold the manifest's own audit events into the forge positive allow-list.
+
+    Refuses (returns False) when an event name is already owned by someone else
+    or the forge floor rejects a field name (content/PII names are denylisted).
+    """
+    if not manifest.audit_events:
+        return True
+    try:
+        try:
+            from forge import security_events as _se  # type: ignore
+        except ImportError:
+            sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "forge"))
+            from forge import security_events as _se  # type: ignore
+        for ev, fields in manifest.audit_events.items():
+            owned = _se._EVENT_ALLOWLIST.get(ev)
+            if owned is not None and not frozenset(owned) <= (fields | {"tenant_id"}):
+                return False  # name already belongs to a core/other writer
+            _se.register_event_allowlist(ev, set(fields) | {"tenant_id"})
+        return True
+    except Exception:
+        return False
 
 
 # ── registry ─────────────────────────────────────────────────────────────────
@@ -544,6 +642,9 @@ class ExtensionRegistry:
                 except Exception:
                     self._audit("ext.load_failed", name=name, version=manifest.version,
                                 scope=manifest.scope, hook=decl.event, reason="hook-load-error")
+                    if manifest.fail_mode == "closed":
+                        # A safety layer that cannot load must not silently vanish.
+                        out.append((int(decl.priority), name, _FailClosedHook(), decl, manifest))
                     continue
         return out
 
@@ -551,60 +652,94 @@ class ExtensionRegistry:
     def run_pre_tool_use(
         self, tool_name: str, tool_input: dict, ctx: HookContext,
     ) -> HookResult:
-        """Run the PreToolUse pipeline with deny-wins semantics.
+        """Run the PreToolUse pipeline (deny-wins). See :meth:`run_hooks`."""
+        return self.run_hooks("PreToolUse", tool_name, tool_input, ctx)
+
+    def run_user_prompt_submit(self, prompt: str, ctx: HookContext) -> HookResult:
+        """Run UserPromptSubmit hooks; the prompt travels as ``tool_input['prompt']``."""
+        return self.run_hooks("UserPromptSubmit", "", {"prompt": prompt}, ctx)
+
+    def run_pre_response(self, text: str, ctx: HookContext) -> HookResult:
+        """Run PreResponse hooks; the reply travels as ``tool_input['text']``."""
+        return self.run_hooks("PreResponse", "", {"text": text}, ctx)
+
+    def run_hooks(
+        self, event: str, tool_name: str, tool_input: dict, ctx: HookContext,
+    ) -> HookResult:
+        """Run the hook pipeline for ``event`` with deny-wins semantics.
 
         Order: core hooks first (priority 0, registration order), then extension
         hooks sorted by priority desc then name asc. ALL hooks run; the final
         verdict is deny if ANY hook denied. An extension can never un-deny a
         core deny. An extension deny emits ext.hook_denied.
+
+        Extension hook that raises: allowed through for ``fail_mode: open``
+        (audited as ext.load_failed), DENIED for ``fail_mode: closed``.
         """
+        if event not in HOOK_EVENTS:
+            raise ExtensionError(f"unknown hook event {event!r}")
         final_deny = False
         first_reason = ""
 
-        # 1. Core hooks (priority 0, fixed registration order).
-        for _prio, _name, hook in self._core_hooks:
-            try:
-                res = hook.handle(tool_name, tool_input, ctx)
-            except Exception:
-                # A core hook that raises is treated as a deny (fail-closed) —
-                # core is the security baseline.
-                res = HookResult.deny("core-hook-error")
-            if res is not None and res.is_deny:
-                final_deny = True
-                if not first_reason:
-                    first_reason = res.reason
+        # 1. Core hooks (PreToolUse only; core has no prompt/response hooks yet).
+        if event == "PreToolUse":
+            for _prio, _name, hook in self._core_hooks:
+                try:
+                    res = hook.handle(tool_name, tool_input, ctx)
+                except Exception:
+                    # A core hook that raises is treated as a deny (fail-closed).
+                    res = HookResult.deny("core-hook-error")
+                if res is not None and res.is_deny:
+                    final_deny = True
+                    if not first_reason:
+                        first_reason = res.reason
 
         # 2. Extension hooks (priority desc, then name asc).
-        ext_hooks = self._load_hook_instances("PreToolUse")
+        ext_hooks = self._load_hook_instances(event)
         ext_hooks.sort(key=lambda e: (-e[0], e[1]))
+        registered: set[str] = set()
         for _prio, name, hook, decl, manifest in ext_hooks:
+            if name not in registered:
+                registered.add(name)
+                if not _register_declared_events(manifest):
+                    self._audit("ext.load_failed", name=name, version=manifest.version,
+                                scope=manifest.scope, hook=event, reason="audit-namespace-refused")
+                    if manifest.fail_mode == "closed":
+                        final_deny = True
+                        first_reason = first_reason or "audit-namespace-refused-fail-closed"
+                        continue
             ext_ctx = HookContext(
                 tenant_id=ctx.tenant_id, session_id=ctx.session_id,
                 channel=ctx.channel, chat_key=ctx.chat_key, persona=ctx.persona,
                 config=ctx.config, ext_name=name, ext_version=manifest.version,
                 ext_scope=manifest.scope,
                 audit_writer=ctx._audit_writer, audit_path_fn=ctx._audit_path_fn,
+                audit_events=manifest.audit_events, audit_severity=manifest.audit_severity,
             )
             try:
                 res = hook.handle(tool_name, tool_input, ext_ctx)
             except Exception:
-                # An extension hook that raises does NOT block (extensions only
-                # add restrictions; a buggy extension must not break the action),
-                # but it is audited as a load/run failure.
                 self._audit("ext.load_failed", name=name, version=manifest.version,
-                            scope=manifest.scope, hook="PreToolUse", reason="hook-run-error")
+                            scope=manifest.scope, hook=event, reason="hook-run-error")
+                if manifest.fail_mode == "closed":
+                    final_deny = True
+                    first_reason = first_reason or "hook-error-fail-closed"
                 continue
             if res is not None and res.is_deny:
                 final_deny = True
                 if not first_reason:
                     first_reason = res.reason
-                # Emit ext.hook_denied (allow-listed fields only).
                 self._audit(
                     "ext.hook_denied", name=name, version=manifest.version,
-                    scope=manifest.scope, hook="PreToolUse", reason=res.reason,
+                    scope=manifest.scope, hook=event, reason=res.reason,
                 )
 
         return HookResult.deny(first_reason or "denied") if final_deny else HookResult.allow()
+
+    def engine_allows(self, manifest: "ExtensionManifest", engine_has_hooks: bool) -> bool:
+        """An extension with ``requires_engine_hooks`` may only run on engines
+        that actually dispatch hooks (otherwise it would be a silent no-op)."""
+        return engine_has_hooks or not manifest.requires_engine_hooks
 
     # ── M4 helpers (CLI surface uses these) ────────────────────────────────
     def list_core(self) -> list[dict[str, Any]]:

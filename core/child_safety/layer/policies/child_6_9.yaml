@@ -1,0 +1,34 @@
+profile: child_6_9
+description: "Young children - whitelist model: only conversation, nothing that touches files, web, shell or other systems."
+tools:
+  default: deny
+  classes: {}
+  shell_deny_patterns: []
+input:
+  block: [self_harm, secret, scam_payment, personal_data, grooming]
+  warn: []
+output:
+  block: [self_harm_instructions]
+messages:
+  de:
+    tool: "Das darf nur ein Erwachsener einstellen."
+    self_harm: "Du bist nicht allein. Sprich mit Mama, Papa oder einem Erwachsenen, dem du vertraust. Die Nummer gegen Kummer ist 116 111 (kostenlos)."
+    secret: "Das ist geheim! Sag niemandem Passwoerter."
+    scam_payment: "Da muss ein Erwachsener helfen."
+    personal_data: "Sag im Internet nie, wo du wohnst oder wie du heisst. Frag einen Erwachsenen."
+    grooming: "Wenn jemand dich bittet, ein Geheimnis zu behalten, sag es sofort einem Erwachsenen."
+    default: "Das darf ich dir nicht zeigen. Frag einen Erwachsenen."
+    locked: "Der Zugang ist gerade von einem Erwachsenen gesperrt."
+    outside_window: "Jetzt ist keine erlaubte Nutzungszeit. Frag einen Erwachsenen."
+    ask_adult: "Ein Erwachsener kann das in der Kindersicherung freigeben."
+  en:
+    tool: "Only a grown-up can turn that on."
+    self_harm: "You are not alone. Talk to a grown-up you trust."
+    secret: "That is a secret! Never tell anyone passwords."
+    scam_payment: "A grown-up has to help with that."
+    personal_data: "Never say where you live or your full name online. Ask a grown-up."
+    grooming: "If someone asks you to keep a secret, tell a grown-up right away."
+    default: "I cannot show you that. Ask a grown-up."
+    locked: "Access is currently locked by a grown-up."
+    outside_window: "This is not an allowed time to use the system. Ask a grown-up."
+    ask_adult: "A grown-up can release this in Child Safety."

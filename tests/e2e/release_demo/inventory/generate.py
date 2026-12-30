@@ -126,6 +126,7 @@ ROLE_TAB_FILES: dict[str, str] = {
     "src/components/chat/ChatContextSidebar.tsx": "parsed: MODES",
     "src/pages/tasks/graph-view.tsx": "ignored: the tabs are the tenant's initiatives at runtime (data), not a declared set",
     "src/pages/memory.tsx": "ignored: the tablist is a filter over one list (local state, no ?tab= deep link), not separate views",
+    "src/pages/child-safety.tsx": "ignored: parent-area sections (Access/Schedule/Requests/Settings) behind the parent password, local state, no ?tab= deep link",
 }
 
 _STR = r"['\"][A-Za-z0-9_ -]+['\"]"

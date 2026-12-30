@@ -31,6 +31,16 @@
             "timeout": 3
           }
         ]
+      },
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/with_python.sh\" --fail-closed ext_gate.py",
+            "timeout": 3
+          }
+        ]
       }
     ],
     "PostToolUse": [
@@ -83,6 +93,17 @@
           {
             "type": "command",
             "command": "bash \"${CLAUDE_PLUGIN_ROOT}/scripts/autoupdate.sh\" --async",
+            "timeout": 3
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/with_python.sh\" --fail-closed ext_gate.py",
             "timeout": 3
           }
         ]

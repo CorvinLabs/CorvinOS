@@ -318,6 +318,10 @@ export const DocumentsPage = React.lazy(() =>
   import("@/pages/documents").then((m) => ({ default: m.DocumentsPage }))
 );
 
+// Sidebar page of the Marketplace plugin `child_safety`.
+export const ChildSafetyPage = React.lazy(() =>
+  import("@/pages/child-safety").then((m) => ({ default: m.ChildSafetyPage })),
+);
 // Sidebar page of the Marketplace plugin `slides`.
 export const SlidesPage = React.lazy(() =>
   import("@/pages/slides").then((m) => ({ default: m.SlidesPage }))

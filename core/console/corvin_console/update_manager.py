@@ -641,20 +641,141 @@ class UpdateManager:
 
 AUTO_START_DELAY_S = 60.0
 
+# Session guard for the AUTOMATIC update (a manual update is the operator's own call).
+# The updater stops every console on the machine and stashes uncommitted work in the
+# checkout. On 2026-12-29 an isolated test console (empty CORVIN_HOME, so the operator's
+# "auto_update: false" was not visible to it) auto-updated the real checkout in the middle
+# of a working session: 13 console processes stopped, the IDE windows died, and the
+# session's edits ended up in a stash that the updater could not re-apply. An automatic
+# update therefore waits until no session is working and never touches local changes.
+AUTO_UPDATE_IDLE_S = 30 * 60.0       # no chat/agent activity for this long = sessions ended
+AUTO_UPDATE_POLL_S = 5 * 60.0        # re-check while deferred
+_ACTIVITY_MAX_FILES = 5000           # bound on files stat()ed per check (loop-health rule)
 
-async def auto_update_on_start(tenant_id: str, *, enabled: bool, delay_s: float = AUTO_START_DELAY_S) -> str:
-    """After a start, update when origin/main has commits this checkout lacks.
+
+def _home_is_isolated(home: Path | None = None) -> bool:
+    """A CORVIN_HOME under the system temp directory is a test / fresh-install sandbox.
+
+    Such a console does not see the operator's settings (its HOME is redirected too), and
+    it must never update the shared checkout that the operator's real console runs from."""
+    raw = str(home) if home is not None else os.environ.get("CORVIN_HOME", "")
+    if not raw:
+        return False
+    try:
+        h = Path(raw).resolve()
+        tmp = Path(tempfile.gettempdir()).resolve()
+    except (OSError, RuntimeError):
+        return False
+    return h == tmp or tmp in h.parents
+
+
+def _activity_roots(src: Path | None) -> list[tuple[Path, str, int]]:
+    """(directory, glob, depth) whose files are written while a session works.
+
+    Every CorvinOS home that can share this checkout (this process's CORVIN_HOME, the
+    default ``~/.corvin`` and the checkout's own ``.corvin``) and Claude Code's transcripts,
+    which every running agent turn appends to - also turns of an interactive session."""
+    homes: list[Path] = []
+    for raw in (os.environ.get("CORVIN_HOME"), str(Path.home() / ".corvin"),
+                str(src / ".corvin") if src else None):
+        if raw:
+            p = Path(raw)
+            if p not in homes:
+                homes.append(p)
+    roots: list[tuple[Path, str, int]] = []
+    for h in homes:
+        # Glob patterns, not composed paths: these are other homes' files that only have to be
+        # STAT-ed for their mtime, so the tenant resolver (which names one tenant of THIS home) is
+        # the wrong tool, and path_composition_guard rightly forbids hand-building the layout.
+        roots.append((h, "tenants/*/global/web_chat/sessions/*", 0))
+        roots.append((h, "tenants/*/session_ledger/*/*/*", 0))
+    roots.append((Path.home() / ".claude" / "projects", "*/*.jsonl", 0))
+    return roots
+
+
+def last_session_activity(src: Path | None) -> float | None:
+    """Newest mtime of a session file in any activity root, or None when there is none.
+
+    Bounded (``_ACTIVITY_MAX_FILES``) and stat-only; call it off the event loop."""
+    newest: float | None = None
+    seen = 0
+    for base, pattern, _ in _activity_roots(src):
+        try:
+            if not base.is_dir():
+                continue
+            for f in base.glob(pattern):
+                seen += 1
+                if seen > _ACTIVITY_MAX_FILES:
+                    return newest
+                try:
+                    m = f.stat().st_mtime
+                except OSError:
+                    continue
+                if newest is None or m > newest:
+                    newest = m
+        except OSError:
+            continue
+    return newest
+
+
+def _tree_has_local_changes(src: Path) -> bool:
+    """Uncommitted changes to tracked files. Unknown (git failed) counts as changes."""
+    try:
+        r = _git(src, "status", "--porcelain", "--untracked-files=no")
+    except (OSError, subprocess.SubprocessError):
+        return True
+    return r.returncode != 0 or bool(r.stdout.strip())
+
+
+def auto_update_blocker(src: Path, *, now: float | None = None,
+                        idle_s: float = AUTO_UPDATE_IDLE_S) -> str | None:
+    """Why an AUTOMATIC update must not run now, or None when it may.
+
+    isolated-home: this console is a sandbox and never updates the shared checkout.
+    local-changes: the checkout holds uncommitted work; the updater would stash it.
+    session-active: a chat or agent session wrote within ``idle_s``."""
+    if _home_is_isolated():
+        return "isolated-home"
+    if _tree_has_local_changes(src):
+        return "local-changes"
+    last = last_session_activity(src)
+    if last is not None and (now if now is not None else time.time()) - last < idle_s:
+        return "session-active"
+    return None
+
+
+def _audit_deferred(tenant_id: str, reason: str) -> None:
+    try:
+        from . import audit as console_audit
+        # Same record shape as the other update actions (settings.update_*), the reason
+        # is a closed vocabulary (local-changes | session-active), never free text.
+        console_audit.action_performed(tenant_id=tenant_id, sid_fingerprint="auto-update",
+                                       action="settings.update_deferred",
+                                       target_kind="system_update", target_id=reason)
+    except Exception:  # noqa: BLE001 - the audit write never decides whether to update
+        logger.debug("auto-update: deferral not audited", exc_info=True)
+
+
+async def auto_update_on_start(tenant_id: str, *, enabled: bool, delay_s: float = AUTO_START_DELAY_S,
+                               poll_s: float = AUTO_UPDATE_POLL_S, is_enabled: Any = None) -> str:
+    """After a start, update when origin/main has commits this checkout lacks - but only
+    once every session has ended (``auto_update_blocker``).
 
     Returns what it did (also logged): disabled | no-updater | up-to-date | already-tried |
-    check-failed | busy | started. The same remote commit is attempted ONCE: the updater
-    restarts this process, and a failed update (rolled back) leaves HEAD behind, so without
-    the marker every restart would re-run it."""
+    check-failed | busy | isolated-home | started. While a session works or the checkout holds
+    local changes the update waits (re-checking every ``poll_s``) instead of interrupting it;
+    switching auto-update off while it waits ends the wait ("disabled"). The same remote commit
+    is attempted ONCE: the updater restarts this process, and a failed update (rolled back)
+    leaves HEAD behind, so without the marker every restart would re-run it."""
     if not enabled:
         return "disabled"
     try:
-        find_source_tree()
+        src = find_source_tree()
     except UpdateNotAllowedError:
         return "no-updater"
+    if _home_is_isolated():
+        logger.info("auto-update: this console runs from a sandbox home - never updating the shared checkout")
+        return "isolated-home"
     await asyncio.sleep(delay_s)
     mgr = UpdateManager(tenant_id)
     res = await mgr.check_update()
@@ -667,6 +788,23 @@ async def auto_update_on_start(tenant_id: str, *, enabled: bool, delay_s: float 
     if st.get("last_auto_target") == res.remote_sha:
         logger.warning("auto-update: origin/main %s was already attempted - not retrying", res.remote_sha)
         return "already-tried"
+    announced: str | None = None
+    while True:
+        reason = await asyncio.to_thread(auto_update_blocker, src)
+        if reason is None:
+            break
+        if reason == "isolated-home":
+            return reason
+        if reason != announced:
+            logger.info("auto-update: %d commit(s) behind, deferred (%s) - updating once sessions have ended",
+                        res.behind, reason)
+            _audit_deferred(tenant_id, reason)
+            announced = reason
+        await asyncio.sleep(poll_s)
+        still = is_enabled() if callable(is_enabled) else True
+        if not still:
+            logger.info("auto-update: switched off while deferred - not updating")
+            return "disabled"
     try:
         logger.info("auto-update: %d commit(s) behind origin/main (%s -> %s) - updating",
                     res.behind, res.local_sha, res.remote_sha)
@@ -706,7 +844,8 @@ def schedule_auto_update(tenant_id: str | None = None) -> None:
 
         async def _run() -> None:
             try:
-                logger.info("auto-update on start: %s", await auto_update_on_start(tid, enabled=_read_auto_update()))
+                logger.info("auto-update on start: %s", await auto_update_on_start(
+                    tid, enabled=_read_auto_update(), is_enabled=_read_auto_update))
             except Exception as exc:  # noqa: BLE001 - never affects startup
                 logger.warning("auto-update on start failed: %s", exc)
 

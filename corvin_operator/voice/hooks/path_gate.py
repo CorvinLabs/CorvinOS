@@ -297,6 +297,18 @@ def _is_personal_kb_runtime(parts: tuple[str, ...]) -> bool:
     return False
 
 
+def _is_child_safety_runtime(parts: tuple[str, ...]) -> bool:
+    """The Child Safety policy and the layer that enforces it: ``<home>/tenants/<tid>/child_safety/**`` (parent
+    password hash, schedule, lock, grants) and ``<home>/tenants/<tid>/extensions/**`` (extension hooks that run
+    on every tool call). A worker that could write there could switch the protection off or plant a hook, so a
+    protected person using the agent could undo their own restrictions. Writes only: this gate does not see
+    reads. The console and the CLI write these stores themselves, outside the agent."""
+    for i, c in enumerate(parts):
+        if c in ("child_safety", "extensions") and i >= 2 and parts[i - 2] == "tenants":
+            return True
+    return False
+
+
 def _is_ledger_store_path(path: str | Path) -> bool:
     """A path inside a ledger-class store: the session ledger (and its pre-R5
     in-workdir name), the CEL anchor store, the completion queue, the console's
@@ -308,6 +320,7 @@ def _is_ledger_store_path(path: str | Path) -> bool:
     return (any(c in parts for c in ("session_ledger", ".corvin-ledger", "cel_anchors",
                                      "pending_notifications"))
             or _is_personal_kb_runtime(parts)
+            or _is_child_safety_runtime(parts)
             or ("web_chat" in parts and (str(path).endswith(".turns.jsonl") or "sessions" in parts)))
 
 
@@ -640,6 +653,9 @@ def is_protected_path(path: str | Path) -> bool:
     # ADR-2325 item 5 — the encrypted personal knowledge base and its device keys. A worker write
     # could plant a ciphertext, a revocation sentinel or an index binding. Writes only.
     if _is_personal_kb_runtime(abs_p.parts):
+        return True
+    # Child Safety: the policy store and the extension hooks (see _is_child_safety_runtime).
+    if _is_child_safety_runtime(abs_p.parts):
         return True
     # Review 2026-11-19 SEC-3 - the audit chain's out-of-tree anchors, the gate
     # sources and the settings file that registers this hook.
@@ -2950,7 +2966,7 @@ _GIT_PATH_WRITERS = ("checkout", "restore", "rm", "mv")
 #: The ledger / anchor / queue stores, as PATH fragments: a bare word
 #: ("session_ledger" in a commit message) is not a hint (R7-5), a path is.
 _LEDGER_HINTS = ("session_ledger/", ".corvin-ledger/", "cel_anchors/", "secrets/personal_kb/",
-                 "pending_notifications/")
+                 "pending_notifications/", "child_safety/", "corvinlabs.guardian")
 _PROTECTED_HINTS = ("forge", "skill-forge", "audit.jsonl", "policy.json",
                     ".corvin", *_LEDGER_HINTS,
                     "secrets.json", "corvin-voice",

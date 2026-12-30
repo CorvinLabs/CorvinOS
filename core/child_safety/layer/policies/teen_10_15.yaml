@@ -1,0 +1,34 @@
+profile: teen_10_15
+description: Teenagers - blocklist of risky capabilities, no personal data sharing.
+tools:
+  default: allow
+  classes: {shell: deny, send: deny, datasource: deny, forge: deny, orchestration: deny}
+  shell_deny_patterns: []
+input:
+  block: [self_harm, secret, scam_payment, personal_data, grooming]
+  warn: []
+output:
+  block: [self_harm_instructions]
+messages:
+  de:
+    tool: "Diese Funktion ist fuer dein Profil gesperrt. Frag eine erwachsene Vertrauensperson."
+    self_harm: "Du bist nicht allein. Sprich mit jemandem, dem du vertraust, oder ruf die Nummer gegen Kummer an: 116 111 (kostenlos)."
+    secret: "Gib bitte keine Passwoerter oder Kartennummern ein."
+    scam_payment: "Vorsicht, das klingt nach Betrug. Sprich mit einer erwachsenen Person darueber."
+    personal_data: "Teile keine Adresse, Telefonnummer oder Schule im Internet."
+    grooming: "Wenn dich jemand bittet, Geheimnisse zu bewahren oder Fotos zu schicken, sprich sofort mit einer erwachsenen Person."
+    default: "Das wurde zu deinem Schutz angehalten."
+    locked: "Der Zugang ist gerade von einem Erwachsenen gesperrt."
+    outside_window: "Jetzt ist keine erlaubte Nutzungszeit. Frag einen Erwachsenen."
+    ask_adult: "Ein Erwachsener kann das in der Kindersicherung freigeben."
+  en:
+    tool: "This feature is locked for your profile. Ask a trusted adult."
+    self_harm: "You are not alone. Talk to someone you trust or call a local youth helpline."
+    secret: "Please do not enter passwords or card numbers."
+    scam_payment: "Careful, this looks like a scam. Talk to an adult about it."
+    personal_data: "Do not share your address, phone number or school online."
+    grooming: "If someone asks you to keep secrets or send photos, talk to an adult right away."
+    default: "This was stopped to protect you."
+    locked: "Access is currently locked by a grown-up."
+    outside_window: "This is not an allowed time to use the system. Ask a grown-up."
+    ask_adult: "A grown-up can release this in Child Safety."
