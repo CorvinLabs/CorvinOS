@@ -684,9 +684,11 @@ def _activity_roots(src: Path | None) -> list[tuple[Path, str, int]]:
                 homes.append(p)
     roots: list[tuple[Path, str, int]] = []
     for h in homes:
-        tenants = h / "tenants"
-        roots.append((tenants, "*/global/web_chat/sessions/*", 0))
-        roots.append((tenants, "*/session_ledger/*/*/*", 0))
+        # Glob patterns, not composed paths: these are other homes' files that only have to be
+        # STAT-ed for their mtime, so the tenant resolver (which names one tenant of THIS home) is
+        # the wrong tool, and path_composition_guard rightly forbids hand-building the layout.
+        roots.append((h, "tenants/*/global/web_chat/sessions/*", 0))
+        roots.append((h, "tenants/*/session_ledger/*/*/*", 0))
     roots.append((Path.home() / ".claude" / "projects", "*/*.jsonl", 0))
     return roots
 
