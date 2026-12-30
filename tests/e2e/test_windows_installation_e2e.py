@@ -754,7 +754,7 @@ class TestFullWindowsInstallToConsoleBoot:
             env=env,
             capture_output=True,
             text=True,
-            timeout=10,
+            timeout=90,  # building the console app imports ~120 route modules: about 10 s on a Windows runner, more on a cold disk
         )
         assert (
             result.returncode == 0
