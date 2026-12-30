@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [1.0.0] — 2026-12-31
+
+The first stable release. The repository counted up to 2.0.0 while it was developed, but no 2.0.0 was ever published: the last
+version on PyPI is 0.11.2, so `pip install -U corvinos` moves forward to 1.0.0. A checkout updates by commit and shows 1.0.0
+after its next update; nothing is lost and no data is migrated. The entry "1.0.0 — 2026-09-10" below was the release candidate.
+
 ### Fixed — review before the 1.0.0 release (2026-12-30)
 - **The console stays responsive with many plugins.** The sidebar read the whole plugin registry once per plugin on every poll (2.3 s with 48 plugins, measured); it is read once, off the event loop.
 - **Pinning a model in a chat that runs on Codex or OpenCode no longer hands that engine a Claude model.**
