@@ -1,5 +1,6 @@
 /** Pure helpers of the Child Safety page (kept out of the component so they are unit-tested). */
 import type { Access, Day, Schedule } from "./api/child-safety";
+import { TEXT, type Lang } from "./child-safety-text";
 
 export const DAYS: Day[] = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
 export const DAY_LABEL: Record<Day, string> = {
@@ -22,60 +23,59 @@ export function toMinutes(hhmm: string): number | null {
 }
 
 /** The first problem in a schedule, or null. Mirrors the server (`core/child_safety/state.py`), which is the authority. */
-export function scheduleProblem(s: Schedule): string | null {
+export function scheduleProblem(s: Schedule, lang: Lang = "en"): string | null {
+  const T = TEXT[lang];
   for (const day of DAYS) {
+    const dl = T.days[day];
     const wins = s[day] ?? [];
-    if (wins.length > MAX_WINDOWS) return `${DAY_LABEL[day]}: at most ${MAX_WINDOWS} windows`;
+    if (wins.length > MAX_WINDOWS) return T.sched.atMost(dl, MAX_WINDOWS);
     const spans: [number, number][] = [];
     for (const [a, b] of wins) {
       const x = toMinutes(a);
       const y = toMinutes(b);
-      if (x === null || y === null) return `${DAY_LABEL[day]}: enter times as HH:MM`;
-      if (x >= y) return `${DAY_LABEL[day]}: the start must be before the end`;
+      if (x === null || y === null) return T.sched.hhmm(dl);
+      if (x >= y) return T.sched.order(dl);
       spans.push([x, y]);
     }
     spans.sort((p, q) => p[0] - q[0]);
     for (let i = 1; i < spans.length; i++) {
-      if (spans[i][0] < spans[i - 1][1]) return `${DAY_LABEL[day]}: windows overlap`;
+      if (spans[i][0] < spans[i - 1][1]) return T.sched.overlap(dl);
     }
   }
   return null;
 }
 
-export function passwordProblem(pw: string, confirm?: string): string | null {
-  if (pw.length < MIN_PASSWORD) return `At least ${MIN_PASSWORD} characters`;
-  if (new Set(pw).size < 4) return "Too simple";
-  if (confirm !== undefined && pw !== confirm) return "The passwords do not match";
+export function passwordProblem(pw: string, confirm?: string, lang: Lang = "en"): string | null {
+  const T = TEXT[lang].pw;
+  if (pw.length < MIN_PASSWORD) return T.short(MIN_PASSWORD);
+  if (new Set(pw).size < 4) return T.simple;
+  if (confirm !== undefined && pw !== confirm) return T.mismatch;
   return null;
 }
 
-export function accessText(a: Access): string {
+export function accessText(a: Access, lang: Lang = "en"): string {
+  const T = TEXT[lang].access;
   const until = a.until ? new Date(a.until * 1000).toLocaleString() : null;
   switch (a.reason) {
-    case "protection_off": return "Protection is off";
-    case "parent_unlocked": return `Open - released by a parent${until ? ` until ${until}` : ""}`;
-    case "parent_locked": return `Locked by a parent${until ? ` until ${until}` : " until a parent unlocks"}`;
-    case "in_window": return "Open - inside the allowed time";
-    case "outside_window": return "Closed - outside the allowed time";
-    default: return a.allowed ? "Open - no time limits set" : "Closed";
+    case "protection_off": return T.protection_off;
+    case "parent_unlocked": return T.parentUnlocked(until ?? "");
+    case "parent_locked": return T.parentLocked(until ?? "");
+    case "in_window": return T.in_window;
+    case "outside_window": return T.outside_window;
+    default: return a.allowed ? T.open_default : T.closed_default;
   }
 }
 
-export function countdown(seconds: number): string {
-  if (seconds <= 0) return "0 s";
+export function countdown(seconds: number, lang: Lang = "en"): string {
+  const T = TEXT[lang];
+  if (seconds <= 0) return `0 ${T.secShort}`;
   const m = Math.floor(seconds / 60);
   const s = seconds % 60;
-  return m > 0 ? `${m} min ${s} s` : `${s} s`;
+  return m > 0 ? `${m} ${T.minShort} ${s} ${T.secShort}` : `${s} ${T.secShort}`;
 }
 
-export function targetLabel(kind: string, target: string): string {
-  const names: Record<string, string> = {
-    web: "Internet and browser", shell: "Commands (shell)", fs_write: "Writing files", forge: "Creating tools",
-    send: "Sending messages to other systems", datasource: "Databases", orchestration: "Automated workflows",
-    other: "Other tools", personal_data: "Sharing personal data", secret: "Passwords and card numbers",
-    scam_payment: "Payment requests", access: "Usage time",
-  };
-  return names[target] ?? `${kind}: ${target}`;
+export function targetLabel(kind: string, target: string, lang: Lang = "en"): string {
+  return TEXT[lang].target[target] ?? `${kind}: ${target}`;
 }
 
 /** Copy a schedule's windows from one day to the given others. */

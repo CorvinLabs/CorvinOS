@@ -7,7 +7,7 @@
  */
 import * as React from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Clock, Loader2, Lock, LockOpen, ShieldCheck } from "lucide-react";
+import { Clock, Eye, EyeOff, Loader2, Lock, LockOpen, ShieldCheck } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -16,15 +16,40 @@ import { Switch } from "@/components/ui/switch";
 import { useAuth } from "@/lib/auth";
 import * as cs from "@/lib/api/child-safety";
 import {
-  DAYS, DAY_LABEL, MAX_WINDOWS, accessText, copyDay, countdown, passwordProblem, scheduleProblem, targetLabel,
+  DAYS, MAX_WINDOWS, accessText, copyDay, countdown, passwordProblem, scheduleProblem, targetLabel,
 } from "@/lib/child-safety";
+import { TEXT, hasChild, passwordAttrs, useLang, type Lang, type Text } from "@/lib/child-safety-text";
 import { cn } from "@/lib/utils";
 
-const PROFILE_TEXT: Record<cs.Profile, { name: string; text: string }> = {
-  child_6_9: { name: "Young child (6-9)", text: "Conversation only. Files, internet, commands and other systems are blocked unless you release them." },
-  teen_10_15: { name: "Teenager (10-15)", text: "Most things work. Commands, sending to other systems, databases and automations are blocked; personal data and risky contacts are filtered." },
-  novice: { name: "Beginner / adult", text: "Everything works. Destructive commands, passwords in chat and payment scams are stopped." },
-};
+const PROFILES: cs.Profile[] = ["child_6_9", "teen_10_15", "novice"];
+const L = React.createContext<{ t: Text; lang: Lang }>({ t: TEXT.en, lang: "en" });
+const useT = () => React.useContext(L);
+
+/**
+ * A parent-password input. With a child among the protected people the field asks every password manager to stay
+ * out and never offers "show password"; with adults only, saving and showing it is useful and allowed. `profile` is
+ * the profile in force (or being chosen), so the rule follows the household when a child is added later.
+ */
+function PasswordField(props: {
+  value: string; onChange: (v: string) => void; label: string; profile: cs.Profile; purpose: "new" | "current";
+  placeholder?: string;
+}) {
+  const { t } = useT();
+  const [shown, setShown] = React.useState(false);
+  const child = hasChild(props.profile);
+  const reveal = !child && shown;
+  return (
+    <div className="flex items-center gap-1">
+      <Input type={reveal ? "text" : "password"} value={props.value} placeholder={props.placeholder}
+        onChange={(e) => props.onChange(e.target.value)} aria-label={props.label} {...passwordAttrs(props.profile, props.purpose)} />
+      {!child && (
+        <Button type="button" size="sm" variant="ghost" aria-label={shown ? t.hide : t.show} onClick={() => setShown((v) => !v)}>
+          {shown ? <EyeOff className="h-4 w-4" aria-hidden /> : <Eye className="h-4 w-4" aria-hidden />}
+        </Button>
+      )}
+    </div>
+  );
+}
 const label = "text-xs font-medium text-muted-foreground";
 const field = "rounded-md border border-border bg-card px-2 py-1 text-sm";
 
@@ -45,6 +70,8 @@ export function ChildSafetyPage() {
   const { session } = useAuth();
   const csrf = session?.csrf_token ?? "";
   const qc = useQueryClient();
+  const [lang, setLang] = useLang();
+  const t = TEXT[lang];
   const [token, setToken] = React.useState<string | null>(null);
   const [recovery, setRecovery] = React.useState<string | null>(null);   // shown once, until acknowledged
   const status = useQuery({ queryKey: ["child-safety", "status"], queryFn: cs.getStatus, refetchInterval: 15_000 });
@@ -54,22 +81,25 @@ export function ChildSafetyPage() {
     if (/parent login required/i.test(msg(e))) setToken(null);
   }, []);
 
-  if (status.isLoading) return <div className="p-6"><Loader2 className="h-5 w-5 animate-spin" aria-label="Loading" /></div>;
+  if (status.isLoading) return <div className="p-6"><Loader2 className="h-5 w-5 animate-spin" aria-label={t.loading} /></div>;
   if (status.isError || !status.data) {
-    return <div className="p-6"><Notice kind="error">Could not load Child Safety: {msg(status.error)}</Notice></div>;
+    return <div className="p-6"><Notice kind="error">{t.loadError(msg(status.error))}</Notice></div>;
   }
   const st = status.data;
 
   return (
+    <L.Provider value={{ t, lang }}>
     <div className="mx-auto flex max-w-3xl flex-col gap-4 p-4 md:p-6" data-testid="child-safety-page">
       <header className="flex items-center gap-3">
         <ShieldCheck className="h-6 w-6 text-accent" aria-hidden />
         <h1 className="text-xl font-semibold">Child Safety</h1>
         {st.configured && (
           <Badge variant={st.access.allowed ? "ok" : "danger"} data-testid="access-badge">
-            {st.access.allowed ? "Open" : "Closed"}
+            {st.access.allowed ? t.open : t.closed}
           </Badge>
         )}
+        <Button size="sm" variant="ghost" className="ml-auto" lang={lang === "en" ? "de" : "en"}
+          onClick={() => setLang(lang === "en" ? "de" : "en")} data-testid="lang-toggle">{t.toggle}</Button>
       </header>
 
       {recovery && <RecoveryNotice code={recovery} onDone={() => setRecovery(null)} />}
@@ -84,51 +114,53 @@ export function ChildSafetyPage() {
               onLogout={() => { void cs.logout(token, csrf).catch(() => undefined); setToken(null); }}
               onRecovered={(r) => { setToken(r.parent_token); setRecovery(r.recovery_code); }} />
           ) : (
-            <ParentLogin csrf={csrf} locked={st.login_locked_s} onToken={(t) => { setToken(t); refresh(); }}
+            <ParentLogin csrf={csrf} locked={st.login_locked_s} profile={st.profile} onToken={(t) => { setToken(t); refresh(); }}
               onRecovered={(r) => { setToken(r.parent_token); setRecovery(r.recovery_code); refresh(); }} />
           )}
         </>
       )}
     </div>
+    </L.Provider>
   );
 }
 
 function RecoveryNotice({ code, onDone }: { code: string; onDone: () => void }) {
+  const { t } = useT();
   const [ack, setAck] = React.useState(false);
   return (
     <Card className="border-amber-500/50 p-4" data-testid="recovery-notice">
-      <h2 className="mb-1 font-medium">Your recovery code - shown only once</h2>
+      <h2 className="mb-1 font-medium">{t.recoveryTitle}</h2>
       <p className="mb-2 text-sm text-muted-foreground">
-        If you forget the parent password, this code is the only way to reset it. Write it down and keep it away
-        from the child.
+        {t.recoveryBody}
       </p>
       <code className="mb-3 block select-all rounded bg-muted px-3 py-2 text-lg tracking-widest">{code}</code>
       <label className="mb-3 flex items-center gap-2 text-sm">
         <input type="checkbox" checked={ack} onChange={(e) => setAck(e.target.checked)} />
-        I have saved the recovery code
+        {t.recoveryAck}
       </label>
-      <Button size="sm" disabled={!ack} onClick={onDone}>Continue</Button>
+      <Button size="sm" disabled={!ack} onClick={onDone}>{t.continue}</Button>
     </Card>
   );
 }
 
 function StatusCard({ st }: { st: cs.Status }) {
+  const { t, lang } = useT();
   return (
     <Card className="p-4" data-testid="status-card">
       <div className="flex flex-wrap items-center gap-2">
         {st.access.allowed ? <LockOpen className="h-5 w-5" aria-hidden /> : <Lock className="h-5 w-5" aria-hidden />}
-        <span className="font-medium" data-testid="access-text">{accessText(st.access)}</span>
+        <span className="font-medium" data-testid="access-text">{accessText(st.access, lang)}</span>
       </div>
       <p className="mt-1 text-sm text-muted-foreground">
-        Profile: {PROFILE_TEXT[st.profile].name}. {st.enabled ? "" : "Protection is switched off."}
+        {t.profileLabel(t.profile[st.profile].name)} {st.enabled ? "" : t.protectionOff}
       </p>
       {st.enabled && DAYS.some((d) => st.schedule[d].length > 0) && (
         <ul className="mt-3 grid gap-1 text-sm sm:grid-cols-2">
           {DAYS.map((d) => (
             <li key={d} className="flex justify-between gap-2 border-b border-border/50 py-0.5">
-              <span>{DAY_LABEL[d]}</span>
+              <span>{t.days[d]}</span>
               <span className="text-muted-foreground">
-                {st.schedule[d].length ? st.schedule[d].map(([a, b]) => `${a}-${b}`).join(", ") : "closed"}
+                {st.schedule[d].length ? st.schedule[d].map(([a, b]) => `${a}-${b}`).join(", ") : t.closedLower}
               </span>
             </li>
           ))}
@@ -141,44 +173,44 @@ function StatusCard({ st }: { st: cs.Status }) {
 function Setup({ csrf, onDone }: { csrf: string; onDone: (r: { recovery_code: string; parent_token: string }) => void }) {
   const [pw, setPw] = React.useState("");
   const [pw2, setPw2] = React.useState("");
+  const { t, lang } = useT();
   const [profile, setProfile] = React.useState<cs.Profile>("child_6_9");
-  const problem = passwordProblem(pw, pw2);
+  const problem = passwordProblem(pw, pw2, lang);
   const m = useMutation({ mutationFn: () => cs.setup(pw, profile, csrf), onSuccess: onDone });
   return (
     <Card className="flex flex-col gap-3 p-4" data-testid="setup-card">
-      <h2 className="font-medium">Set up protection</h2>
-      <Notice kind="info">
-        Set this up yourself before you hand the device over: whoever completes this step is the parent. The
-        password stays on this machine and is stored only as a salted hash.
-      </Notice>
+      <h2 className="font-medium">{t.setupTitle}</h2>
+      <Notice kind="info">{t.setupInfo}</Notice>
       <div className="grid gap-1">
-        <span className={label}>Profile</span>
-        {(Object.keys(PROFILE_TEXT) as cs.Profile[]).map((p) => (
+        <span className={label}>{t.profileWord}</span>
+        {PROFILES.map((p) => (
           <label key={p} className="flex items-start gap-2 text-sm">
             <input type="radio" name="profile" checked={profile === p} onChange={() => setProfile(p)} className="mt-1" />
-            <span><b>{PROFILE_TEXT[p].name}</b> - {PROFILE_TEXT[p].text}</span>
+            <span><b>{t.profile[p].name}</b> - {t.profile[p].text}</span>
           </label>
         ))}
       </div>
-      <label className="grid gap-1"><span className={label}>Parent password</span>
-        <Input type="password" autoComplete="new-password" value={pw} onChange={(e) => setPw(e.target.value)} aria-label="Parent password" />
+      <Notice kind="info"><span data-testid="pm-hint">{hasChild(profile) ? t.pmChild : t.pmAdult}</span></Notice>
+      <label className="grid gap-1"><span className={label}>{t.parentPassword}</span>
+        <PasswordField value={pw} onChange={setPw} label={t.parentPassword} profile={profile} purpose="new" />
       </label>
-      <label className="grid gap-1"><span className={label}>Repeat password</span>
-        <Input type="password" autoComplete="new-password" value={pw2} onChange={(e) => setPw2(e.target.value)} aria-label="Repeat password" />
+      <label className="grid gap-1"><span className={label}>{t.repeatPassword}</span>
+        <PasswordField value={pw2} onChange={setPw2} label={t.repeatPassword} profile={profile} purpose="new" />
       </label>
       {pw !== "" && problem && <Notice kind="error">{problem}</Notice>}
       {m.isError && <Notice kind="error">{msg(m.error)}</Notice>}
       <Button disabled={problem !== null || m.isPending} onClick={() => m.mutate()}>
-        {m.isPending && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}Turn on protection
+        {m.isPending && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}{t.turnOn}
       </Button>
     </Card>
   );
 }
 
 function ParentLogin(props: {
-  csrf: string; locked: number; onToken: (t: string) => void;
+  csrf: string; locked: number; profile: cs.Profile; onToken: (t: string) => void;
   onRecovered: (r: { recovery_code: string; parent_token: string }) => void;
 }) {
+  const { t, lang } = useT();
   const [pw, setPw] = React.useState("");
   const [forgot, setForgot] = React.useState(false);
   const [code, setCode] = React.useState("");
@@ -192,35 +224,36 @@ function ParentLogin(props: {
   }, [wait > 0]); // eslint-disable-line react-hooks/exhaustive-deps
   const login = useMutation({ mutationFn: () => cs.login(pw, props.csrf), onSuccess: (r) => props.onToken(r.parent_token) });
   const rec = useMutation({ mutationFn: () => cs.recover(code, np, props.csrf), onSuccess: props.onRecovered });
-  const npProblem = passwordProblem(np);
+  const npProblem = passwordProblem(np, undefined, lang);
   return (
     <Card className="flex flex-col gap-3 p-4" data-testid="parent-login">
-      <h2 className="font-medium">Parent area</h2>
-      {wait > 0 && <Notice kind="error">Too many attempts. Try again in {countdown(wait)}.</Notice>}
+      <h2 className="font-medium">{t.parentArea}</h2>
+      {wait > 0 && <Notice kind="error">{t.tooMany(countdown(wait, lang))}</Notice>}
+      {hasChild(props.profile) && <Notice kind="info"><span data-testid="pm-hint">{t.pmChild}</span></Notice>}
       {!forgot ? (
         <form className="flex flex-col gap-3" onSubmit={(e) => { e.preventDefault(); if (pw && wait <= 0) login.mutate(); }}>
-          <label className="grid gap-1"><span className={label}>Parent password</span>
-            <Input type="password" autoComplete="current-password" value={pw} onChange={(e) => setPw(e.target.value)} aria-label="Parent password" />
+          <label className="grid gap-1"><span className={label}>{t.parentPassword}</span>
+            <PasswordField value={pw} onChange={setPw} label={t.parentPassword} profile={props.profile} purpose="current" />
           </label>
           {login.isError && <Notice kind="error">{msg(login.error)}</Notice>}
           <div className="flex gap-2">
-            <Button type="submit" disabled={!pw || wait > 0 || login.isPending}>Log in</Button>
-            <Button type="button" variant="ghost" onClick={() => setForgot(true)}>Forgot password</Button>
+            <Button type="submit" disabled={!pw || wait > 0 || login.isPending}>{t.logIn}</Button>
+            <Button type="button" variant="ghost" onClick={() => setForgot(true)}>{t.forgot}</Button>
           </div>
         </form>
       ) : (
         <form className="flex flex-col gap-3" onSubmit={(e) => { e.preventDefault(); if (!npProblem && code && wait <= 0) rec.mutate(); }}>
-          <label className="grid gap-1"><span className={label}>Recovery code</span>
-            <Input value={code} onChange={(e) => setCode(e.target.value)} autoComplete="off" aria-label="Recovery code" />
+          <label className="grid gap-1"><span className={label}>{t.recoveryCode}</span>
+            <Input value={code} onChange={(e) => setCode(e.target.value)} autoComplete="off" aria-label={t.recoveryCode} />
           </label>
-          <label className="grid gap-1"><span className={label}>New parent password</span>
-            <Input type="password" autoComplete="new-password" value={np} onChange={(e) => setNp(e.target.value)} aria-label="New parent password" />
+          <label className="grid gap-1"><span className={label}>{t.newParentPassword}</span>
+            <PasswordField value={np} onChange={setNp} label={t.newParentPassword} profile={props.profile} purpose="new" />
           </label>
           {np !== "" && npProblem && <Notice kind="error">{npProblem}</Notice>}
           {rec.isError && <Notice kind="error">{msg(rec.error)}</Notice>}
           <div className="flex gap-2">
-            <Button type="submit" disabled={!code || !!npProblem || wait > 0 || rec.isPending}>Reset password</Button>
-            <Button type="button" variant="ghost" onClick={() => setForgot(false)}>Back</Button>
+            <Button type="submit" disabled={!code || !!npProblem || wait > 0 || rec.isPending}>{t.resetPassword}</Button>
+            <Button type="button" variant="ghost" onClick={() => setForgot(false)}>{t.back}</Button>
           </div>
         </form>
       )}
@@ -235,6 +268,7 @@ function ParentArea(props: {
   st: cs.Status; token: string; csrf: string; refresh: () => void; guard: (e: unknown) => void;
   onLogout: () => void; onRecovered: (r: { recovery_code: string; parent_token: string }) => void;
 }) {
+  const { t } = useT();
   const [tab, setTab] = React.useState<Tab>("Access");
   const reqs = useQuery({
     queryKey: ["child-safety", "requests"], queryFn: () => cs.getRequests(props.token), refetchInterval: 10_000,
@@ -245,14 +279,14 @@ function ParentArea(props: {
     <Card className="p-4" data-testid="parent-area">
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
         <div role="tablist" className="flex gap-1 rounded-md bg-muted/40 p-1">
-          {TABS.map((t) => (
-            <button key={t} role="tab" aria-selected={tab === t} onClick={() => setTab(t)}
-              className={cn("rounded px-3 py-1 text-sm", tab === t ? "bg-background font-medium shadow-sm" : "text-muted-foreground")}>
-              {t}{t === "Requests" && pending > 0 ? ` (${pending})` : ""}
+          {TABS.map((k) => (
+            <button key={k} role="tab" aria-selected={tab === k} onClick={() => setTab(k)}
+              className={cn("rounded px-3 py-1 text-sm", tab === k ? "bg-background font-medium shadow-sm" : "text-muted-foreground")}>
+              {t.tabs[k]}{k === "Requests" && pending > 0 ? ` (${pending})` : ""}
             </button>
           ))}
         </div>
-        <Button size="sm" variant="outline" onClick={props.onLogout}>Log out of parent area</Button>
+        <Button size="sm" variant="outline" onClick={props.onLogout}>{t.logout}</Button>
       </div>
       {tab === "Access" && <AccessTab {...props} />}
       {tab === "Schedule" && <ScheduleTab {...props} />}
@@ -265,6 +299,7 @@ function ParentArea(props: {
 type TabProps = Parameters<typeof ParentArea>[0];
 
 function AccessTab({ st, token, csrf, refresh, guard }: TabProps) {
+  const { t } = useT();
   const m = useMutation({
     mutationFn: (a: { action: "lock" | "unlock" | "clear"; minutes: number | null }) => cs.setAccess(a.action, a.minutes, token, csrf),
     onSuccess: refresh, onError: guard,
@@ -274,38 +309,38 @@ function AccessTab({ st, token, csrf, refresh, guard }: TabProps) {
   return (
     <div className="flex flex-col gap-4">
       <div className="flex items-center justify-between">
-        <div><div className="font-medium">Protection</div>
-          <div className="text-sm text-muted-foreground">Switch everything below on or off.</div></div>
-        <Switch checked={st.enabled} onCheckedChange={(v) => cfg.mutate(v)} aria-label="Protection on" disabled={cfg.isPending} />
+        <div><div className="font-medium">{t.protection}</div>
+          <div className="text-sm text-muted-foreground">{t.protectionHint}</div></div>
+        <Switch checked={st.enabled} onCheckedChange={(v) => cfg.mutate(v)} aria-label={t.protectionOn} disabled={cfg.isPending} />
       </div>
       <div className="grid gap-2">
-        <span className={label}>Right now</span>
+        <span className={label}>{t.rightNow}</span>
         <div className="flex flex-wrap items-center gap-2">
           <Button variant="destructive" size="sm" onClick={() => m.mutate({ action: "lock", minutes: null })} disabled={m.isPending}>
-            <Lock className="mr-1 h-4 w-4" />Lock until I unlock
+            <Lock className="mr-1 h-4 w-4" />{t.lockUntil}
           </Button>
           <Button variant="outline" size="sm" onClick={() => m.mutate({ action: "lock", minutes: mins })} disabled={m.isPending}>
-            Lock for {mins} min
+            {t.lockFor(mins)}
           </Button>
           <Button size="sm" onClick={() => m.mutate({ action: "unlock", minutes: mins })} disabled={m.isPending}>
-            <LockOpen className="mr-1 h-4 w-4" />Allow for {mins} min
+            <LockOpen className="mr-1 h-4 w-4" />{t.allowFor(mins)}
           </Button>
           <Button variant="ghost" size="sm" onClick={() => m.mutate({ action: "clear", minutes: null })} disabled={m.isPending}>
-            Back to the schedule
+            {t.backToSchedule}
           </Button>
         </div>
         <label className="flex items-center gap-2 text-sm">
-          <span className={label}>Duration</span>
-          <select className={field} value={mins} onChange={(e) => setMins(Number(e.target.value))} aria-label="Duration in minutes">
-            {[15, 30, 60, 120, 240, 720, 1440].map((v) => <option key={v} value={v}>{v >= 60 ? `${v / 60} h` : `${v} min`}</option>)}
+          <span className={label}>{t.duration}</span>
+          <select className={field} value={mins} onChange={(e) => setMins(Number(e.target.value))} aria-label={t.duration}>
+            {[15, 30, 60, 120, 240, 720, 1440].map((v) => <option key={v} value={v}>{t.minutes(v)}</option>)}
           </select>
         </label>
         {m.isError && <Notice kind="error">{msg(m.error)}</Notice>}
         {st.lock.mode !== "none" && (
           <Notice kind="info">
-            {st.lock.mode === "locked" ? "Locked" : "Released"} manually
-            {st.lock.until ? ` until ${new Date(st.lock.until * 1000).toLocaleString()}` : " until you change it"}.
-            The schedule is paused meanwhile.
+            {st.lock.mode === "locked" ? t.lockedManually : t.releasedManually}
+            {st.lock.until ? ` ${t.until} ${new Date(st.lock.until * 1000).toLocaleString()}` : ` ${t.untilYouChange}`}.
+            {" "}{t.schedulePaused}
           </Notice>
         )}
       </div>
@@ -314,9 +349,10 @@ function AccessTab({ st, token, csrf, refresh, guard }: TabProps) {
 }
 
 function ScheduleTab({ st, token, csrf, refresh, guard }: TabProps) {
+  const { t, lang } = useT();
   const [sched, setSched] = React.useState<cs.Schedule>(() => structuredClone(st.schedule));
   const [tz, setTz] = React.useState(st.timezone);
-  const problem = scheduleProblem(sched);
+  const problem = scheduleProblem(sched, lang);
   const dirty = JSON.stringify(sched) !== JSON.stringify(st.schedule) || tz !== st.timezone;
   const save = useMutation({ mutationFn: () => cs.putConfig({ schedule: sched, timezone: tz }, token, csrf), onSuccess: refresh, onError: guard });
   const none = DAYS.every((d) => sched[d].length === 0);
@@ -325,47 +361,47 @@ function ScheduleTab({ st, token, csrf, refresh, guard }: TabProps) {
   return (
     <div className="flex flex-col gap-3">
       <Notice kind="info">
-        {none ? "No times set - usage is not limited by the clock." :
-          "Outside the listed times the system is closed. A day with no time is closed all day."}
+        {none ? t.noTimes : t.outsideClosed}
       </Notice>
       {DAYS.map((d) => (
         <div key={d} className="flex flex-wrap items-center gap-2 border-b border-border/50 pb-2" data-testid={`day-${d}`}>
-          <span className="w-24 text-sm font-medium">{DAY_LABEL[d]}</span>
+          <span className="w-24 text-sm font-medium">{t.days[d]}</span>
           <div className="flex flex-1 flex-wrap items-center gap-2">
             {sched[d].map(([a, b], i) => (
               <span key={i} className="flex items-center gap-1">
-                <input type="time" className={field} value={a} aria-label={`${DAY_LABEL[d]} start ${i + 1}`} onChange={(e) => setWin(d, i, 0, e.target.value)} />
+                <input type="time" className={field} value={a} aria-label={t.startN(t.days[d], i + 1)} onChange={(e) => setWin(d, i, 0, e.target.value)} />
                 <span>-</span>
-                <input type="time" className={field} value={b === "24:00" ? "23:59" : b} aria-label={`${DAY_LABEL[d]} end ${i + 1}`} onChange={(e) => setWin(d, i, 1, e.target.value)} />
-                <Button size="sm" variant="ghost" aria-label={`Remove window ${i + 1} on ${DAY_LABEL[d]}`}
+                <input type="time" className={field} value={b === "24:00" ? "23:59" : b} aria-label={t.endN(t.days[d], i + 1)} onChange={(e) => setWin(d, i, 1, e.target.value)} />
+                <Button size="sm" variant="ghost" aria-label={t.removeWindow(i + 1, t.days[d])}
                   onClick={() => setSched((s) => ({ ...s, [d]: s[d].filter((_, j) => j !== i) }))}>x</Button>
               </span>
             ))}
-            {sched[d].length === 0 && <span className="text-sm text-muted-foreground">closed</span>}
+            {sched[d].length === 0 && <span className="text-sm text-muted-foreground">{t.closedLower}</span>}
           </div>
           <Button size="sm" variant="outline" disabled={sched[d].length >= MAX_WINDOWS}
             onClick={() => setSched((s) => ({ ...s, [d]: [...s[d], ["15:00", "18:00"]] }))}>
-            <Clock className="mr-1 h-3 w-3" />Add
+            <Clock className="mr-1 h-3 w-3" />{t.add}
           </Button>
         </div>
       ))}
       <div className="flex flex-wrap items-center gap-2">
-        <Button size="sm" variant="outline" onClick={() => setSched((s) => copyDay(s, "mon", ["tue", "wed", "thu", "fri"]))}>Copy Monday to weekdays</Button>
-        <Button size="sm" variant="outline" onClick={() => setSched(structuredClone(cs_empty))}>Clear all</Button>
-        <label className="ml-auto flex items-center gap-2 text-sm"><span className={label}>Time zone</span>
-          <Input className="h-8 w-44" value={tz} onChange={(e) => setTz(e.target.value)} aria-label="Time zone" placeholder="local or Europe/Berlin" />
+        <Button size="sm" variant="outline" onClick={() => setSched((s) => copyDay(s, "mon", ["tue", "wed", "thu", "fri"]))}>{t.copyMonday}</Button>
+        <Button size="sm" variant="outline" onClick={() => setSched(structuredClone(cs_empty))}>{t.clearAll}</Button>
+        <label className="ml-auto flex items-center gap-2 text-sm"><span className={label}>{t.timeZone}</span>
+          <Input className="h-8 w-44" value={tz} onChange={(e) => setTz(e.target.value)} aria-label={t.timeZone} placeholder={t.tzPlaceholder} />
         </label>
       </div>
       {problem && <Notice kind="error">{problem}</Notice>}
       {save.isError && <Notice kind="error">{msg(save.error)}</Notice>}
-      {save.isSuccess && !dirty && <Notice kind="ok">Saved.</Notice>}
-      <Button disabled={!dirty || problem !== null || save.isPending} onClick={() => save.mutate()}>Save schedule</Button>
+      {save.isSuccess && !dirty && <Notice kind="ok">{t.saved}</Notice>}
+      <Button disabled={!dirty || problem !== null || save.isPending} onClick={() => save.mutate()}>{t.saveSchedule}</Button>
     </div>
   );
 }
 const cs_empty: cs.Schedule = { mon: [], tue: [], wed: [], thu: [], fri: [], sat: [], sun: [] };
 
 function RequestsTab({ token, csrf, guard, data, reload }: TabProps & { data?: cs.Requests; reload: () => void }) {
+  const { t, lang } = useT();
   const [mins, setMins] = React.useState(30);
   const act = useMutation({
     mutationFn: (a: { id: string; kind: "approve" | "deny" | "revoke" }) =>
@@ -375,75 +411,77 @@ function RequestsTab({ token, csrf, guard, data, reload }: TabProps & { data?: c
   return (
     <div className="flex flex-col gap-4">
       <div>
-        <h3 className="mb-1 font-medium">Waiting for you</h3>
-        {(data?.requests.length ?? 0) === 0 && <p className="text-sm text-muted-foreground">Nothing was blocked that needs a decision.</p>}
+        <h3 className="mb-1 font-medium">{t.waiting}</h3>
+        {(data?.requests.length ?? 0) === 0 && <p className="text-sm text-muted-foreground">{t.nothingBlocked}</p>}
         <ul className="flex flex-col gap-2">
           {data?.requests.map((r) => (
             <li key={r.id} className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border p-2" data-testid="request-row">
-              <div><div className="text-sm font-medium">{targetLabel(r.kind, r.target)}</div>
-                <div className="text-xs text-muted-foreground">Blocked {new Date(r.ts * 1000).toLocaleString()}</div></div>
+              <div><div className="text-sm font-medium">{targetLabel(r.kind, r.target, lang)}</div>
+                <div className="text-xs text-muted-foreground">{t.blocked} {new Date(r.ts * 1000).toLocaleString()}</div></div>
               <div className="flex items-center gap-2">
-                <select className={field} value={mins} onChange={(e) => setMins(Number(e.target.value))} aria-label="Release for">
-                  {[15, 30, 60, 120, 480, 1440].map((v) => <option key={v} value={v}>{v >= 60 ? `${v / 60} h` : `${v} min`}</option>)}
+                <select className={field} value={mins} onChange={(e) => setMins(Number(e.target.value))} aria-label={t.releaseFor}>
+                  {[15, 30, 60, 120, 480, 1440].map((v) => <option key={v} value={v}>{t.minutes(v)}</option>)}
                 </select>
-                <Button size="sm" disabled={act.isPending} onClick={() => act.mutate({ id: r.id, kind: "approve" })}>Release</Button>
-                <Button size="sm" variant="outline" disabled={act.isPending} onClick={() => act.mutate({ id: r.id, kind: "deny" })}>Keep blocked</Button>
+                <Button size="sm" disabled={act.isPending} onClick={() => act.mutate({ id: r.id, kind: "approve" })}>{t.release}</Button>
+                <Button size="sm" variant="outline" disabled={act.isPending} onClick={() => act.mutate({ id: r.id, kind: "deny" })}>{t.keepBlocked}</Button>
               </div>
             </li>
           ))}
         </ul>
       </div>
       <div>
-        <h3 className="mb-1 font-medium">Released right now</h3>
-        {(data?.grants.length ?? 0) === 0 && <p className="text-sm text-muted-foreground">No active releases.</p>}
+        <h3 className="mb-1 font-medium">{t.releasedNow}</h3>
+        {(data?.grants.length ?? 0) === 0 && <p className="text-sm text-muted-foreground">{t.noReleases}</p>}
         <ul className="flex flex-col gap-1">
           {data?.grants.map((g) => (
             <li key={g.id} className="flex items-center justify-between text-sm">
-              <span>{targetLabel(g.kind, g.target)} until {new Date(g.until * 1000).toLocaleTimeString()}</span>
-              <Button size="sm" variant="ghost" onClick={() => act.mutate({ id: g.id, kind: "revoke" })}>End now</Button>
+              <span>{targetLabel(g.kind, g.target, lang)} {t.until} {new Date(g.until * 1000).toLocaleTimeString()}</span>
+              <Button size="sm" variant="ghost" onClick={() => act.mutate({ id: g.id, kind: "revoke" })}>{t.endNow}</Button>
             </li>
           ))}
         </ul>
       </div>
       {act.isError && <Notice kind="error">{msg(act.error)}</Notice>}
       <p className="text-xs text-muted-foreground">
-        Self-harm and grooming protections can never be released. The system records what was blocked (the kind
-        of thing and when), never what was written.
+        {t.neverRelease}
       </p>
     </div>
   );
 }
 
 function SettingsTab({ st, token, csrf, refresh, guard, onLogout }: TabProps) {
+  const { t, lang } = useT();
   const [profile, setProfile] = React.useState<cs.Profile>(st.profile);
   const [oldPw, setOldPw] = React.useState("");
   const [newPw, setNewPw] = React.useState("");
   const [newPw2, setNewPw2] = React.useState("");
   const prof = useMutation({ mutationFn: () => cs.putConfig({ profile }, token, csrf), onSuccess: refresh, onError: guard });
-  const problem = passwordProblem(newPw, newPw2);
+  const problem = passwordProblem(newPw, newPw2, lang);
   const pw = useMutation({ mutationFn: () => cs.changePassword(oldPw, newPw, token, csrf), onSuccess: onLogout, onError: guard });
   return (
     <div className="flex flex-col gap-6">
       <section className="flex flex-col gap-2">
-        <h3 className="font-medium">Profile</h3>
-        {(Object.keys(PROFILE_TEXT) as cs.Profile[]).map((p) => (
+        <h3 className="font-medium">{t.profileWord}</h3>
+        {PROFILES.map((p) => (
           <label key={p} className="flex items-start gap-2 text-sm">
             <input type="radio" name="profile2" checked={profile === p} onChange={() => setProfile(p)} className="mt-1" />
-            <span><b>{PROFILE_TEXT[p].name}</b> - {PROFILE_TEXT[p].text}</span>
+            <span><b>{t.profile[p].name}</b> - {t.profile[p].text}</span>
           </label>
         ))}
+        {hasChild(profile) && !hasChild(st.profile) && <Notice kind="info"><span data-testid="pm-switch-hint">{t.pmSwitchToChild}</span></Notice>}
         {prof.isError && <Notice kind="error">{msg(prof.error)}</Notice>}
-        <div><Button size="sm" disabled={profile === st.profile || prof.isPending} onClick={() => prof.mutate()}>Save profile</Button></div>
+        <div><Button size="sm" disabled={profile === st.profile || prof.isPending} onClick={() => prof.mutate()}>{t.saveProfile}</Button></div>
       </section>
       <section className="flex flex-col gap-2">
-        <h3 className="font-medium">Change parent password</h3>
-        <Input type="password" autoComplete="current-password" placeholder="Current password" value={oldPw} onChange={(e) => setOldPw(e.target.value)} aria-label="Current password" />
-        <Input type="password" autoComplete="new-password" placeholder="New password" value={newPw} onChange={(e) => setNewPw(e.target.value)} aria-label="New password" />
-        <Input type="password" autoComplete="new-password" placeholder="Repeat new password" value={newPw2} onChange={(e) => setNewPw2(e.target.value)} aria-label="Repeat new password" />
+        <h3 className="font-medium">{t.changePassword}</h3>
+        <Notice kind="info"><span data-testid="pm-hint">{hasChild(st.profile) ? t.pmChild : t.pmAdult}</span></Notice>
+        <PasswordField value={oldPw} onChange={setOldPw} label={t.currentPassword} placeholder={t.currentPassword} profile={st.profile} purpose="current" />
+        <PasswordField value={newPw} onChange={setNewPw} label={t.newPassword} placeholder={t.newPassword} profile={st.profile} purpose="new" />
+        <PasswordField value={newPw2} onChange={setNewPw2} label={t.repeatNewPassword} placeholder={t.repeatNewPassword} profile={st.profile} purpose="new" />
         {newPw !== "" && problem && <Notice kind="error">{problem}</Notice>}
         {pw.isError && <Notice kind="error">{msg(pw.error)}</Notice>}
-        <div><Button size="sm" disabled={!oldPw || !!problem || pw.isPending} onClick={() => pw.mutate()}>Change password</Button></div>
-        <p className="text-xs text-muted-foreground">You are logged out of the parent area afterwards.</p>
+        <div><Button size="sm" disabled={!oldPw || !!problem || pw.isPending} onClick={() => pw.mutate()}>{t.changePassword}</Button></div>
+        <p className="text-xs text-muted-foreground">{t.loggedOutAfter}</p>
       </section>
     </div>
   );
