@@ -59,6 +59,7 @@ export const SLASH_COMMANDS = [
   // ── Info ──
   { cmd: "/engine",           args: "",                desc: "Show the configured engine (change it in the Engines tab)" },
   { cmd: "/quota",            args: "",                desc: "Check your message quota" },
+  { cmd: "/model",            args: "opus|sonnet|haiku [once] | auto", desc: "Pin the model of this chat, or route automatically again" },
   { cmd: "/btw",              args: "<text>",          desc: "Inject a note into an active stream" },
   { cmd: "/whoami",           args: "",                desc: "Show your identity and role" },
   { cmd: "/role",             args: "",                desc: "Show your current role" },
