@@ -160,6 +160,8 @@ def gate(ctx, kind: str, subject: str, tool_input: dict | None = None, now: floa
     if hit is None:
         return None
     target, rule_id = hit
+    if (s.get("notify") or {}).get("enabled"):
+        cs.add_incident(tid, kind, target, rule_id, profile, now)  # metadata only; never raises
     if target not in UNGRANTABLE:
         if cs.active_grant(s, grant_kind, target, now):
             return None

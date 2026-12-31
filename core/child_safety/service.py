@@ -44,9 +44,10 @@ def provision_layer(tenant_id: str, enabled: bool) -> None:
     dest = _layer_dir(tenant_id)
     if not LAYER_SRC.is_dir():
         raise StateError("the Guardian layer package is missing from this installation")
-    if not dest.exists():
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copytree(LAYER_SRC, dest, ignore=shutil.ignore_patterns("__pycache__", "tests"))
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    # Always refresh from the shipped package: an installed copy must pick up hook fixes (it is shipped
+    # content, never edited by the parent).
+    shutil.copytree(LAYER_SRC, dest, dirs_exist_ok=True, ignore=shutil.ignore_patterns("__pycache__", "tests"))
     marker = dest / ".enabled"
     if enabled:
         marker.write_text("1", encoding="utf-8")
@@ -252,8 +253,57 @@ def set_access(tenant_id: str, action: str, minutes: int | None = None,
 def list_requests(tenant_id: str, now: float | None = None) -> dict[str, Any]:
     s = st.load(tenant_id)
     now = time.time() if now is None else now
-    return {"requests": st.pending_requests(tenant_id, now),
-            "grants": [g for g in s["grants"] if g.get("until", 0) > now]}
+    reqs = st.pending_requests(tenant_id, now)
+    if s["notify"]["detail"] == "details":
+        # Context for the release decision: how often the same thing was blocked in the last day.
+        inc = st.read_incidents(tenant_id, now)
+        for r in reqs:
+            r["hits_24h"] = sum(1 for i in inc if i.get("target") == r["target"] and now - i.get("ts", 0) <= 86400)
+    return {"requests": reqs, "grants": [g for g in s["grants"] if g.get("until", 0) > now]}
+
+
+# ---- notifications to a trusted person -------------------------------------------------------------------
+def get_notify(tenant_id: str) -> dict[str, Any]:
+    n = st.load(tenant_id)["notify"]
+    return {**n, "delivery": "in_app" if n["channel"] == "in_app" else "not_connected"}
+
+
+def set_notify(tenant_id: str, raw: dict[str, Any]) -> dict[str, Any]:
+    cur = st.load(tenant_id)
+    if not cur["configured"]:
+        raise StateError("Child Safety is not set up yet")
+    new = st.validate_notify({**cur["notify"], **raw})
+    audit.emit("childsafety.notify_changed", tenant_id=tenant_id, enabled=new["enabled"],
+               channel=new["channel"], detail=new["detail"])
+    st.mutate(tenant_id, lambda x: x.update({"notify": new}))
+    provision_layer(tenant_id, enabled=cur["enabled"])  # refresh the hooks that record incidents
+    return get_notify(tenant_id)
+
+
+def list_incidents(tenant_id: str, now: float | None = None, limit: int = 100) -> dict[str, Any]:
+    """Incidents the parent chose to be told about, trimmed to the chosen level of detail. Never text."""
+    now = time.time() if now is None else now
+    n = st.load(tenant_id)["notify"]
+    if not n["enabled"]:
+        return {"enabled": False, "incidents": []}
+    inc = st.read_incidents(tenant_id, now)
+    out = []
+    for i in inc:
+        cat = st.SERIOUS.get(i.get("target", ""))
+        repeated = False
+        if cat is None and n["triggers"]["repeated"]:
+            near = sum(1 for j in inc if j.get("target") == i.get("target")
+                       and 0 <= i["ts"] - j.get("ts", 0) <= st.REPEAT_WINDOW_S)
+            repeated = near >= n["repeat_threshold"]
+        if not ((cat is not None and n["triggers"][cat]) or repeated):
+            continue
+        item = {"id": i["id"], "ts": i["ts"], "target": i["target"], "reason": cat or "repeated"}
+        if n["detail"] == "details":
+            item.update({"kind": i.get("kind"), "rule_id": i.get("rule_id"), "profile": i.get("profile")})
+        out.append(item)
+    out.sort(key=lambda x: x["ts"], reverse=True)
+    return {"enabled": True, "detail": n["detail"], "contact_name": n["contact_name"],
+            "channel": n["channel"], "incidents": out[:limit]}
 
 
 def approve_request(tenant_id: str, request_id: str, minutes: int, now: float | None = None) -> dict[str, Any]:

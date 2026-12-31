@@ -21,6 +21,7 @@ ALLOWED_FIELDS: dict[str, frozenset[str]] = {
     "childsafety.password_changed": frozenset(_B),
     "childsafety.recovery_used": frozenset(_B),
     "childsafety.disabled": frozenset(_B),
+    "childsafety.notify_changed": frozenset(_B | {"enabled", "channel", "detail"}),
 }
 SEVERITY = {
     "childsafety.auth_failed": "WARNING", "childsafety.auth_lockout": "WARNING",

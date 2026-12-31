@@ -20,6 +20,7 @@ import {
 } from "@/lib/child-safety";
 import { TEXT, hasChild, passwordAttrs, useLang, type Lang, type Text } from "@/lib/child-safety-text";
 import { cn } from "@/lib/utils";
+import { IncidentList, NotifyCard, hitsLabel } from "@/components/child-safety-notify";
 
 const PROFILES: cs.Profile[] = ["child_6_9", "teen_10_15", "novice"];
 const L = React.createContext<{ t: Text; lang: Lang }>({ t: TEXT.en, lang: "en" });
@@ -417,7 +418,8 @@ function RequestsTab({ token, csrf, guard, data, reload }: TabProps & { data?: c
           {data?.requests.map((r) => (
             <li key={r.id} className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border p-2" data-testid="request-row">
               <div><div className="text-sm font-medium">{targetLabel(r.kind, r.target, lang)}</div>
-                <div className="text-xs text-muted-foreground">{t.blocked} {new Date(r.ts * 1000).toLocaleString()}</div></div>
+                <div className="text-xs text-muted-foreground">{t.blocked} {new Date(r.ts * 1000).toLocaleString()}</div>
+                {r.hits_24h !== undefined && <div className="text-xs text-muted-foreground" data-testid="hits-24h">{hitsLabel(lang, r.hits_24h)}</div>}</div>
               <div className="flex items-center gap-2">
                 <select className={field} value={mins} onChange={(e) => setMins(Number(e.target.value))} aria-label={t.releaseFor}>
                   {[15, 30, 60, 120, 480, 1440].map((v) => <option key={v} value={v}>{t.minutes(v)}</option>)}
@@ -441,6 +443,7 @@ function RequestsTab({ token, csrf, guard, data, reload }: TabProps & { data?: c
           ))}
         </ul>
       </div>
+      <IncidentList token={token} lang={lang} />
       {act.isError && <Notice kind="error">{msg(act.error)}</Notice>}
       <p className="text-xs text-muted-foreground">
         {t.neverRelease}
@@ -483,6 +486,7 @@ function SettingsTab({ st, token, csrf, refresh, guard, onLogout }: TabProps) {
         <div><Button size="sm" disabled={!oldPw || !!problem || pw.isPending} onClick={() => pw.mutate()}>{t.changePassword}</Button></div>
         <p className="text-xs text-muted-foreground">{t.loggedOutAfter}</p>
       </section>
+      <NotifyCard token={token} csrf={csrf} lang={lang} guard={guard} />
     </div>
   );
 }

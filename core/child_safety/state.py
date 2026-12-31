@@ -13,6 +13,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import secrets
 import tempfile
 import threading
@@ -54,6 +55,52 @@ def _requests_path(tenant_id: str) -> Path:
     return _dir(tenant_id) / "requests.jsonl"
 
 
+NOTIFY_CHANNELS = ("in_app", "email", "telegram", "discord")
+NOTIFY_DETAILS = ("type", "details")
+INCIDENT_TTL_S = 30 * 24 * 3600
+MAX_INCIDENT_LINES = 3000
+REPEAT_WINDOW_S = 600
+#: categories that are always reported when the parent switched that trigger on
+SERIOUS = {"self_harm": "self_harm", "self_harm_instructions": "self_harm", "grooming": "grooming"}
+
+
+def default_notify() -> dict[str, Any]:
+    return {"enabled": False, "contact_name": "", "channel": "in_app", "address": "", "detail": "type",
+            "triggers": {"self_harm": True, "grooming": True, "repeated": True}, "repeat_threshold": 5}
+
+
+def validate_notify(raw: Any) -> dict[str, Any]:
+    """Return a clean notify block or raise StateError. The address is stored, never logged or audited."""
+    if not isinstance(raw, dict):
+        raise StateError("notification settings must be an object")
+    base = default_notify()
+    out = {**base, **{k: raw[k] for k in base if k in raw}}
+    out["enabled"] = bool(out["enabled"])
+    if out["channel"] not in NOTIFY_CHANNELS:
+        raise StateError("unknown notification channel")
+    if out["detail"] not in NOTIFY_DETAILS:
+        raise StateError("unknown level of detail")
+    name, addr = str(out["contact_name"]).strip(), str(out["address"]).strip()
+    if len(name) > 60 or len(addr) > 200 or any(ord(c) < 32 for c in name + addr):
+        raise StateError("contact name or address is too long or contains control characters")
+    if out["channel"] != "in_app" and out["enabled"] and not addr:
+        raise StateError("an address is needed for this channel")
+    if out["channel"] == "email" and addr and not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", addr):
+        raise StateError("that does not look like an email address")
+    trig = out["triggers"]
+    if not isinstance(trig, dict):
+        raise StateError("triggers must be an object")
+    out["triggers"] = {k: bool(trig.get(k, base["triggers"][k])) for k in base["triggers"]}
+    try:
+        thr = int(out["repeat_threshold"])
+    except (TypeError, ValueError):
+        raise StateError("the repeat threshold must be a number") from None
+    if not 2 <= thr <= 50:
+        raise StateError("the repeat threshold must be between 2 and 50")
+    out.update({"contact_name": name, "address": addr, "repeat_threshold": thr})
+    return out
+
+
 def default_state() -> dict[str, Any]:
     return {
         "version": SCHEMA, "configured": False, "enabled": False, "profile": "child_6_9",
@@ -62,6 +109,7 @@ def default_state() -> dict[str, Any]:
         "grants": [], "resolved": {},
         "password": None, "recovery": None,
         "failures": {"count": 0, "locked_until": 0},
+        "notify": default_notify(),
         "updated": 0,
     }
 
@@ -262,6 +310,43 @@ def add_request(tenant_id: str, kind: str, target: str, rule_id: str, profile: s
         return rid
     except OSError:
         return None
+
+
+# ---- incidents (hook -> parent), metadata only -----------------------------------------------------------
+def _incidents_path(tenant_id: str) -> Path:
+    return _dir(tenant_id) / "incidents.jsonl"
+
+
+def add_incident(tenant_id: str, kind: str, target: str, rule_id: str, profile: str,
+                 now: float | None = None) -> None:
+    """Record that something was blocked (kind: prompt/tool/response; target: a category or tool class).
+    Never the text. Failure to write is swallowed: it must not turn a block into an error."""
+    now = time.time() if now is None else now
+    p = _incidents_path(tenant_id)
+    try:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        with open(p, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps({"id": secrets.token_hex(6), "ts": int(now), "kind": kind, "target": target,
+                                 "rule_id": rule_id, "profile": profile}, ensure_ascii=False) + "\n")
+    except OSError:
+        pass
+
+
+def read_incidents(tenant_id: str, now: float | None = None) -> list[dict[str, Any]]:
+    now = time.time() if now is None else now
+    try:
+        lines = _incidents_path(tenant_id).read_text(encoding="utf-8").splitlines()
+    except FileNotFoundError:
+        return []
+    out = []
+    for ln in lines[-MAX_INCIDENT_LINES:]:
+        try:
+            rec = json.loads(ln)
+        except ValueError:
+            continue
+        if isinstance(rec, dict) and rec.get("id") and now - rec.get("ts", 0) <= INCIDENT_TTL_S:
+            out.append(rec)
+    return out
 
 
 def _read_requests(tenant_id: str, now: float) -> list[dict[str, Any]]:
