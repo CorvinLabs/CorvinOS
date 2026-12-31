@@ -62,6 +62,7 @@ from typing import Annotated, Any, Dict, Optional
 from fastapi import APIRouter, Body, Depends, HTTPException
 
 from .. import audit as console_audit
+from .. import plugin_compat as _compat
 from .. import auth as session_auth
 from .. import feature_flags as _feature_flags
 from ..deps import require_csrf, require_session
@@ -397,6 +398,9 @@ def _run_install(
         plugin_dir, manifest = _resolve.load_manifest(plugin_id)
     except _resolve.MarketplaceResolveError as exc:
         return _fail(str(exc))
+    too_old = _compat.unmet(manifest)
+    if too_old:
+        return _fail(too_old)
 
     # 3. ADR-0247 manifest gate — NOT bypassed.
     _phase(2)

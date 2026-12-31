@@ -109,6 +109,9 @@ class LayerMarketplaceInstallE2E(unittest.TestCase):
             _make_plugin(self.root, "plainlayer"),
             _make_plugin(self.root, "guardedlayer", extra="layer_uninstall_guard: parent_confirmation\n"),
             _make_plugin(self.root, "escapelayer", script="../../../outside.py"),
+            _make_plugin(self.root, "futurelayer", extra='requires_corvinos: ">=99.0.0"\n'),
+            _make_plugin(self.root, "oldenoughlayer", extra='requires_corvinos: ">=1.0.0"\n'),
+            _make_plugin(self.root, "oddspeclayer", extra='requires_corvinos: "~2.0"\n'),
         ]
         idx = {"version": "2.0", "plugins": entries, "by_id": {e["id"]: e for e in entries}}
         self.index = self.tmp / "index.json"
@@ -147,6 +150,22 @@ class LayerMarketplaceInstallE2E(unittest.TestCase):
             self.assertFalse(self._ext(home, "escapelayer").exists())
             reg = home / "tenants" / "_default" / "plugins" / "registry.yaml"
             self.assertNotIn("escapelayer", reg.read_text(encoding="utf-8") if reg.is_file() else "")
+
+    def test_a_plugin_that_needs_a_newer_corvinos_is_refused_with_a_plain_message(self):
+        with _console(self.tmp, self.root, self.index) as (c, home):
+            from corvin_console import plugin_compat
+            self.assertFalse(plugin_compat.running_version().startswith("0.0.0"), "the check needs a real version")
+            r = c.post(_BASE.format(name="futurelayer") + "/install", json={"wait": True})
+            self.assertNotEqual(r.json().get("status"), "completed", r.text)
+            self.assertIn("needs CorvinOS 99.0.0 or newer", r.text)
+            self.assertFalse(self._ext(home, "futurelayer").exists())
+            reg = home / "tenants" / "_default" / "plugins" / "registry.yaml"
+            self.assertNotIn("futurelayer", reg.read_text(encoding="utf-8") if reg.is_file() else "")
+            r = c.post(_BASE.format(name="oldenoughlayer") + "/install", json={"wait": True})
+            self.assertEqual(r.json().get("status"), "completed", r.text)
+            r = c.post(_BASE.format(name="oddspeclayer") + "/install", json={"wait": True})
+            self.assertNotEqual(r.json().get("status"), "completed", "an unreadable requirement fails closed")
+            self.assertIn("not understood", r.text)
 
     def test_a_guarded_layer_needs_the_parent_only_while_protection_is_on(self):
         with _console(self.tmp, self.root, self.index) as (c, home):
