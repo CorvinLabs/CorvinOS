@@ -55,6 +55,8 @@ import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from . import plugin_compat as _compat
+
 log = logging.getLogger("corvin.default_plugins")
 
 LIST_PATH = Path(__file__).with_name("default_plugins.yaml")
@@ -427,6 +429,10 @@ def _keep_up(tenant_id: str, e: Dict[str, Any], stored: Any, ledger: Dict[str, A
     if not old and not stored.enabled:
         return
     plugin_dir, manifest = _resolve.load_manifest(iid)
+    too_old = _compat.unmet(manifest)
+    if too_old:                    # keep the copy that is installed; the newer one needs a newer CorvinOS
+        res["error"] = too_old
+        return
     report = _resolve.validate_builtin_manifest(plugin_dir)
     if not report.ok:
         raise DefaultPluginsError("manifest gate: " + "; ".join(f.message for f in report.errors[:3]))
@@ -522,6 +528,10 @@ def provision(tenant_id: str, *, entries: Optional[List[Dict[str, Any]]] = None)
                 if not _mi._index_has(iid):
                     raise DefaultPluginsError(f"{iid} is not in the marketplace index")
                 plugin_dir, manifest = _resolve.load_manifest(iid)
+                too_old = _compat.unmet(manifest)
+                if too_old:
+                    res.update(status="skipped", error=too_old)
+                    continue
                 if _vtuple(str(manifest.get("version", "0.0.0"))) < _vtuple(e["min_version"]):
                     res.update(status="skipped", error=(
                         f"marketplace lists {manifest.get('version')}, below min_version {e['min_version']}"))

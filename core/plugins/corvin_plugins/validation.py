@@ -96,6 +96,7 @@ _MANIFEST_ONLY_KEYS: frozenset[str] = frozenset({
     # ADR-2366: a `surface` plugin names its corvin.surface file; the record gets the file's window, not the name.
     "surface_file",
     "layer_dir",              # T-0003: a layer plugin's directory with layer.yaml + hooks (layer_pack.py)
+    "requires_corvinos",      # T-0010: ">=X.Y.Z" - the first CorvinOS that contains what the plugin needs
     "layer_uninstall_guard",  # T-0003: name of the guard that must allow removing/switching off the layer
 })
 
