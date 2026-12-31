@@ -309,6 +309,9 @@ export const PaintPage = React.lazy(() =>
 export const StoragePage = React.lazy(() =>
   import("@/pages/storage").then((m) => ({ default: m.StoragePage }))
 );
+export const MailPage = React.lazy(() =>
+  import("@/pages/mail").then((m) => ({ default: m.MailPage }))
+);
 export const SheetsPage = React.lazy(() =>
   import("@/pages/sheets").then((m) => ({ default: m.SheetsPage }))
 );

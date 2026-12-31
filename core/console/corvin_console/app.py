@@ -88,6 +88,7 @@ from .routes import (
     documents_api as documents_route,
     office_api as office_route,
     sheets_api as sheets_route,
+    mail_api as mail_route,
     child_safety_api as child_safety_route,
     tasks as tasks_route,
     task_audit as task_audit_route,
@@ -303,6 +304,7 @@ router.include_router(slides_route.router, tags=["console-slides"])  # Marketpla
 router.include_router(documents_route.router, tags=["console-documents"])  # Marketplace plugin documents
 router.include_router(office_route.router, tags=["console-office"])  # shared storage of the office apps
 router.include_router(sheets_route.router, tags=["console-sheets"])  # Marketplace plugin sheets
+router.include_router(mail_route.router, tags=["console-mail"])  # Marketplace plugin mail
 router.include_router(child_safety_route.router, tags=["console-child-safety"])  # Marketplace plugin child_safety
 router.include_router(tasks_route.router, tags=["console-tasks"])
 router.include_router(task_audit_route.router, tags=["console-task-audit"])

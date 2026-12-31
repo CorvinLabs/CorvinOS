@@ -1329,6 +1329,7 @@ class PluginLifecycle:
 
     def _disable_locked(self, reg: TenantRegistry, plugin_id: str) -> PluginRecord:
         record = reg.get(plugin_id)
+        _refuse_mandatory(record, "disable", self.tenant_id)
 
         dependents = [
             r.plugin_id
@@ -1391,6 +1392,7 @@ class PluginLifecycle:
         self, reg: TenantRegistry, plugin_id: str, *, purge_state: bool
     ) -> None:
         record = reg.get(plugin_id)
+        _refuse_mandatory(record, "uninstall", self.tenant_id)
         if record.enabled:
             raise PluginError(f"{plugin_id} is enabled; disable it before uninstalling")
 
@@ -1424,6 +1426,18 @@ class PluginLifecycle:
         )
         self._sync_console_panel(record, "uninstall")
         self._sync_ide_surface(record, "uninstall")
+
+
+#: First-party plugins that are part of CorvinOS: installed on every boot, never disabled or uninstalled.
+#: Child Safety protects nobody until a parent sets it up; removing it must not be a way around that setup.
+MANDATORY_PLUGINS = frozenset({"child_safety"})
+
+
+def _refuse_mandatory(record: PluginRecord, action: str, tenant_id: str) -> None:
+    if record.plugin_id not in MANDATORY_PLUGINS or record.origin is PluginOrigin.COMMUNITY:
+        return
+    _audit(f"plugin.{action}_denied", {"plugin_id": record.full_id, "reason": "mandatory"}, tenant_id=tenant_id)
+    raise PluginDisableRefused(f"{record.plugin_id} is part of CorvinOS and cannot be switched off or removed")
 
 
 # ── App-bound channels (ADR-2333) ───────────────────────────────────────────

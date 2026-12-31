@@ -3,6 +3,7 @@ import { Link, NavLink, Outlet, useLocation, useNavigate } from "react-router-do
 import { ENGINE_SETTING_KEY } from "@/pages/models/hooks/use-pins";
 import {
   Activity,
+  Mail,
   AudioLines,
   BookOpen,
   Boxes,
@@ -530,6 +531,7 @@ const MANIFEST_ICONS: Record<string, React.ComponentType<{ className?: string }>
   Palette, // Paint
   FileText, // Documents
   Table, // Sheets
+  Mail, // Mail & Calendar
   Settings,
   Zap: Sparkles,
   Shield: ShieldCheck,

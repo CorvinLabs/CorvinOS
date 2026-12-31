@@ -300,6 +300,16 @@ CAPABILITIES: tuple[Capability, ...] = (
         service_fn="operator.forge.forge.sheets_tools.call",
     ),
     Capability(
+        id="mail.draft",
+        domain="Mail and Calendar",
+        status="wired",
+        one_liner="Search and read mail, write drafts with files from the storage and propose calendar events (Mail panel). It cannot send: the person releases every mail. Needs the Mail plugin enabled.",
+        persona_flag="forge_enabled",
+        mcp_server="forge.mcp_server",
+        tool_names=("mcp__forge__assistant.mail",),
+        service_fn="operator.forge.forge.mail_tools.call",
+    ),
+    Capability(
         id="office.files",
         domain="Office storage",
         status="wired",

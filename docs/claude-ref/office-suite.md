@@ -64,6 +64,30 @@ inserted above it in the workbook do not move it.
 - `lib/dialogs.ts` instead of `window.prompt/confirm/alert`, which do nothing inside VS Code.
 - `components/documents/Inline.tsx` and the plugin's `inline.py` are one grammar.
 
+## Mail and Calendar (plugin `mail`)
+
+One sidebar page with two tabs and the agent's chat. Protocols (IMAP, SMTP, MIME, iCalendar) are the plugin's
+`src/mail`; accounts, drafts, the calendar and every rule are `core/mail/host.py`; routes are
+`routes/mail_api.py` (`/v1/console/mail`); the agent tool is `assistant.mail`. Data lives in
+`<tenant>/office/mail/`; passwords and private calendar addresses in the tenant's secret vault. Messages are not
+mirrored. Design: Corvin-Knowledge NOTE-0041.
+
+- **Sending:** only `POST /mail/drafts/{id}/send` (session + CSRF + draft version + the `digest` of the release
+  card, which covers sender, recipients, subject, text, attachments and invitation). The SMTP envelope is exactly
+  the recipient list of the card. A connection that breaks while sending leaves the draft marked `interrupted`.
+- **Server settings** travel with the password in the vault; a changed `accounts.json` cannot redirect it.
+  `office/mail/` itself is not yet a path-gate protected tree. The agent
+  tool has no send action. This does not stop a program the worker writes and runs as the same OS user.
+- **Mail text is third-party data:** handed to the model with a notice; HTML is converted to text server-side;
+  attachments are only ever downloaded.
+- **Calendar:** what the agent creates is `proposed` until the person accepts it.
+- **Consent:** `pii_risk: high`, so the plugin is installed with CorvinOS but never auto-enabled.
+- **Audit:** `mail.*` events carry ids and counts, never addresses, subjects or text.
+- **Not supported:** OAuth (Microsoft 365, Outlook.com), CalDAV, push, rules, scheduled sending.
+- **Tests:** `core/console/tests/test_mail_e2e.py` and `test_mail_review.py` against `mail_fake_server.py`; the
+  plugin's `tests/`; in a browser `npx playwright test -c playwright.mail.config.ts` (web-next, after a build;
+  `CORVIN_E2E_MARKETPLACE` names the Marketplace checkout). Not tested against a real provider.
+
 ## Tests
 
 `core/console/tests/test_office_e2e.py` (every route, across the apps, and the agent tools), `test_office_review_2026_12_29.py`,

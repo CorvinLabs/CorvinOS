@@ -10,7 +10,7 @@ from pathlib import Path
 from core.paths.tenant import tenant_home
 
 logger = logging.getLogger(__name__)
-KINDS = ("documents", "slides", "sheets", "files")
+KINDS = ("documents", "slides", "sheets", "files", "mail")
 _LEGACY = ("documents", "slides")
 _lock = threading.Lock()
 

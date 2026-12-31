@@ -16,6 +16,8 @@
 #               enable; consent is never granted on someone's behalf
 #   * replaces  the index id this listing supersedes (a plugin that moved tier). An existing
 #               community record of it is upgraded; an operator's uninstall of it is kept
+#   * required  true = part of CorvinOS: installed again whenever it is missing, also after an uninstall. Ids in
+#               corvin_plugins.state.MANDATORY_PLUGINS are also re-enabled and cannot be disabled or uninstalled
 #   * min_version  a marketplace listing older than this is refused (the entry is
 #               skipped and reported, not installed)
 # Documentation: docs/claude-ref/default-plugins.md
@@ -77,6 +79,7 @@ plugins:
       Projects panel can create a project on a fresh installation with no operator step.
   - index_id: plugin:buildin-media-paint
     registry_id: paint
+    required: true
     name: Paint
     min_version: "1.1.1"   # 1.1.1: settle(): text still being typed is part of an inserted drawing
     enable: true
@@ -89,6 +92,7 @@ plugins:
       images). Drawings stay on this machine.
   - index_id: plugin:buildin-media-slides
     registry_id: slides
+    required: true
     name: Slides
     min_version: "1.4.1"   # 1.4.0: first release; the narration is one speaker symbol bottom right
     enable: true
@@ -101,6 +105,7 @@ plugins:
       exported as .pptx.
   - index_id: plugin:buildin-media-documents
     registry_id: documents
+    required: true
     name: Documents
     min_version: "1.2.0"   # 1.2.0: inline.literal/plain, which core/office uses for linked tables
     enable: true
@@ -113,6 +118,7 @@ plugins:
       or PDF.
   - index_id: plugin:buildin-media-sheets
     registry_id: sheets
+    required: true
     name: Sheets
     min_version: "1.1.0"   # 1.1.0: op copy_range and view(values), which the page and core/sheets use
     enable: true
@@ -122,8 +128,20 @@ plugins:
     reason: >-
       Spreadsheets built together with the agent: formulas and charts, .xlsx and CSV, connected to Documents,
       Slides, Paint and the shared office storage.
+  - index_id: plugin:buildin-media-mail
+    registry_id: mail
+    required: true
+    name: Mail & Calendar
+    min_version: "1.0.0"
+    enable: true
+    # Part of the office suite. pii_risk: high / requires_consent: true, so it is installed and left disabled until
+    # the operator enables it once; consent is never granted on someone's behalf.
+    reason: >-
+      Mail and calendar beside the agent: several IMAP/SMTP accounts, drafts, invitations. The agent reads and drafts;
+      only the person sends.
   - index_id: plugin:buildin-security_compliance-child_safety
     registry_id: child_safety
+    required: true
     name: Child Safety
     min_version: "1.0.0"
     enable: true

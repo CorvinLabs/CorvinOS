@@ -162,6 +162,26 @@ def _unlock_chain(fh) -> None:
 
 
 EVENT_SEVERITY: dict[str, str] = {
+    # A mandatory plugin (state.MANDATORY_PLUGINS) was not switched off or removed
+    "plugin.disable_denied": "WARNING",
+    "plugin.uninstall_denied": "WARNING",
+    # Mail & Calendar (core/mail/audit.py): ids and counts, never addresses or text
+    "mail.account_added": "INFO",
+    "mail.account_removed": "INFO",
+    "mail.agent_searched": "INFO",
+    "mail.agent_read": "INFO",
+    "mail.message_moved": "INFO",
+    "mail.attachment_saved": "INFO",
+    "mail.draft_saved": "INFO",
+    "mail.draft_deleted": "INFO",
+    "mail.send_requested": "INFO",
+    "mail.sent": "INFO",
+    "mail.send_failed": "WARNING",
+    "mail.send_refused": "WARNING",
+    "mail.event_saved": "INFO",
+    "mail.event_deleted": "INFO",
+    "mail.calendar_subscribed": "INFO",
+    "mail.calendar_unsubscribed": "INFO",
     # ── Slides (Marketplace plugin `slides`, core/slides) — metadata only ───
     "slides.deck_created": "INFO",
     "slides.deck_deleted": "INFO",
@@ -3940,6 +3960,25 @@ _A2A_USAGE_FIELDS: frozenset[str] = frozenset({
 })
 
 _EVENT_ALLOWLIST: dict[str, frozenset[str]] = {
+    "plugin.disable_denied": frozenset({"plugin_id", "reason", "dependents", "tenant_id"}),
+    "plugin.uninstall_denied": frozenset({"plugin_id", "reason", "tenant_id"}),
+    # Mail & Calendar (core/mail/audit.py): ids and counts, never addresses or text
+    "mail.account_added": frozenset({"account_id", "added_by", "provider", "tenant_id"}),
+    "mail.account_removed": frozenset({"account_id", "added_by", "tenant_id"}),
+    "mail.agent_searched": frozenset({"account_id", "added_by", "result_count", "tenant_id"}),
+    "mail.agent_read": frozenset({"account_id", "added_by", "tenant_id"}),
+    "mail.message_moved": frozenset({"account_id", "added_by", "tenant_id"}),
+    "mail.attachment_saved": frozenset({"account_id", "added_by", "item_id", "tenant_id"}),
+    "mail.draft_saved": frozenset({"added_by", "draft_id", "tenant_id", "version"}),
+    "mail.draft_deleted": frozenset({"added_by", "draft_id", "tenant_id"}),
+    "mail.send_requested": frozenset({"account_id", "added_by", "attachment_count", "draft_id", "recipient_count", "sha256", "tenant_id", "version"}),
+    "mail.sent": frozenset({"account_id", "added_by", "draft_id", "tenant_id"}),
+    "mail.send_failed": frozenset({"account_id", "added_by", "draft_id", "tenant_id"}),
+    "mail.send_refused": frozenset({"added_by", "draft_id", "tenant_id"}),
+    "mail.event_saved": frozenset({"added_by", "event_id", "tenant_id"}),
+    "mail.event_deleted": frozenset({"added_by", "event_id", "tenant_id"}),
+    "mail.calendar_subscribed": frozenset({"added_by", "subscription_id", "tenant_id"}),
+    "mail.calendar_unsubscribed": frozenset({"added_by", "subscription_id", "tenant_id"}),
     # ── Slides (core/slides/audit.py): ids, counts, versions and hashes, never titles, text or paths ──
     "slides.deck_created": frozenset({"tenant_id", "deck_id", "added_by"}),
     "slides.deck_deleted": frozenset({"tenant_id", "deck_id", "added_by"}),
@@ -6062,7 +6101,7 @@ _EVENT_ALLOWLIST: dict[str, frozenset[str]] = {
     "console.consent_revoked": frozenset({"consent_scope", "expires_at", "sid_fingerprint", "surface", "tenant_id", "ttl_s"}),
     "deprecated_api_call": frozenset({"api_name", "audit_ref", "caller_file", "caller_func", "caller_line", "failed", "module", "task_id"}),
     "chat.model_pin_changed": frozenset({"tenant_id", "channel", "model", "scope"}),
-    "os_model.classified": frozenset({"complexity", "confidence", "engine", "outcome", "payload_chars", "selected_model", "tier"}),
+    "os_model.classified": frozenset({"complexity","confidence", "engine", "outcome", "payload_chars", "selected_model", "tier"}),
     "task_item.approval_decided": frozenset({"actor_kind", "decision", "item_id", "tenant_id", "validator_count", "validator_ids", "validators_failed"}),
     "workflow.background_start": frozenset({"bridge_type", "reason_code", "run_id", "status", "tenant_id"}),
     # core/deployment/canary_validation.TenantChainAuditBackend (lazy register_events)

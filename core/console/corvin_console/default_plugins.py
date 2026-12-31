@@ -15,6 +15,10 @@ Rules that make this safe to run on every boot:
   offered only when it reached its intended state: an enable that failed stays ``pending`` and
   is tried again. A damaged ledger is copied aside and rebuilt from the registry; nothing is
   enabled or brought back on its account.
+* **Required entries are always there.** ``required: true`` marks a part of CorvinOS itself (the office suite, Child
+  Safety): it is installed again whenever it has no registry record, whatever the ledger says. A plugin in
+  ``state.MANDATORY_PLUGINS`` is also enabled again, and cannot be disabled or uninstalled. Consent is still never
+  implied: a required plugin that needs it (Mail) is installed and waits for the operator.
 * **Installed ones are kept working.** Every boot checks the ``requirements.txt`` of each enabled
   entry against this interpreter (a CorvinOS update replaces the environment and drops them) and
   installs what is missing or too old; nothing missing means no subprocess and no network. A
@@ -107,6 +111,7 @@ def load_list(path: Optional[Path] = None) -> List[Dict[str, Any]]:
             "name": str(e.get("name") or iid),
             "min_version": str(e.get("min_version") or "0.0.0"),
             "enable": bool(e.get("enable", False)),
+            "required": bool(e.get("required", False)),
             "reason": " ".join(str(e.get("reason") or "").split()),
         })
     return out
@@ -462,7 +467,7 @@ def provision(tenant_id: str, *, entries: Optional[List[Dict[str, Any]]] = None)
         return [{"index_id": e["index_id"], "status": "failed",
                  "error": "plugin subsystem unavailable in this installation"} for e in entries]
     from corvin_plugins.manifest import PluginAlreadyInstalled, PluginOrigin  # type: ignore[import-not-found]
-    from corvin_plugins.state import TenantRegistry  # type: ignore[import-not-found]
+    from corvin_plugins.state import MANDATORY_PLUGINS, TenantRegistry  # type: ignore[import-not-found]
 
     with _lock:
         ledger, ledger_state = _load_ledger(tenant_id)
@@ -482,12 +487,20 @@ def provision(tenant_id: str, *, entries: Optional[List[Dict[str, Any]]] = None)
             reg_id = ledger["offered"].get(e["index_id"], {}).get("registry_id") or e["registry_id"]
             return (records or {}).get(reg_id)
 
+        def due(e: Dict[str, Any]) -> bool:
+            """A required entry that is missing, or a mandatory one that is off: install/enable it (again)."""
+            if not e.get("required") or records is None:
+                return False
+            stored = stored_of(e)
+            return stored is None or (e["registry_id"] in MANDATORY_PLUGINS and not stored.enabled)
+
         # Installed ones too: a raised min_version is how an update (a fix) reaches the downloaded copy.
-        wanted = [e for e in entries if e["index_id"] not in ledger["offered"] or stored_of(e) is not None]
+        wanted = [e for e in entries
+                  if e["index_id"] not in ledger["offered"] or stored_of(e) is not None or due(e)]
         if wanted:
             before = _source_stamp()
             try:
-                if any(e["index_id"] not in ledger["offered"] for e in wanted):
+                if any(e["index_id"] not in ledger["offered"] or due(e) for e in wanted):
                     _resolve._bootstrap.ensure_marketplace_source()
                 _refresh_outdated_source(wanted)
             except Exception:  # noqa: BLE001 — best-effort; resolve reports the real reason
@@ -498,7 +511,8 @@ def provision(tenant_id: str, *, entries: Optional[List[Dict[str, Any]]] = None)
             iid = e["index_id"]
             res: Dict[str, Any] = {"index_id": iid, "name": e["name"]}
             results.append(res)
-            if iid in ledger["offered"]:
+            again = due(e)
+            if iid in ledger["offered"] and not again:
                 res["status"] = "already_offered"
                 stored = stored_of(e)
                 if stored is not None:       # no record: the operator uninstalled it, and it stays that way
@@ -511,14 +525,14 @@ def provision(tenant_id: str, *, entries: Optional[List[Dict[str, Any]]] = None)
             try:
                 stored = (records or {}).get(e["registry_id"])
                 pending = ledger.get("pending", {}).get(iid)
-                if stored is None and records is not None and pending and pending.get("installed"):
+                if not e.get("required") and stored is None and records is not None and pending and pending.get("installed"):
                     # installed by an earlier pass, never enabled, and gone now: the operator uninstalled it
                     res.update(status="skipped", error="the operator uninstalled it")
                     ledger["offered"][iid] = {"registry_id": e["registry_id"], "version": "", "skipped": True}
                     ledger["pending"].pop(iid, None)
                     _write_ledger(tenant_id, ledger)
                     continue
-                if e["replaces"] and e["replaces"] in ledger["offered"] and not pending and \
+                if not e.get("required") and e["replaces"] and e["replaces"] in ledger["offered"] and not pending and \
                         TenantRegistry.load(tenant_id=tenant_id).records.get(e["registry_id"]) is None:
                     # the operator installed the predecessor and later uninstalled it: that stays
                     res.update(status="skipped", error="the operator uninstalled the predecessor listing")
@@ -550,6 +564,8 @@ def provision(tenant_id: str, *, entries: Optional[List[Dict[str, Any]]] = None)
                 owed = bool(e["enable"]) and (
                     stored is None or reclassified or pending is not None or stored.installed_by == "default_plugins"
                 ) and not (stored is not None and not stored.enabled and _operator_disabled(tenant_id, record.plugin_id))
+                if e.get("required") and record.plugin_id in MANDATORY_PLUGINS:
+                    owed = True
                 if owed:
                     # before the install: a host killed in between must still know that the enable is its own to do
                     ledger.setdefault("pending", {})[iid] = {"registry_id": record.plugin_id,
@@ -605,6 +621,8 @@ def provision(tenant_id: str, *, entries: Optional[List[Dict[str, Any]]] = None)
                 _write_ledger(tenant_id, ledger)
             except Exception as exc:  # noqa: BLE001 — one bad entry must not stop the rest
                 res.update(status="failed", error=f"{type(exc).__name__}: {exc}"[:300])
+                if e.get("required"):
+                    res["retry"] = True
                 log.warning("default plugin %s not provisioned: %s", iid, res["error"])
                 _audit(tenant_id, "marketplace.install_failed", iid)
     return results

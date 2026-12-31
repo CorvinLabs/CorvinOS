@@ -2372,15 +2372,50 @@ class OfficeStorageHandler:
             return _result(self.layer_id, t0, 0, absent=True, absent_reason="office storage absent",
                            empty_reason="", applied_reason="")
         removed, unread, errors = 0, 0, []
-        for store in ("sheets", "files"):
+        for store in ("sheets", "files", "mail/drafts"):
             done = _purge_office_store(office / store, subject_id)
             removed, unread, errors = removed + done[0], unread + done[1], errors + done[2]
+        try:
+            if (office / "mail").is_dir():
+                with _office_index_lock(office / "mail"):  # the lock the Mail panel writes under
+                    removed += self._mail(office / "mail", subject_id, self.tenant_id)
+        except Exception as exc:  # noqa: BLE001
+            errors.append(f"mail: {type(exc).__name__}")
         try:
             removed += self._index(office, subject_id)
             removed += _purge_path(office, subject_id)  # a loose file named after the subject
         except Exception as exc:  # noqa: BLE001
             errors.append(f"index: {type(exc).__name__}")
         return _office_result(self.layer_id, t0, "office item", removed, unread, errors)
+
+    @staticmethod
+    def _mail(store: Path, subject_id: str, tenant_id: str) -> int:
+        """Calendar entries that mention the subject, and a mail account that is the subject's (with its password)."""
+        if not subject_id:
+            return 0
+        named = re.compile(rf"(?<![\w.-]){re.escape(subject_id)}(?![\w-]|\.\w)", re.IGNORECASE)
+        mentions = lambda record: bool(named.search(json.dumps(record, ensure_ascii=False)))  # noqa: E731
+        removed = 0
+        calendar = store / "calendar.json"
+        if calendar.is_file():
+            data = json.loads(calendar.read_text(encoding="utf-8"))
+            kept = [event for event in data.get("events", []) if not mentions(event)]
+            if len(kept) != len(data.get("events", [])):
+                removed += len(data["events"]) - len(kept)
+                data["events"] = kept
+                calendar.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        accounts = store / "accounts.json"
+        if accounts.is_file():
+            records = json.loads(accounts.read_text(encoding="utf-8"))
+            gone = [record for record in records if mentions(record)]
+            if gone:
+                from core.mail import host
+
+                for record in gone:
+                    host._forget_secret(tenant_id, host._secret_key("MAIL_PW", record["account_id"]))
+                accounts.write_text(json.dumps([r for r in records if r not in gone], ensure_ascii=False), encoding="utf-8")
+                removed += len(gone)
+        return removed
 
     @staticmethod
     def _index(office: Path, subject_id: str) -> int:
@@ -3505,6 +3540,11 @@ NON_PERSONAL_DIRS: dict[str, str] = {
 #: admission, not an exemption — it belongs in COVERED_DIRS the moment the
 #: writer gains an identity field or a subject-derived filename.
 UNATTRIBUTABLE_DIRS: dict[str, str] = {
+    "child_safety": (
+        "Child Safety policy of the tenant (core/child_safety/state.py): the parent password as a salted scrypt "
+        "hash, schedule and grants, and requests.jsonl with tool class, category and rule id. No record carries a "
+        "person's id, so an Art. 17 request cannot select one; the parent switches the feature off and deletes the folder."
+    ),
     # 2026-12-27 - the Paint page's drawings. A chat's drawings are erased with it (L-canvases).
     "canvases/project": (
         "drawings of a project or of the Paint page: strokes, text and images with no person's "
