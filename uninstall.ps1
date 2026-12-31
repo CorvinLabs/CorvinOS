@@ -298,7 +298,7 @@ function Get-ReceiptValues {
     param([string]$Receipt, [string]$Key)
     $values = @()
     if (-not (Test-Path -LiteralPath $Receipt)) { return $values }
-    $text = Get-Content -LiteralPath $Receipt -Raw -ErrorAction SilentlyContinue
+    $text = Get-Content -LiteralPath $Receipt -Raw -Encoding UTF8 -ErrorAction SilentlyContinue
     if (-not $text) { return $values }
     foreach ($m in [regex]::Matches($text, [regex]::Escape($Key) + '\s*=\s*"([^"]*)"')) {
         $values += $m.Groups[1].Value.Replace('\\', '\')

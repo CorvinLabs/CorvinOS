@@ -1170,7 +1170,7 @@ function Get-InstallChecks {
     $receipt = Join-Path $UvToolDir "uv-receipt.toml"
     if (Test-Path -LiteralPath $receipt) {
         $text = ""
-        try { $text = Get-Content -LiteralPath $receipt -Raw -ErrorAction Stop } catch { }
+        try { $text = Get-Content -LiteralPath $receipt -Raw -Encoding UTF8 -ErrorAction Stop } catch { }
         $m = [regex]::Match([string]$text, 'editable\s*=\s*"((?:[^"\\]|\\.)*)"')
         if ($m.Success) {
             $installedFrom = $m.Groups[1].Value.Replace('\\', '\')

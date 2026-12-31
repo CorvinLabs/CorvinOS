@@ -543,7 +543,7 @@ if ($CorvinRepo) {
     $Src = (Resolve-Path -LiteralPath $CorvinRepo -ErrorAction SilentlyContinue).ProviderPath
     if (-not $Src -or -not (Test-Path -LiteralPath (Join-Path $Src "pyproject.toml"))) { Stop-Update "-CorvinRepo $CorvinRepo is not a CorvinOS source tree" }
 } elseif (Test-Path -LiteralPath $Receipt) {
-    $text = Get-Content -LiteralPath $Receipt -Raw -ErrorAction SilentlyContinue
+    $text = Get-Content -LiteralPath $Receipt -Raw -Encoding UTF8 -ErrorAction SilentlyContinue
     if ($text -match 'editable\s*=\s*"([^"]*)"') { $Src = $Matches[1].Replace('\\', '\') }
 }
 # A failed update/rollback can leave the tool venv without its receipt: the checkout this
