@@ -12,6 +12,7 @@ Security model
 from __future__ import annotations
 
 import hashlib
+import hmac
 import secrets
 import shutil
 import threading
@@ -102,10 +103,16 @@ def status(tenant_id: str, now: float | None = None) -> dict[str, Any]:
     now = time.time() if now is None else now
     s = st.load(tenant_id)
     fails = s["failures"]
+    child = st.active_child(s, now)
     return {
         "configured": bool(s["configured"]), "enabled": bool(s["enabled"]), "profile": s["profile"],
         "timezone": s["timezone"], "schedule": s["schedule"], "lock": s["lock"],
-        "access": st.evaluate(s, now),
+        # what applies to the person using the system right now: the child who entered a PIN, else the tenant policy
+        "access": st.evaluate(st.view_for(s, child), now),
+        "has_children": bool(s["children"]),
+        "active_child": ({"name": child["name"], "profile": child["profile"], "until": s["active_child"]["until"]}
+                         if child else None),
+        "pin_locked_s": max(0, int(s["pin_failures"].get("locked_until", 0) - now)),
         "login_locked_s": max(0, int(fails.get("locked_until", 0) - now)),
         "profiles": list(st.PROFILES), "days": list(st.DAYS),
     }
@@ -250,16 +257,160 @@ def set_access(tenant_id: str, action: str, minutes: int | None = None,
 
 
 # ---- requests / grants ---------------------------------------------------------------------------------
+def _child_names(s: dict[str, Any]) -> dict[str, str]:
+    return {c["id"]: c["name"] for c in s.get("children", [])}
+
+
 def list_requests(tenant_id: str, now: float | None = None) -> dict[str, Any]:
     s = st.load(tenant_id)
     now = time.time() if now is None else now
     reqs = st.pending_requests(tenant_id, now)
+    names = _child_names(s)
+    for r in reqs:
+        if r.get("child"):
+            r["child_name"] = names.get(r["child"], "")
     if s["notify"]["detail"] == "details":
         # Context for the release decision: how often the same thing was blocked in the last day.
         inc = st.read_incidents(tenant_id, now)
         for r in reqs:
             r["hits_24h"] = sum(1 for i in inc if i.get("target") == r["target"] and now - i.get("ts", 0) <= 86400)
     return {"requests": reqs, "grants": [g for g in s["grants"] if g.get("until", 0) > now]}
+
+
+# ---- children: one PIN each, own profile and schedule ---------------------------------------------------
+def _public_child(c: dict[str, Any]) -> dict[str, Any]:
+    return {k: c[k] for k in ("id", "name", "profile", "schedule", "timezone")}
+
+
+def list_children(tenant_id: str) -> dict[str, Any]:
+    s = st.load(tenant_id)
+    ac = st.active_child(s)
+    return {"children": [{**_public_child(c), "active": bool(ac and ac["id"] == c["id"])} for c in s["children"]],
+            "max": st.MAX_CHILDREN}
+
+
+def _clean_name(name: Any) -> str:
+    n = str(name or "").strip()
+    if not n or len(n) > 40 or any(ord(c) < 32 for c in n):
+        raise StateError("a child needs a name of 1 to 40 characters")
+    return n
+
+
+def add_child(tenant_id: str, name: str, profile: str, pin: str | None = None) -> dict[str, Any]:
+    """Create a child. Returns the child WITH its PIN once, so the parent can hand it over."""
+    cur = st.load(tenant_id)
+    if not cur["configured"]:
+        raise StateError("Child Safety is not set up yet")
+    if len(cur["children"]) >= st.MAX_CHILDREN:
+        raise StateError(f"at most {st.MAX_CHILDREN} children")
+    if profile not in st.PROFILES:
+        raise StateError(f"unknown profile {profile!r}")
+    name = _clean_name(name)
+    if any(c["name"].lower() == name.lower() for c in cur["children"]):
+        raise StateError("a child with this name already exists")
+    taken = {c["pin"] for c in cur["children"]}
+    pin = st.validate_pin(pin, taken) if pin else st.new_pin(taken)
+    child = {"id": secrets.token_hex(4), "name": name, "profile": profile, "pin": pin,
+             "schedule": {d: [] for d in st.DAYS}, "timezone": "local"}
+    audit.emit("childsafety.child_added", tenant_id=tenant_id, child=child["id"], profile=profile)
+    st.mutate(tenant_id, lambda s: s["children"].append(child))
+    return {**_public_child(child), "pin": pin}
+
+
+def _find(s: dict[str, Any], child_id: str) -> dict[str, Any]:
+    c = next((c for c in s["children"] if c["id"] == child_id), None)
+    if c is None:
+        raise StateError("no such child")
+    return c
+
+
+def update_child(tenant_id: str, child_id: str, *, name: str | None = None, profile: str | None = None,
+                 schedule: dict | None = None, timezone: str | None = None) -> dict[str, Any]:
+    cur = st.load(tenant_id)
+    c = _find(cur, child_id)
+    new = {"name": c["name"] if name is None else _clean_name(name),
+           "profile": c["profile"] if profile is None else profile,
+           "schedule": c["schedule"] if schedule is None else st.validate_schedule(schedule),
+           "timezone": c["timezone"] if timezone is None else st.validate_timezone(timezone)}
+    if new["profile"] not in st.PROFILES:
+        raise StateError(f"unknown profile {new['profile']!r}")
+    if any(o["id"] != child_id and o["name"].lower() == new["name"].lower() for o in cur["children"]):
+        raise StateError("a child with this name already exists")
+    audit.emit("childsafety.child_updated", tenant_id=tenant_id, child=child_id, profile=new["profile"])
+
+    def m(s):
+        _find(s, child_id).update(new)
+
+    st.mutate(tenant_id, m)
+    return list_children(tenant_id)
+
+
+def remove_child(tenant_id: str, child_id: str) -> dict[str, Any]:
+    _find(st.load(tenant_id), child_id)
+    audit.emit("childsafety.child_removed", tenant_id=tenant_id, child=child_id)
+
+    def m(s):
+        s["children"] = [c for c in s["children"] if c["id"] != child_id]
+        if (s.get("active_child") or {}).get("id") == child_id:
+            s["active_child"] = None
+        s["grants"] = [g for g in s["grants"] if g.get("child") != child_id]
+
+    st.mutate(tenant_id, m)
+    return list_children(tenant_id)
+
+
+def reveal_pin(tenant_id: str, child_id: str) -> str:
+    """Show a child's PIN to the logged-in parent (a child may forget it). Every view is audited."""
+    c = _find(st.load(tenant_id), child_id)
+    audit.emit("childsafety.pin_viewed", tenant_id=tenant_id, child=child_id)
+    return c["pin"]
+
+
+def set_pin(tenant_id: str, child_id: str, pin: str | None = None) -> str:
+    cur = st.load(tenant_id)
+    _find(cur, child_id)
+    taken = {c["pin"] for c in cur["children"] if c["id"] != child_id}
+    new = st.validate_pin(pin, taken) if pin else st.new_pin(taken)
+    audit.emit("childsafety.pin_changed", tenant_id=tenant_id, child=child_id)
+    st.mutate(tenant_id, lambda s: _find(s, child_id).update({"pin": new}))
+    return new
+
+
+def child_enter(tenant_id: str, pin: str, now: float | None = None) -> dict[str, Any]:
+    """A child types their PIN: from now on their profile and schedule apply (until they leave or it expires)."""
+    now = time.time() if now is None else now
+    s = st.load(tenant_id)
+    if not s["configured"] or not s["children"]:
+        raise StateError("no children are set up")
+    wait = int(s["pin_failures"].get("locked_until", 0) - now)
+    if wait > 0:
+        raise StateError(f"too many attempts - try again in {wait} s")
+    pin = str(pin or "").strip()
+    match = next((c for c in s["children"] if hmac.compare_digest(c["pin"], pin)), None)
+    if match is None:
+        def bad(x):
+            f = x["pin_failures"]
+            f["count"] = int(f.get("count", 0)) + 1
+            if f["count"] > FAIL_FREE:
+                f["locked_until"] = now + min(BACKOFF_MAX_S, BACKOFF_BASE_S * 2 ** (f["count"] - FAIL_FREE - 1))
+            return f["count"], max(0, int(f.get("locked_until", 0) - now))
+
+        count, locked = st.mutate(tenant_id, bad)
+        audit.emit("childsafety.pin_failed", tenant_id=tenant_id, failures=count, locked_s=locked)
+        raise StateError("wrong PIN")
+    audit.emit("childsafety.child_entered", tenant_id=tenant_id, child=match["id"])
+    st.mutate(tenant_id, lambda x: x.update({"pin_failures": {"count": 0, "locked_until": 0},
+                                              "active_child": {"id": match["id"], "until": now + st.ACTIVE_CHILD_TTL_S}}))
+    return status(tenant_id, now)
+
+
+def child_leave(tenant_id: str, now: float | None = None) -> dict[str, Any]:
+    now = time.time() if now is None else now
+    ac = st.active_child(st.load(tenant_id), now)
+    if ac is not None:
+        audit.emit("childsafety.child_left", tenant_id=tenant_id, child=ac["id"])
+    st.mutate(tenant_id, lambda x: x.update({"active_child": None}))
+    return status(tenant_id, now)
 
 
 # ---- notifications to a trusted person -------------------------------------------------------------------
@@ -287,6 +438,7 @@ def list_incidents(tenant_id: str, now: float | None = None, limit: int = 100) -
     if not n["enabled"]:
         return {"enabled": False, "incidents": []}
     inc = st.read_incidents(tenant_id, now)
+    names = _child_names(st.load(tenant_id))
     out = []
     for i in inc:
         cat = st.SERIOUS.get(i.get("target", ""))
@@ -297,7 +449,8 @@ def list_incidents(tenant_id: str, now: float | None = None, limit: int = 100) -
             repeated = near >= n["repeat_threshold"]
         if not ((cat is not None and n["triggers"][cat]) or repeated):
             continue
-        item = {"id": i["id"], "ts": i["ts"], "target": i["target"], "reason": cat or "repeated"}
+        item = {"id": i["id"], "ts": i["ts"], "target": i["target"], "reason": cat or "repeated",
+                "child_name": names.get(i.get("child") or "", "")}
         if n["detail"] == "details":
             item.update({"kind": i.get("kind"), "rule_id": i.get("rule_id"), "profile": i.get("profile")})
         out.append(item)
@@ -321,7 +474,7 @@ def approve_request(tenant_id: str, request_id: str, minutes: int, now: float | 
     def m(s):
         s["grants"] = [g for g in s["grants"] if g.get("until", 0) > now][-50:]
         s["grants"].append({"id": secrets.token_hex(6), "kind": req["kind"], "target": req["target"],
-                            "until": now + int(minutes) * 60})
+                            "until": now + int(minutes) * 60, "child": req.get("child")})
         s["resolved"][request_id] = {"decision": "approved", "ts": int(now)}
         _trim_resolved(s)
 

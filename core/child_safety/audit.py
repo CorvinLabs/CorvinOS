@@ -22,10 +22,19 @@ ALLOWED_FIELDS: dict[str, frozenset[str]] = {
     "childsafety.recovery_used": frozenset(_B),
     "childsafety.disabled": frozenset(_B),
     "childsafety.notify_changed": frozenset(_B | {"enabled", "channel", "detail"}),
+    "childsafety.child_added": frozenset(_B | {"child", "profile"}),
+    "childsafety.child_updated": frozenset(_B | {"child", "profile"}),
+    "childsafety.child_removed": frozenset(_B | {"child"}),
+    "childsafety.pin_viewed": frozenset(_B | {"child"}),
+    "childsafety.pin_changed": frozenset(_B | {"child"}),
+    "childsafety.child_entered": frozenset(_B | {"child"}),
+    "childsafety.child_left": frozenset(_B | {"child"}),
+    "childsafety.pin_failed": frozenset(_B | {"failures", "locked_s"}),
 }
 SEVERITY = {
     "childsafety.auth_failed": "WARNING", "childsafety.auth_lockout": "WARNING",
-    "childsafety.recovery_used": "CRITICAL", "childsafety.disabled": "CRITICAL",
+    "childsafety.recovery_used": "CRITICAL", "childsafety.pin_viewed": "WARNING",
+    "childsafety.pin_failed": "WARNING", "childsafety.child_removed": "WARNING", "childsafety.disabled": "CRITICAL",
     "childsafety.password_changed": "WARNING", "childsafety.request_denied": "INFO",
 }
 

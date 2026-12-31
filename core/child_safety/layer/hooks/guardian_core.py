@@ -124,6 +124,16 @@ def _state_module():
     return state
 
 
+def _touches_protected(tool_input) -> bool:
+    """True when a tool call names Child Safety's own files (policy, PINs, incidents). A protected person must
+    not read them: the PINs are stored so the parent can show them."""
+    try:
+        blob = repr(tool_input).lower().replace("\\\\", "/").replace("\\", "/")
+    except Exception:  # noqa: BLE001
+        return True
+    return "child_safety" in blob or "corvinlabs.guardian" in blob
+
+
 def gate(ctx, kind: str, subject: str, tool_input: dict | None = None, now: float | None = None):
     """Evaluate one event. Returns the message to show when it must be blocked, else None.
 
@@ -136,11 +146,13 @@ def gate(ctx, kind: str, subject: str, tool_input: dict | None = None, now: floa
     s = cs.load(tid)  # StateError (unreadable policy) propagates -> deny
     if not (s.get("configured") and s.get("enabled")):
         return None
-    profile = s["profile"]
+    child = cs.active_child(s, now)  # the child who entered a PIN; None -> the tenant-wide policy
+    child_id = child["id"] if child else None
+    profile = child["profile"] if child else s["profile"]
     policy = load_policy(profile)
 
     # 1. parent lock / weekly schedule
-    acc = cs.evaluate(s, now)
+    acc = cs.evaluate(cs.view_for(s, child), now)
     if not acc["allowed"]:
         if kind != "response" and cs.note_blocked_once(tid, "access:" + acc["reason"], now=now):
             ctx.audit_write("guardian.access_blocked", {"tenant_id": tid, "profile": profile,
@@ -148,6 +160,10 @@ def gate(ctx, kind: str, subject: str, tool_input: dict | None = None, now: floa
         return message(policy, "locked" if acc["reason"] == "parent_locked" else "outside_window")
 
     # 2. content / tool rules
+    if kind == "tool" and profile != "novice" and _touches_protected(tool_input):
+        ctx.audit_write("guardian.action_blocked", {"tenant_id": tid, "profile": profile,
+                                                    "tool_class": "protected_files", "rule_id": "PF1"})
+        return message(policy, "tool")
     if kind == "prompt":
         hit = decide_input(policy, subject)
         grant_kind, event = "category", "guardian.input_flagged"
@@ -161,11 +177,11 @@ def gate(ctx, kind: str, subject: str, tool_input: dict | None = None, now: floa
         return None
     target, rule_id = hit
     if (s.get("notify") or {}).get("enabled"):
-        cs.add_incident(tid, kind, target, rule_id, profile, now)  # metadata only; never raises
+        cs.add_incident(tid, kind, target, rule_id, profile, now, child_id)  # metadata only; never raises
     if target not in UNGRANTABLE:
-        if cs.active_grant(s, grant_kind, target, now):
+        if cs.active_grant(s, grant_kind, target, now, child_id):
             return None
-        cs.add_request(tid, grant_kind, target, rule_id, profile, now)
+        cs.add_request(tid, grant_kind, target, rule_id, profile, now, child_id)
     if event == "guardian.action_blocked":
         payload = {"tenant_id": tid, "profile": profile, "tool_class": target, "rule_id": rule_id}
     else:

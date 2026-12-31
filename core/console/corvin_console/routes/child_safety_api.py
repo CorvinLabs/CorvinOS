@@ -97,6 +97,18 @@ class NotifyBody(BaseModel):
     repeat_threshold: int | None = None
 
 
+class PinBody(BaseModel):
+    pin: str = Field(max_length=16)
+
+
+class ChildBody(BaseModel):
+    name: str | None = Field(default=None, max_length=40)
+    profile: str | None = Field(default=None, max_length=20)
+    pin: str | None = Field(default=None, max_length=16)
+    schedule: dict | None = None
+    timezone: str | None = Field(default=None, max_length=64)
+
+
 class PasswordBody(BaseModel):
     old_password: str = Field(max_length=256)
     new_password: str = Field(max_length=256)
@@ -193,6 +205,49 @@ async def put_notify(body: NotifyBody, rec: Write, x_parent_token: ParentToken =
 async def get_incidents(rec: Read, x_parent_token: ParentToken = None) -> dict:
     tenant = _parent(rec, x_parent_token)
     return await _call(service.list_incidents, tenant)
+
+
+@router.post("/child-safety/child/enter")
+async def child_enter(body: PinBody, rec: Write) -> dict:
+    return await _call(service.child_enter, _gate(rec), body.pin)
+
+
+@router.post("/child-safety/child/leave")
+async def child_leave(rec: Write) -> dict:
+    return await _call(service.child_leave, _gate(rec))
+
+
+@router.get("/child-safety/children")
+async def get_children(rec: Read, x_parent_token: ParentToken = None) -> dict:
+    return await _call(service.list_children, _parent(rec, x_parent_token))
+
+
+@router.post("/child-safety/children")
+async def post_child(body: ChildBody, rec: Write, x_parent_token: ParentToken = None) -> dict:
+    tenant = _parent(rec, x_parent_token)
+    return await _call(service.add_child, tenant, body.name or "", body.profile or "", body.pin)
+
+
+@router.put("/child-safety/children/{child_id}")
+async def put_child(child_id: str, body: ChildBody, rec: Write, x_parent_token: ParentToken = None) -> dict:
+    tenant = _parent(rec, x_parent_token)
+    return await _call(service.update_child, tenant, child_id, name=body.name, profile=body.profile,
+                       schedule=body.schedule, timezone=body.timezone)
+
+
+@router.delete("/child-safety/children/{child_id}")
+async def delete_child(child_id: str, rec: Write, x_parent_token: ParentToken = None) -> dict:
+    return await _call(service.remove_child, _parent(rec, x_parent_token), child_id)
+
+
+@router.post("/child-safety/children/{child_id}/pin/reveal")
+async def reveal_pin(child_id: str, rec: Write, x_parent_token: ParentToken = None) -> dict:
+    return {"pin": await _call(service.reveal_pin, _parent(rec, x_parent_token), child_id)}
+
+
+@router.put("/child-safety/children/{child_id}/pin")
+async def put_pin(child_id: str, body: ChildBody, rec: Write, x_parent_token: ParentToken = None) -> dict:
+    return {"pin": await _call(service.set_pin, _parent(rec, x_parent_token), child_id, body.pin)}
 
 
 @router.delete("/child-safety/grants/{grant_id}")
