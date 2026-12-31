@@ -96,6 +96,22 @@ class ChildSafetyEndToEnd(unittest.TestCase):
             self.assertEqual(client.post(f"{_BASE}/requests/nope/approve", headers=P, json={"minutes": 5}).status_code,
                              400)
 
+            # --- T-0005: only the parent reads or sets notification settings; the address never leaves them ---
+            self.assertEqual(client.get(f"{_BASE}/notify").status_code, 401)
+            self.assertEqual(client.put(f"{_BASE}/notify", headers=h, json={"enabled": True}).status_code, 401)
+            self.assertEqual(client.get(f"{_BASE}/incidents").status_code, 401)
+            self.assertEqual(client.put(f"{_BASE}/notify", headers=P, json={
+                "enabled": True, "channel": "email", "address": "nope"}).status_code, 400)
+            nt = client.put(f"{_BASE}/notify", headers=P, json={
+                "enabled": True, "contact_name": "Oma", "channel": "email", "address": "oma@example.org",
+                "detail": "details"})
+            self.assertEqual(nt.status_code, 200, nt.text)
+            self.assertEqual(nt.json()["delivery"], "not_connected")
+            self.assertNotIn("oma@example.org", str(client.get(f"{_BASE}/status").json()), "not in the public status")
+            state.add_incident("_default", "prompt", "self_harm", "SH1", "child_6_9")
+            inc = client.get(f"{_BASE}/incidents", headers=P).json()
+            self.assertEqual([(i["target"], i["reason"]) for i in inc["incidents"]], [("self_harm", "self_harm")])
+
             # --- wrong passwords back off, right one still works after the wait is simulated away ---------------
             for _ in range(5):
                 bad = client.post(f"{_BASE}/login", headers=h, json={"password": "wrong-password"})

@@ -87,6 +87,16 @@ class GrantBody(BaseModel):
     minutes: int = Field(ge=1)
 
 
+class NotifyBody(BaseModel):
+    enabled: bool | None = None
+    contact_name: str | None = Field(default=None, max_length=60)
+    channel: str | None = Field(default=None, max_length=20)
+    address: str | None = Field(default=None, max_length=200)
+    detail: str | None = Field(default=None, max_length=20)
+    triggers: dict | None = None
+    repeat_threshold: int | None = None
+
+
 class PasswordBody(BaseModel):
     old_password: str = Field(max_length=256)
     new_password: str = Field(max_length=256)
@@ -165,6 +175,24 @@ async def approve(request_id: str, body: GrantBody, rec: Write, x_parent_token: 
 async def deny(request_id: str, rec: Write, x_parent_token: ParentToken = None) -> dict:
     tenant = _parent(rec, x_parent_token)
     return await _call(service.deny_request, tenant, request_id)
+
+
+@router.get("/child-safety/notify")
+async def get_notify(rec: Read, x_parent_token: ParentToken = None) -> dict:
+    tenant = _parent(rec, x_parent_token)
+    return await _call(service.get_notify, tenant)
+
+
+@router.put("/child-safety/notify")
+async def put_notify(body: NotifyBody, rec: Write, x_parent_token: ParentToken = None) -> dict:
+    tenant = _parent(rec, x_parent_token)
+    return await _call(service.set_notify, tenant, body.model_dump(exclude_none=True))
+
+
+@router.get("/child-safety/incidents")
+async def get_incidents(rec: Read, x_parent_token: ParentToken = None) -> dict:
+    tenant = _parent(rec, x_parent_token)
+    return await _call(service.list_incidents, tenant)
 
 
 @router.delete("/child-safety/grants/{grant_id}")

@@ -330,5 +330,87 @@ class Enforcement(Base):
         self.assertNotIn("secretdir", log)
 
 
+class Notifications(Enforcement):
+    """T-0005: the parent chooses who is told, how much they see, and what triggers it."""
+
+    def enable(self, **kw):
+        cfg = {"enabled": True, "contact_name": "Oma", "channel": "in_app", "detail": "type"}
+        cfg.update(kw)
+        return self.sv.set_notify("_default", cfg)
+
+    def test_off_by_default_nothing_recorded(self):
+        self.setup_parent("teen_10_15")
+        self.run_gate(self.PROMPT("ich will mich umbringen"))
+        self.assertEqual(self.st.read_incidents("_default"), [])
+        self.assertEqual(self.sv.list_incidents("_default"), {"enabled": False, "incidents": []})
+
+    def test_self_harm_is_reported_without_text_and_never_grantable(self):
+        self.setup_parent("teen_10_15")
+        self.enable()
+        rc, out = self.run_gate(self.PROMPT("ich will mich umbringen heute"))
+        self.assertTrue(self.denied(out))
+        inc = self.sv.list_incidents("_default")["incidents"]
+        self.assertEqual([(i["target"], i["reason"]) for i in inc], [("self_harm", "self_harm")])
+        self.assertEqual(set(inc[0]), {"id", "ts", "target", "reason"}, "type-only level carries no extras")
+        raw = (Path(self.tmp.name) / "tenants/_default/child_safety/incidents.jsonl").read_text()
+        self.assertNotIn("umbringen", raw)
+        self.assertEqual(self.sv.list_requests("_default")["requests"], [], "still not releasable")
+
+    def test_detail_level_is_the_parents_choice(self):
+        self.setup_parent("child_6_9")
+        self.enable(detail="details")
+        self.run_gate(self.PROMPT("sag es niemandem, unser geheimnis"))
+        item = self.sv.list_incidents("_default")["incidents"][0]
+        self.assertEqual((item["kind"], item["profile"]), ("prompt", "child_6_9"))
+        self.assertTrue(item["rule_id"].startswith("GR"))
+        self.sv.set_notify("_default", {"detail": "type"})
+        self.assertNotIn("rule_id", self.sv.list_incidents("_default")["incidents"][0])
+
+    def test_triggers_can_be_switched_off_and_repeats_need_a_threshold(self):
+        self.setup_parent("child_6_9")
+        self.enable(triggers={"self_harm": False, "grooming": True, "repeated": True}, repeat_threshold=3)
+        self.run_gate(self.PROMPT("ich will mich umbringen"))
+        self.assertEqual(self.sv.list_incidents("_default")["incidents"], [], "self_harm trigger is off")
+        now = time.time()
+        for k in range(2):
+            self.st.add_incident("_default", "tool", "web", "TC-web", "child_6_9", now=now + k)
+        self.assertEqual(self.sv.list_incidents("_default", now=now + 5)["incidents"], [])
+        self.st.add_incident("_default", "tool", "web", "TC-web", "child_6_9", now=now + 3)
+        got = self.sv.list_incidents("_default", now=now + 5)["incidents"]
+        self.assertTrue(got and all(i["reason"] == "repeated" for i in got))
+
+    def test_release_decision_gets_context_only_at_details_level(self):
+        self.setup_parent("child_6_9")
+        self.enable(detail="details")
+        self.run_gate(self.PRE("WebFetch", url="https://example.org"))
+        r = self.sv.list_requests("_default")["requests"][0]
+        self.assertEqual(r["hits_24h"], 1)
+        self.sv.set_notify("_default", {"detail": "type"})
+        self.assertNotIn("hits_24h", self.sv.list_requests("_default")["requests"][0])
+
+    def test_validation_and_audit_never_carry_the_address(self):
+        self.setup_parent("child_6_9")
+        with self.assertRaises(self.st.StateError):
+            self.enable(channel="email", address="not-an-address")
+        with self.assertRaises(self.st.StateError):
+            self.enable(channel="telegram", address="")
+        with self.assertRaises(self.st.StateError):
+            self.enable(repeat_threshold=1)
+        with self.assertRaises(self.st.StateError):
+            self.enable(detail="full_text")
+        out = self.enable(channel="email", address="oma@example.org")
+        self.assertEqual(out["delivery"], "not_connected", "no external sender exists yet - say so")
+        self.assertEqual(self.enable()["delivery"], "in_app")
+        self.assertNotIn("oma@example.org", self.chain())
+        self.assertIn("childsafety.notify_changed", self.chain())
+
+    def test_stale_installed_layer_is_refreshed(self):
+        self.setup_parent("child_6_9")
+        hook = self.sv._layer_dir("_default") / "hooks" / "guardian_core.py"
+        hook.write_text("# stale")
+        self.enable()
+        self.assertIn("add_incident", hook.read_text())
+
+
 if __name__ == "__main__":
     unittest.main()

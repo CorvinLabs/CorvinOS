@@ -22,7 +22,7 @@ export interface Status {
   profiles: Profile[];
   days: Day[];
 }
-export interface BlockedRequest { id: string; ts: number; kind: "tool_class" | "category" | "access"; target: string; rule_id: string; profile: string }
+export interface BlockedRequest { id: string; ts: number; kind: "tool_class" | "category" | "access"; target: string; rule_id: string; profile: string; hits_24h?: number }
 export interface Grant { id: string; kind: string; target: string; until: number }
 export interface Requests { requests: BlockedRequest[]; grants: Grant[] }
 
@@ -60,3 +60,25 @@ export const changePassword = (old_password: string, new_password: string, token
   api<{ ok: boolean }>(`${P}/password`, {
     method: "POST", csrf, headers: ph(token), body: { old_password, new_password },
   });
+
+export type NotifyChannel = "in_app" | "email" | "telegram" | "discord";
+export interface Notify {
+  enabled: boolean;
+  contact_name: string;
+  channel: NotifyChannel;
+  address: string;
+  detail: "type" | "details";
+  triggers: { self_harm: boolean; grooming: boolean; repeated: boolean };
+  repeat_threshold: number;
+  /** `not_connected`: the channel is stored but nothing sends to it yet. */
+  delivery: "in_app" | "not_connected";
+}
+export interface Incident {
+  id: string; ts: number; target: string; reason: "self_harm" | "grooming" | "repeated";
+  kind?: string; rule_id?: string; profile?: string;
+}
+export interface Incidents { enabled: boolean; detail?: string; contact_name?: string; channel?: string; incidents: Incident[] }
+export const getNotify = (token: string) => api<Notify>(`${P}/notify`, { headers: ph(token) });
+export const putNotify = (n: Partial<Notify>, token: string, csrf: string) =>
+  api<Notify>(`${P}/notify`, { method: "PUT", csrf, headers: ph(token), body: n });
+export const getIncidents = (token: string) => api<Incidents>(`${P}/incidents`, { headers: ph(token) });
