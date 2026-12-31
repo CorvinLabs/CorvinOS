@@ -17,13 +17,15 @@ const msg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 export function NotifyCard({ token, csrf, lang, guard }: Props) {
   const n = NOTIFY_TEXT[lang];
   const q = useQuery({ queryKey: ["cs-notify"], queryFn: () => cs.getNotify(token) });
+  const ch = useQuery({ queryKey: ["cs-channels"], queryFn: () => cs.getChannels(token), refetchInterval: 20000 });
+  const up = new Map((ch.data?.channels ?? []).map((c) => [c.channel, c.connected]));
   const [draft, setDraft] = React.useState<cs.Notify | null>(null);
   const [done, setDone] = React.useState(false);
   React.useEffect(() => { if (q.data && !draft) setDraft(q.data); }, [q.data, draft]);
   const save = useMutation({
     mutationFn: (d: cs.Notify) => cs.putNotify({
       enabled: d.enabled, contact_name: d.contact_name, channel: d.channel, address: d.address,
-      detail: d.detail, triggers: d.triggers, repeat_threshold: d.repeat_threshold,
+      detail: d.detail, triggers: d.triggers, repeat_threshold: d.repeat_threshold, language: d.language,
     }, token, csrf),
     onSuccess: (r) => { setDraft(r); setDone(true); void q.refetch(); },
     onError: (e) => { setDone(false); guard(e); },
@@ -31,6 +33,7 @@ export function NotifyCard({ token, csrf, lang, guard }: Props) {
   if (!draft) return <Card className="p-4 text-sm text-muted-foreground">{q.isError ? msg(q.error) : "…"}</Card>;
   const set = (p: Partial<cs.Notify>) => { setDone(false); setDraft({ ...draft, ...p }); };
   const external = draft.channel !== "in_app";
+  const live = external && up.get(draft.channel) === true;
   return (
     <Card className="flex flex-col gap-2 p-4" data-testid="notify-card">
       <h3 className="font-medium">{n.title}</h3>
@@ -45,7 +48,15 @@ export function NotifyCard({ token, csrf, lang, guard }: Props) {
         <label className="flex flex-col gap-1 text-sm">{n.channel}
           <select className={field} value={draft.channel} aria-label={n.channel}
             onChange={(e) => set({ channel: e.target.value as cs.NotifyChannel })}>
-            {Object.entries(n.channels).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+            {Object.entries(n.channels).map(([k, v]) => (
+              <option key={k} value={k}>{k === "in_app" ? v : `${v} (${up.get(k as cs.NotifyChannel) ? n.yes : n.no})`}</option>
+            ))}
+          </select>
+        </label>
+        <label className="flex flex-col gap-1 text-sm">{n.language}
+          <select className={field} value={draft.language} aria-label={n.language}
+            onChange={(e) => set({ language: e.target.value as "en" | "de" })}>
+            {Object.entries(n.langs).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
           </select>
         </label>
         {external && (
@@ -53,7 +64,12 @@ export function NotifyCard({ token, csrf, lang, guard }: Props) {
             <Input value={draft.address} maxLength={200} autoComplete="off" onChange={(e) => set({ address: e.target.value })} aria-label={n.address} />
           </label>
         )}
-        {external && <div role="status" data-testid="notify-not-connected" className="rounded-md border border-border bg-muted/40 px-3 py-2 text-sm">{n.notConnected}</div>}
+        {external && !live && (
+          <div role="status" data-testid="notify-not-connected" className="rounded-md border border-border bg-muted/40 px-3 py-2 text-sm">
+            {n.notConnected} {n.connectHint}
+          </div>
+        )}
+        {live && <div role="status" data-testid="notify-connected" className="rounded-md border border-border bg-muted/40 px-3 py-2 text-sm">{n.connected(n.channels[draft.channel])}</div>}
         <label className="flex flex-col gap-1 text-sm">{n.detail}
           <select className={field} value={draft.detail} aria-label={n.detail}
             onChange={(e) => set({ detail: e.target.value as cs.Notify["detail"] })}>

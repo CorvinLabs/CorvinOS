@@ -87,7 +87,19 @@ class GrantBody(BaseModel):
     minutes: int = Field(ge=1)
 
 
+def _connected_channels() -> set[str]:
+    """The messaging bridges THIS install has connected and enabled (the Bridges page's own definition)."""
+    try:
+        from corvin_console.routes import bridges as b
+        state = b._read_state()
+        return {ch for ch in service.st.NOTIFY_CHANNELS if ch in b.CHANNELS
+                and b._channel_connected(ch) and b._channel_enabled(ch, state)}
+    except Exception:  # noqa: BLE001 - unknown means "not connected"
+        return set()
+
+
 class NotifyBody(BaseModel):
+    language: str | None = Field(default=None, max_length=5)
     enabled: bool | None = None
     contact_name: str | None = Field(default=None, max_length=60)
     channel: str | None = Field(default=None, max_length=20)
@@ -192,13 +204,21 @@ async def deny(request_id: str, rec: Write, x_parent_token: ParentToken = None) 
 @router.get("/child-safety/notify")
 async def get_notify(rec: Read, x_parent_token: ParentToken = None) -> dict:
     tenant = _parent(rec, x_parent_token)
-    return await _call(service.get_notify, tenant)
+    return await _call(service.get_notify, tenant, await asyncio.to_thread(_connected_channels))
+
+
+@router.get("/child-safety/channels")
+async def get_channels(rec: Read, x_parent_token: ParentToken = None) -> dict:
+    _parent(rec, x_parent_token)
+    ok = await asyncio.to_thread(_connected_channels)
+    return {"channels": [{"channel": c, "connected": c in ok} for c in service.st.NOTIFY_CHANNELS if c != "in_app"]}
 
 
 @router.put("/child-safety/notify")
 async def put_notify(body: NotifyBody, rec: Write, x_parent_token: ParentToken = None) -> dict:
     tenant = _parent(rec, x_parent_token)
-    return await _call(service.set_notify, tenant, body.model_dump(exclude_none=True))
+    return await _call(service.set_notify, tenant, body.model_dump(exclude_none=True),
+                       await asyncio.to_thread(_connected_channels))
 
 
 @router.get("/child-safety/incidents")

@@ -20,7 +20,7 @@ const status = {
 };
 const notify = {
   enabled: false, contact_name: "", channel: "in_app", address: "", detail: "type",
-  triggers: { self_harm: true, grooming: true, repeated: true }, repeat_threshold: 5, delivery: "in_app",
+  triggers: { self_harm: true, grooming: true, repeated: true }, repeat_threshold: 5, language: "en", delivery: "in_app",
 };
 let puts: unknown[] = [];
 
@@ -30,11 +30,13 @@ function handlers(over: Record<string, unknown> = {}) {
     http.post(`${BASE}/login`, () => HttpResponse.json({ parent_token: "tok" })),
     http.get(`${BASE}/requests`, () => HttpResponse.json({
       requests: [{ id: "r1", ts: 1_700_000_000, kind: "tool_class", target: "web", rule_id: "TC-web", profile: "child_6_9", hits_24h: 3 }], grants: [] })),
+    http.get(`${BASE}/channels`, () => HttpResponse.json({ channels: [
+      { channel: "email", connected: false }, { channel: "telegram", connected: true }, { channel: "discord", connected: false }] })),
     http.get(`${BASE}/notify`, () => HttpResponse.json({ ...notify, ...over })),
     http.put(`${BASE}/notify`, async ({ request }) => {
       const b = await request.json() as Record<string, unknown>;
       puts.push(b);
-      return HttpResponse.json({ ...notify, ...b, delivery: b.channel === "in_app" ? "in_app" : "not_connected" });
+      return HttpResponse.json({ ...notify, ...b, delivery: b.channel === "in_app" ? "in_app" : b.channel === "telegram" ? "bridge" : "not_connected" });
     }),
     http.get(`${BASE}/incidents`, () => HttpResponse.json({
       enabled: true, detail: "details", incidents: [
@@ -71,7 +73,13 @@ describe("notification settings", () => {
     await within(card).findByLabelText("How to reach them");
     expect(within(card).queryByTestId("notify-not-connected")).toBeNull();
     fireEvent.change(within(card).getByLabelText("How to reach them"), { target: { value: "email" } });
-    expect(within(card).getByTestId("notify-not-connected")).toHaveTextContent(/not connected yet/);
+    expect(within(card).getByTestId("notify-not-connected")).toHaveTextContent(/not connected on this installation/);
+    expect(within(card).getByRole("option", { name: "Telegram (connected)" })).toBeInTheDocument();
+    expect(within(card).getByRole("option", { name: "Email (not connected)" })).toBeInTheDocument();
+    fireEvent.change(within(card).getByLabelText("How to reach them"), { target: { value: "telegram" } });
+    expect(within(card).getByTestId("notify-connected")).toHaveTextContent("Messages go out through your Telegram bridge.");
+    expect(within(card).queryByTestId("notify-not-connected")).toBeNull();
+    fireEvent.change(within(card).getByLabelText("How to reach them"), { target: { value: "email" } });
     fireEvent.change(within(card).getByLabelText("Address or number"), { target: { value: "oma@example.org" } });
     fireEvent.change(within(card).getByLabelText("How much to show"), { target: { value: "details" } });
     fireEvent.click(within(card).getByRole("button", { name: "Save notification settings" }));

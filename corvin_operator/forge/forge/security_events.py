@@ -1210,6 +1210,7 @@ EVENT_SEVERITY: dict[str, str] = {
     "childsafety.child_left": "INFO",
     "childsafety.pin_failed": "WARNING",
     "guardian.access_blocked": "INFO",
+    "guardian.report_queued": "WARNING",
     # Layer 4 — Plugin Lifecycle (core/plugins/corvin_plugins/lifecycle.py)
     # Metadata only: plugin_id, error_class. NEVER: error text with sensitive content.
     "plugin.initialization_failed":     "WARNING", # L4: plugin boot error
@@ -5133,6 +5134,7 @@ _EVENT_ALLOWLIST: dict[str, frozenset[str]] = {
     "childsafety.child_left": frozenset({"tenant_id", "child"}),
     "childsafety.pin_failed": frozenset({"tenant_id", "failures", "locked_s"}),
     "guardian.access_blocked": frozenset({"tenant_id", "profile", "reason"}),
+    "guardian.report_queued": frozenset({"tenant_id", "channel", "reason"}),
     # CONCEPT-0112 P3 - mirrored by corvin_core/failure_classes.py (no prompt, no ids).
     "turn.failure_classified": frozenset({
         "tenant_id", "failure_class", "reason_code", "source", "exit_code",
