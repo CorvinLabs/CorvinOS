@@ -112,6 +112,23 @@ class ChildSafetyEndToEnd(unittest.TestCase):
             inc = client.get(f"{_BASE}/incidents", headers=P).json()
             self.assertEqual([(i["target"], i["reason"]) for i in inc["incidents"]], [("self_harm", "self_harm")])
 
+            # --- T-0004: children with their own PIN; the PIN decides who the system treats as present ---------
+            self.assertEqual(client.get(f"{_BASE}/children").status_code, 401)
+            self.assertEqual(client.post(f"{_BASE}/children", headers=h, json={"name": "Mia", "profile": "child_6_9"}).status_code, 401)
+            mia = client.post(f"{_BASE}/children", headers=P, json={"name": "Mia", "profile": "child_6_9"})
+            self.assertEqual(mia.status_code, 200, mia.text)
+            mia = mia.json()
+            self.assertRegex(mia["pin"], r"^\d{4}$")
+            self.assertNotIn(mia["pin"], str(client.get(f"{_BASE}/children", headers=P).json()), "PIN only on demand")
+            self.assertNotIn(mia["pin"], str(client.get(f"{_BASE}/status").json()))
+            self.assertEqual(client.post(f"{_BASE}/children/{mia['id']}/pin/reveal", headers=h).status_code, 401)
+            self.assertEqual(client.post(f"{_BASE}/children/{mia['id']}/pin/reveal", headers=P).json()["pin"], mia["pin"])
+            self.assertEqual(client.post(f"{_BASE}/child/enter", headers=h, json={"pin": "00000"}).status_code, 400)
+            entered = client.post(f"{_BASE}/child/enter", headers=h, json={"pin": mia["pin"]})
+            self.assertEqual(entered.status_code, 200, entered.text)
+            self.assertEqual(entered.json()["active_child"]["name"], "Mia")
+            self.assertEqual(client.post(f"{_BASE}/child/leave", headers=h).json()["active_child"], None)
+
             # --- wrong passwords back off, right one still works after the wait is simulated away ---------------
             for _ in range(5):
                 bad = client.post(f"{_BASE}/login", headers=h, json={"password": "wrong-password"})
