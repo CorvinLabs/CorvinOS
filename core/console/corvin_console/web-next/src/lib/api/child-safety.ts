@@ -64,7 +64,7 @@ export const changePassword = (old_password: string, new_password: string, token
     method: "POST", csrf, headers: ph(token), body: { old_password, new_password },
   });
 
-export type NotifyChannel = "in_app" | "email" | "telegram" | "discord";
+export type NotifyChannel = "in_app" | "email" | "telegram" | "discord" | "whatsapp" | "slack" | "signal" | "teams";
 export interface Notify {
   enabled: boolean;
   contact_name: string;
@@ -73,8 +73,9 @@ export interface Notify {
   detail: "type" | "details";
   triggers: { self_harm: boolean; grooming: boolean; repeated: boolean };
   repeat_threshold: number;
-  /** `not_connected`: the channel is stored but nothing sends to it yet. */
-  delivery: "in_app" | "not_connected";
+  language: "en" | "de";
+  /** `bridge`: this install has that bridge connected; `not_connected`: the choice is stored but nothing can send. */
+  delivery: "in_app" | "bridge" | "not_connected";
 }
 export interface Incident {
   id: string; ts: number; target: string; reason: "self_harm" | "grooming" | "repeated";
@@ -84,6 +85,8 @@ export interface Incidents { enabled: boolean; detail?: string; contact_name?: s
 export const getNotify = (token: string) => api<Notify>(`${P}/notify`, { headers: ph(token) });
 export const putNotify = (n: Partial<Notify>, token: string, csrf: string) =>
   api<Notify>(`${P}/notify`, { method: "PUT", csrf, headers: ph(token), body: n });
+export const getChannels = (token: string) =>
+  api<{ channels: { channel: NotifyChannel; connected: boolean }[] }>(`${P}/channels`, { headers: ph(token) });
 export const getIncidents = (token: string) => api<Incidents>(`${P}/incidents`, { headers: ph(token) });
 
 export interface Child { id: string; name: string; profile: Profile; schedule: Schedule; timezone: string; active: boolean }

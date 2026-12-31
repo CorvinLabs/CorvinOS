@@ -414,12 +414,19 @@ def child_leave(tenant_id: str, now: float | None = None) -> dict[str, Any]:
 
 
 # ---- notifications to a trusted person -------------------------------------------------------------------
-def get_notify(tenant_id: str) -> dict[str, Any]:
+def _delivery(n: dict[str, Any], connected: set[str] | None) -> str:
+    """'in_app' (no bridge needed), 'bridge' (the channel's bridge is connected here) or 'not_connected'."""
+    if n["channel"] == "in_app":
+        return "in_app"
+    return "bridge" if connected is not None and n["channel"] in connected else "not_connected"
+
+
+def get_notify(tenant_id: str, connected: set[str] | None = None) -> dict[str, Any]:
     n = st.load(tenant_id)["notify"]
-    return {**n, "delivery": "in_app" if n["channel"] == "in_app" else "not_connected"}
+    return {**n, "delivery": _delivery(n, connected)}
 
 
-def set_notify(tenant_id: str, raw: dict[str, Any]) -> dict[str, Any]:
+def set_notify(tenant_id: str, raw: dict[str, Any], connected: set[str] | None = None) -> dict[str, Any]:
     cur = st.load(tenant_id)
     if not cur["configured"]:
         raise StateError("Child Safety is not set up yet")
@@ -428,7 +435,7 @@ def set_notify(tenant_id: str, raw: dict[str, Any]) -> dict[str, Any]:
                channel=new["channel"], detail=new["detail"])
     st.mutate(tenant_id, lambda x: x.update({"notify": new}))
     provision_layer(tenant_id, enabled=cur["enabled"])  # refresh the hooks that record incidents
-    return get_notify(tenant_id)
+    return get_notify(tenant_id, connected)
 
 
 def list_incidents(tenant_id: str, now: float | None = None, limit: int = 100) -> dict[str, Any]:
@@ -441,15 +448,10 @@ def list_incidents(tenant_id: str, now: float | None = None, limit: int = 100) -
     names = _child_names(st.load(tenant_id))
     out = []
     for i in inc:
-        cat = st.SERIOUS.get(i.get("target", ""))
-        repeated = False
-        if cat is None and n["triggers"]["repeated"]:
-            near = sum(1 for j in inc if j.get("target") == i.get("target")
-                       and 0 <= i["ts"] - j.get("ts", 0) <= st.REPEAT_WINDOW_S)
-            repeated = near >= n["repeat_threshold"]
-        if not ((cat is not None and n["triggers"][cat]) or repeated):
+        reason = st.incident_reason(n, inc, i)
+        if reason is None:
             continue
-        item = {"id": i["id"], "ts": i["ts"], "target": i["target"], "reason": cat or "repeated",
+        item = {"id": i["id"], "ts": i["ts"], "target": i["target"], "reason": reason,
                 "child_name": names.get(i.get("child") or "", "")}
         if n["detail"] == "details":
             item.update({"kind": i.get("kind"), "rule_id": i.get("rule_id"), "profile": i.get("profile")})

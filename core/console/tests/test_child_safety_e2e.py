@@ -108,6 +108,10 @@ class ChildSafetyEndToEnd(unittest.TestCase):
             self.assertEqual(nt.status_code, 200, nt.text)
             self.assertEqual(nt.json()["delivery"], "not_connected")
             self.assertNotIn("oma@example.org", str(client.get(f"{_BASE}/status").json()), "not in the public status")
+            self.assertEqual(client.get(f"{_BASE}/channels").status_code, 401)
+            chans = client.get(f"{_BASE}/channels", headers=P).json()["channels"]
+            self.assertIn("email", [c["channel"] for c in chans])
+            self.assertTrue(all(c["connected"] is False for c in chans), "a fresh install has no bridge connected")
             state.add_incident("_default", "prompt", "self_harm", "SH1", "child_6_9")
             inc = client.get(f"{_BASE}/incidents", headers=P).json()
             self.assertEqual([(i["target"], i["reason"]) for i in inc["incidents"]], [("self_harm", "self_harm")])

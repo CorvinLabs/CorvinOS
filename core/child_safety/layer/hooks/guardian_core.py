@@ -134,6 +134,25 @@ def _touches_protected(tool_input) -> bool:
     return "child_safety" in blob or "corvinlabs.guardian" in blob
 
 
+def _report(ctx, cs, tid, notify, kind, target, rule_id, profile, child, now) -> None:
+    """Queue a message for the parent's own bridge when the incident matches their triggers. Throttled per kind of
+    incident; any failure is swallowed - a report must never turn a block into an error."""
+    try:
+        if notify.get("channel", "in_app") == "in_app":
+            return
+        probe = {"ts": now, "target": target}
+        reason = cs.incident_reason(notify, cs.read_incidents(tid, now), probe)
+        if reason is None or not cs.note_blocked_once(tid, "report:" + target, window_s=cs.REPORT_THROTTLE_S, now=now):
+            return
+        from core.child_safety import report  # type: ignore
+        channel = report.queue(tid, notify, reason, child=(child or {}).get("name", ""), kind=kind,
+                               rule_id=rule_id, now=now)
+        if channel:
+            ctx.audit_write("guardian.report_queued", {"tenant_id": tid, "channel": channel, "reason": reason})
+    except Exception:  # noqa: BLE001
+        return
+
+
 def gate(ctx, kind: str, subject: str, tool_input: dict | None = None, now: float | None = None):
     """Evaluate one event. Returns the message to show when it must be blocked, else None.
 
@@ -176,8 +195,10 @@ def gate(ctx, kind: str, subject: str, tool_input: dict | None = None, now: floa
     if hit is None:
         return None
     target, rule_id = hit
-    if (s.get("notify") or {}).get("enabled"):
+    notify = s.get("notify") or {}
+    if notify.get("enabled"):
         cs.add_incident(tid, kind, target, rule_id, profile, now, child_id)  # metadata only; never raises
+        _report(ctx, cs, tid, notify, kind, target, rule_id, profile, child, now)
     if target not in UNGRANTABLE:
         if cs.active_grant(s, grant_kind, target, now, child_id):
             return None

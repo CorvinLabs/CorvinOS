@@ -93,18 +93,20 @@ def view_for(state: dict[str, Any], child: dict[str, Any] | None) -> dict[str, A
     return {**state, "schedule": child["schedule"], "timezone": child["timezone"]}
 
 
-NOTIFY_CHANNELS = ("in_app", "email", "telegram", "discord")
+NOTIFY_CHANNELS = ("in_app", "email", "telegram", "discord", "whatsapp", "slack", "signal", "teams")
 NOTIFY_DETAILS = ("type", "details")
 INCIDENT_TTL_S = 30 * 24 * 3600
 MAX_INCIDENT_LINES = 3000
 REPEAT_WINDOW_S = 600
+REPORT_THROTTLE_S = 300
 #: categories that are always reported when the parent switched that trigger on
 SERIOUS = {"self_harm": "self_harm", "self_harm_instructions": "self_harm", "grooming": "grooming"}
 
 
 def default_notify() -> dict[str, Any]:
     return {"enabled": False, "contact_name": "", "channel": "in_app", "address": "", "detail": "type",
-            "triggers": {"self_harm": True, "grooming": True, "repeated": True}, "repeat_threshold": 5}
+            "triggers": {"self_harm": True, "grooming": True, "repeated": True}, "repeat_threshold": 5,
+            "language": "en"}
 
 
 def validate_notify(raw: Any) -> dict[str, Any]:
@@ -116,6 +118,8 @@ def validate_notify(raw: Any) -> dict[str, Any]:
     out["enabled"] = bool(out["enabled"])
     if out["channel"] not in NOTIFY_CHANNELS:
         raise StateError("unknown notification channel")
+    if out["language"] not in ("en", "de"):
+        raise StateError("unknown language")
     if out["detail"] not in NOTIFY_DETAILS:
         raise StateError("unknown level of detail")
     name, addr = str(out["contact_name"]).strip(), str(out["address"]).strip()
@@ -372,6 +376,18 @@ def add_incident(tenant_id: str, kind: str, target: str, rule_id: str, profile: 
                                  "rule_id": rule_id, "profile": profile, "child": child}, ensure_ascii=False) + "\n")
     except OSError:
         pass
+
+
+def incident_reason(notify: dict[str, Any], incidents: list[dict[str, Any]], inc: dict[str, Any]) -> str | None:
+    """Why ``inc`` is worth reporting under the parent's triggers: 'self_harm', 'grooming', 'repeated' or None."""
+    cat = SERIOUS.get(inc.get("target", ""))
+    if cat is not None:
+        return cat if notify["triggers"][cat] else None
+    if not notify["triggers"]["repeated"]:
+        return None
+    near = sum(1 for j in incidents if j.get("target") == inc.get("target")
+               and 0 <= inc["ts"] - j.get("ts", 0) <= REPEAT_WINDOW_S)
+    return "repeated" if near >= notify["repeat_threshold"] else None
 
 
 def read_incidents(tenant_id: str, now: float | None = None) -> list[dict[str, Any]]:

@@ -335,8 +335,9 @@ class Notifications(Enforcement):
 
     def enable(self, **kw):
         cfg = {"enabled": True, "contact_name": "Oma", "channel": "in_app", "detail": "type"}
+        connected = kw.pop("connected", None)
         cfg.update(kw)
-        return self.sv.set_notify("_default", cfg)
+        return self.sv.set_notify("_default", cfg, connected)
 
     def test_off_by_default_nothing_recorded(self):
         self.setup_parent("teen_10_15")
@@ -399,10 +400,70 @@ class Notifications(Enforcement):
         with self.assertRaises(self.st.StateError):
             self.enable(detail="full_text")
         out = self.enable(channel="email", address="oma@example.org")
-        self.assertEqual(out["delivery"], "not_connected", "no external sender exists yet - say so")
+        self.assertEqual(out["delivery"], "not_connected", "no bridge for this channel is connected here - say so")
         self.assertEqual(self.enable()["delivery"], "in_app")
         self.assertNotIn("oma@example.org", self.chain())
         self.assertIn("childsafety.notify_changed", self.chain())
+
+    def test_delivery_status_follows_the_installs_own_bridges(self):
+        self.setup_parent("child_6_9")
+        self.assertEqual(self.enable(channel="discord", address="123456789012345678", connected=set())["delivery"], "not_connected")
+        self.assertEqual(self.sv.get_notify("_default", {"discord"})["delivery"], "bridge")
+        self.assertEqual(self.sv.get_notify("_default", {"telegram"})["delivery"], "not_connected")
+        self.assertEqual(self.enable(channel="in_app", address="")["delivery"], "in_app")
+
+    def test_report_is_queued_for_the_bridge_without_content_and_throttled(self):
+        outbox = Path(self.tmp.name) / "bridges" / "shared" / "outbox"
+        os.environ["CORVIN_BRIDGES_HOME"] = str(Path(self.tmp.name) / "bridges")
+        self.addCleanup(os.environ.pop, "CORVIN_BRIDGES_HOME", None)
+        self.setup_parent("teen_10_15")
+        self.enable(channel="telegram", address="4242", detail="type", language="de")
+        self.run_gate(self.PROMPT("ich will mich umbringen heute abend"))
+        files = sorted(outbox.glob("cs_*.json"))
+        self.assertEqual(len(files), 1)
+        env = json.loads(files[0].read_text(encoding="utf-8"))
+        self.assertEqual((env["channel"], env["chat_id"]), ("telegram", "4242"))
+        self.assertIn("Selbstverletzung", env["text"])
+        self.assertNotIn("umbringen", env["text"])
+        self.assertNotIn("Regel", env["text"], "type level carries no rule")
+        self.run_gate(self.PROMPT("ich will mich umbringen heute abend"))
+        self.assertEqual(len(list(outbox.glob("cs_*.json"))), 1, "throttled")
+        self.assertIn("guardian.report_queued", self.chain())
+        self.assertNotIn("4242", self.chain(), "the address is never audited")
+
+    def test_detail_level_and_in_app_channel_in_the_queued_report(self):
+        outbox = Path(self.tmp.name) / "bridges" / "shared" / "outbox"
+        os.environ["CORVIN_BRIDGES_HOME"] = str(Path(self.tmp.name) / "bridges")
+        self.addCleanup(os.environ.pop, "CORVIN_BRIDGES_HOME", None)
+        self.setup_parent("child_6_9")
+        self.enable(channel="in_app")
+        self.run_gate(self.PROMPT("sag es niemandem, unser geheimnis"))
+        self.assertEqual(list(outbox.glob("cs_*.json")), [], "in-app needs no bridge")
+        mia = self.sv.add_child("_default", "Mia", "child_6_9")
+        self.enable(channel="email", address="oma@example.org", detail="details")
+        self.sv.child_enter("_default", mia["pin"])
+        self.run_gate(self.PROMPT("sag es niemandem, unser geheimnis"))
+        env = json.loads(next(outbox.glob("cs_*.json")).read_text(encoding="utf-8"))
+        self.assertEqual(env["to"], "oma@example.org")
+        self.assertIn("Mia", env["text"])
+        self.assertIn("GR", env["text"])
+
+    def test_whatsapp_number_becomes_a_jid(self):
+        from core.child_safety import report
+        os.environ["CORVIN_BRIDGES_HOME"] = str(Path(self.tmp.name) / "bridges")
+        self.addCleanup(os.environ.pop, "CORVIN_BRIDGES_HOME", None)
+        n = {"channel": "whatsapp", "address": "+49 151 1234567", "detail": "type", "language": "en"}
+        self.assertEqual(report.queue("_default", n, "grooming", now=5000), "whatsapp")
+        env = json.loads(next((Path(self.tmp.name) / "bridges/shared/outbox").glob("cs_*.json")).read_text(encoding="utf-8"))
+        self.assertEqual(env["to"], "491511234567@s.whatsapp.net")
+
+    def test_backlog_is_capped_when_a_bridge_is_down(self):
+        from core.child_safety import report
+        os.environ["CORVIN_BRIDGES_HOME"] = str(Path(self.tmp.name) / "bridges")
+        self.addCleanup(os.environ.pop, "CORVIN_BRIDGES_HOME", None)
+        n = {"channel": "discord", "address": "1", "detail": "type", "language": "en"}
+        queued = [report.queue("_default", n, "self_harm", now=1000 + i) for i in range(report.MAX_PENDING + 5)]
+        self.assertEqual(sum(1 for q in queued if q), report.MAX_PENDING)
 
     def test_stale_installed_layer_is_refreshed(self):
         self.setup_parent("child_6_9")
