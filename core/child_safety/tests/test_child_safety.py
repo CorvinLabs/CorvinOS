@@ -448,6 +448,15 @@ class Notifications(Enforcement):
         self.assertIn("Mia", env["text"])
         self.assertIn("GR", env["text"])
 
+    def test_whatsapp_number_becomes_a_jid(self):
+        from core.child_safety import report
+        os.environ["CORVIN_BRIDGES_HOME"] = str(Path(self.tmp.name) / "bridges")
+        self.addCleanup(os.environ.pop, "CORVIN_BRIDGES_HOME", None)
+        n = {"channel": "whatsapp", "address": "+49 151 1234567", "detail": "type", "language": "en"}
+        self.assertEqual(report.queue("_default", n, "grooming", now=5000), "whatsapp")
+        env = json.loads(next((Path(self.tmp.name) / "bridges/shared/outbox").glob("cs_*.json")).read_text(encoding="utf-8"))
+        self.assertEqual(env["to"], "491511234567@s.whatsapp.net")
+
     def test_backlog_is_capped_when_a_bridge_is_down(self):
         from core.child_safety import report
         os.environ["CORVIN_BRIDGES_HOME"] = str(Path(self.tmp.name) / "bridges")

@@ -21,6 +21,7 @@ export function NotifyCard({ token, csrf, lang, guard }: Props) {
   const up = new Map((ch.data?.channels ?? []).map((c) => [c.channel, c.connected]));
   const [draft, setDraft] = React.useState<cs.Notify | null>(null);
   const [done, setDone] = React.useState(false);
+  const [help, setHelp] = React.useState(false);
   React.useEffect(() => { if (q.data && !draft) setDraft(q.data); }, [q.data, draft]);
   const save = useMutation({
     mutationFn: (d: cs.Notify) => cs.putNotify({
@@ -63,6 +64,19 @@ export function NotifyCard({ token, csrf, lang, guard }: Props) {
           <label className="flex flex-col gap-1 text-sm">{n.address}
             <Input value={draft.address} maxLength={200} autoComplete="off" onChange={(e) => set({ address: e.target.value })} aria-label={n.address} />
           </label>
+        )}
+        {external && (
+          <div className="flex flex-col gap-1">
+            <div><Button type="button" size="sm" variant="ghost" aria-expanded={help} onClick={() => setHelp((v) => !v)}>
+              {help ? n.helpHide : n.helpButton}
+            </Button></div>
+            {help && (
+              <div role="note" data-testid="notify-help" className="rounded-md border border-border bg-muted/40 px-3 py-2 text-sm">
+                <div className="mb-1 font-medium">{n.helpTitle}: {n.channels[draft.channel]}</div>
+                <ol className="ml-4 list-decimal space-y-1">{(n.help[draft.channel] ?? []).map((s, i) => <li key={i}>{s}</li>)}</ol>
+              </div>
+            )}
+          </div>
         )}
         {external && !live && (
           <div role="status" data-testid="notify-not-connected" className="rounded-md border border-border bg-muted/40 px-3 py-2 text-sm">

@@ -87,6 +87,23 @@ describe("notification settings", () => {
     expect(puts[0]).toMatchObject({ enabled: true, contact_name: "Oma", channel: "email", address: "oma@example.org", detail: "details" });
   });
 
+  it("explains per channel where to find the address, behind a help button", async () => {
+    handlers({ enabled: true, channel: "telegram" });
+    await login();
+    fireEvent.click(screen.getByRole("tab", { name: "Settings" }));
+    const card = await screen.findByTestId("notify-card");
+    await within(card).findByLabelText("Address or number");
+    expect(within(card).queryByTestId("notify-help")).toBeNull();
+    fireEvent.click(within(card).getByRole("button", { name: "Where do I find this?" }));
+    expect(within(card).getByTestId("notify-help")).toHaveTextContent("@userinfobot");
+    fireEvent.change(within(card).getByLabelText("How to reach them"), { target: { value: "discord" } });
+    expect(within(card).getByTestId("notify-help")).toHaveTextContent("Copy Channel ID");
+    fireEvent.change(within(card).getByLabelText("How to reach them"), { target: { value: "whatsapp" } });
+    expect(within(card).getByTestId("notify-help")).toHaveTextContent("country code");
+    fireEvent.click(within(card).getByRole("button", { name: "Hide help" }));
+    expect(within(card).queryByTestId("notify-help")).toBeNull();
+  });
+
   it("lists reported incidents and shows how often a request was blocked", async () => {
     handlers({ enabled: true });
     await login();

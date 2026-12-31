@@ -70,7 +70,11 @@ def queue(tenant_id: str, notify: dict[str, Any], reason: str, *, child: str = "
         rid = secrets.token_hex(6)
         env = {"msg_id": f"cs_{rid}", "channel": channel, "chat_id": address, "text": text,
                "reply_subject": "Child Safety notice", "tenant_id": tenant_id, "_child_safety": True, "ts": now}
-        if channel in ("whatsapp", "email"):
+        if channel == "whatsapp":
+            digits = "".join(ch for ch in address if ch.isdigit())
+            jid = address if "@" in address else (f"{digits}@s.whatsapp.net" if digits else address)
+            env["to"] = env["chat_id"] = jid          # the WhatsApp bridge routes on a JID
+        elif channel == "email":
             env["to"] = address
         tmp = out / f".cs_{rid}.tmp"
         tmp.write_text(json.dumps(env, ensure_ascii=False), encoding="utf-8")
