@@ -20,6 +20,9 @@ import {
 } from "@/lib/child-safety";
 import { TEXT, hasChild, passwordAttrs, useLang, type Lang, type Text } from "@/lib/child-safety-text";
 import { cn } from "@/lib/utils";
+import { Notice, field, label, msg } from "@/components/child-safety-ui";
+import { ScheduleEditor } from "@/components/child-safety-schedule";
+import { ChildEntry, ChildrenTab } from "@/components/child-safety-children";
 import { IncidentList, NotifyCard, hitsLabel } from "@/components/child-safety-notify";
 
 const PROFILES: cs.Profile[] = ["child_6_9", "teen_10_15", "novice"];
@@ -51,22 +54,6 @@ function PasswordField(props: {
     </div>
   );
 }
-const label = "text-xs font-medium text-muted-foreground";
-const field = "rounded-md border border-border bg-card px-2 py-1 text-sm";
-
-function Notice({ kind, children }: { kind: "error" | "ok" | "info"; children: React.ReactNode }) {
-  return (
-    <div role={kind === "error" ? "alert" : "status"} className={cn("rounded-md border px-3 py-2 text-sm",
-      kind === "error" && "border-destructive/50 bg-destructive/10 text-destructive",
-      kind === "ok" && "border-emerald-500/40 bg-emerald-500/10",
-      kind === "info" && "border-border bg-muted/40")}>
-      {children}
-    </div>
-  );
-}
-
-const msg = (e: unknown) => (e instanceof Error ? e.message : String(e));
-
 export function ChildSafetyPage() {
   const { session } = useAuth();
   const csrf = session?.csrf_token ?? "";
@@ -110,6 +97,7 @@ export function ChildSafetyPage() {
       ) : (
         <>
           <StatusCard st={st} />
+          <ChildEntry st={st} csrf={csrf} lang={lang} refresh={refresh} />
           {token ? (
             <ParentArea st={st} token={token} csrf={csrf} refresh={refresh} guard={guard}
               onLogout={() => { void cs.logout(token, csrf).catch(() => undefined); setToken(null); }}
@@ -262,14 +250,14 @@ function ParentLogin(props: {
   );
 }
 
-const TABS = ["Access", "Schedule", "Requests", "Settings"] as const;
+const TABS = ["Access", "Schedule", "Children", "Requests", "Settings"] as const;
 type Tab = (typeof TABS)[number];
 
 function ParentArea(props: {
   st: cs.Status; token: string; csrf: string; refresh: () => void; guard: (e: unknown) => void;
   onLogout: () => void; onRecovered: (r: { recovery_code: string; parent_token: string }) => void;
 }) {
-  const { t } = useT();
+  const { t, lang } = useT();
   const [tab, setTab] = React.useState<Tab>("Access");
   const reqs = useQuery({
     queryKey: ["child-safety", "requests"], queryFn: () => cs.getRequests(props.token), refetchInterval: 10_000,
@@ -291,6 +279,7 @@ function ParentArea(props: {
       </div>
       {tab === "Access" && <AccessTab {...props} />}
       {tab === "Schedule" && <ScheduleTab {...props} />}
+      {tab === "Children" && <ChildrenTab token={props.token} csrf={props.csrf} lang={lang} guard={props.guard} refresh={props.refresh} />}
       {tab === "Requests" && <RequestsTab {...props} data={reqs.data} reload={() => void reqs.refetch()} />}
       {tab === "Settings" && <SettingsTab {...props} />}
     </Card>
@@ -350,56 +339,12 @@ function AccessTab({ st, token, csrf, refresh, guard }: TabProps) {
 }
 
 function ScheduleTab({ st, token, csrf, refresh, guard }: TabProps) {
-  const { t, lang } = useT();
-  const [sched, setSched] = React.useState<cs.Schedule>(() => structuredClone(st.schedule));
-  const [tz, setTz] = React.useState(st.timezone);
-  const problem = scheduleProblem(sched, lang);
-  const dirty = JSON.stringify(sched) !== JSON.stringify(st.schedule) || tz !== st.timezone;
-  const save = useMutation({ mutationFn: () => cs.putConfig({ schedule: sched, timezone: tz }, token, csrf), onSuccess: refresh, onError: guard });
-  const none = DAYS.every((d) => sched[d].length === 0);
-  const setWin = (d: cs.Day, i: number, k: 0 | 1, v: string) =>
-    setSched((s) => ({ ...s, [d]: s[d].map((w, j) => (j === i ? (k === 0 ? [v, w[1]] : [w[0], v]) : w) as [string, string]) }));
+  const { lang } = useT();
   return (
-    <div className="flex flex-col gap-3">
-      <Notice kind="info">
-        {none ? t.noTimes : t.outsideClosed}
-      </Notice>
-      {DAYS.map((d) => (
-        <div key={d} className="flex flex-wrap items-center gap-2 border-b border-border/50 pb-2" data-testid={`day-${d}`}>
-          <span className="w-24 text-sm font-medium">{t.days[d]}</span>
-          <div className="flex flex-1 flex-wrap items-center gap-2">
-            {sched[d].map(([a, b], i) => (
-              <span key={i} className="flex items-center gap-1">
-                <input type="time" className={field} value={a} aria-label={t.startN(t.days[d], i + 1)} onChange={(e) => setWin(d, i, 0, e.target.value)} />
-                <span>-</span>
-                <input type="time" className={field} value={b === "24:00" ? "23:59" : b} aria-label={t.endN(t.days[d], i + 1)} onChange={(e) => setWin(d, i, 1, e.target.value)} />
-                <Button size="sm" variant="ghost" aria-label={t.removeWindow(i + 1, t.days[d])}
-                  onClick={() => setSched((s) => ({ ...s, [d]: s[d].filter((_, j) => j !== i) }))}>x</Button>
-              </span>
-            ))}
-            {sched[d].length === 0 && <span className="text-sm text-muted-foreground">{t.closedLower}</span>}
-          </div>
-          <Button size="sm" variant="outline" disabled={sched[d].length >= MAX_WINDOWS}
-            onClick={() => setSched((s) => ({ ...s, [d]: [...s[d], ["15:00", "18:00"]] }))}>
-            <Clock className="mr-1 h-3 w-3" />{t.add}
-          </Button>
-        </div>
-      ))}
-      <div className="flex flex-wrap items-center gap-2">
-        <Button size="sm" variant="outline" onClick={() => setSched((s) => copyDay(s, "mon", ["tue", "wed", "thu", "fri"]))}>{t.copyMonday}</Button>
-        <Button size="sm" variant="outline" onClick={() => setSched(structuredClone(cs_empty))}>{t.clearAll}</Button>
-        <label className="ml-auto flex items-center gap-2 text-sm"><span className={label}>{t.timeZone}</span>
-          <Input className="h-8 w-44" value={tz} onChange={(e) => setTz(e.target.value)} aria-label={t.timeZone} placeholder={t.tzPlaceholder} />
-        </label>
-      </div>
-      {problem && <Notice kind="error">{problem}</Notice>}
-      {save.isError && <Notice kind="error">{msg(save.error)}</Notice>}
-      {save.isSuccess && !dirty && <Notice kind="ok">{t.saved}</Notice>}
-      <Button disabled={!dirty || problem !== null || save.isPending} onClick={() => save.mutate()}>{t.saveSchedule}</Button>
-    </div>
+    <ScheduleEditor lang={lang} schedule={st.schedule} timezone={st.timezone} guard={guard} onSaved={refresh}
+      save={(schedule, timezone) => cs.putConfig({ schedule, timezone }, token, csrf)} />
   );
 }
-const cs_empty: cs.Schedule = { mon: [], tue: [], wed: [], thu: [], fri: [], sat: [], sun: [] };
 
 function RequestsTab({ token, csrf, guard, data, reload }: TabProps & { data?: cs.Requests; reload: () => void }) {
   const { t, lang } = useT();
@@ -417,7 +362,7 @@ function RequestsTab({ token, csrf, guard, data, reload }: TabProps & { data?: c
         <ul className="flex flex-col gap-2">
           {data?.requests.map((r) => (
             <li key={r.id} className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border p-2" data-testid="request-row">
-              <div><div className="text-sm font-medium">{targetLabel(r.kind, r.target, lang)}</div>
+              <div><div className="text-sm font-medium">{targetLabel(r.kind, r.target, lang)}{r.child_name ? ` - ${r.child_name}` : ""}</div>
                 <div className="text-xs text-muted-foreground">{t.blocked} {new Date(r.ts * 1000).toLocaleString()}</div>
                 {r.hits_24h !== undefined && <div className="text-xs text-muted-foreground" data-testid="hits-24h">{hitsLabel(lang, r.hits_24h)}</div>}</div>
               <div className="flex items-center gap-2">

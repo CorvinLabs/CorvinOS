@@ -351,7 +351,7 @@ class Notifications(Enforcement):
         self.assertTrue(self.denied(out))
         inc = self.sv.list_incidents("_default")["incidents"]
         self.assertEqual([(i["target"], i["reason"]) for i in inc], [("self_harm", "self_harm")])
-        self.assertEqual(set(inc[0]), {"id", "ts", "target", "reason"}, "type-only level carries no extras")
+        self.assertEqual(set(inc[0]), {"id", "ts", "target", "reason", "child_name"}, "type-only level carries no extras")
         raw = (Path(self.tmp.name) / "tenants/_default/child_safety/incidents.jsonl").read_text()
         self.assertNotIn("umbringen", raw)
         self.assertEqual(self.sv.list_requests("_default")["requests"], [], "still not releasable")
@@ -410,6 +410,119 @@ class Notifications(Enforcement):
         hook.write_text("# stale")
         self.enable()
         self.assertIn("add_incident", hook.read_text())
+
+
+class Children(Enforcement):
+    """T-0004: each child has a PIN, a profile and a schedule; the PIN that was entered decides what applies."""
+
+    def two_kids(self):
+        self.setup_parent("child_6_9")
+        self.mia = self.sv.add_child("_default", "Mia", "child_6_9")
+        self.ben = self.sv.add_child("_default", "Ben", "teen_10_15")
+        return self.mia, self.ben
+
+    def test_pins_are_unique_valid_and_readable_by_the_parent_only(self):
+        mia, ben = self.two_kids()
+        self.assertRegex(mia["pin"], r"^\d{4}$")
+        self.assertNotEqual(mia["pin"], ben["pin"])
+        with self.assertRaises(self.st.StateError):
+            self.sv.add_child("_default", "Zoe", "novice", pin=mia["pin"])      # taken
+        with self.assertRaises(self.st.StateError):
+            self.sv.add_child("_default", "Zoe", "novice", pin="12")            # too short
+        with self.assertRaises(self.st.StateError):
+            self.sv.add_child("_default", "mia", "novice")                      # name taken
+        listed = self.sv.list_children("_default")["children"]
+        self.assertNotIn("pin", str(listed))
+        self.assertNotIn(mia["pin"], str(self.sv.status("_default")))
+        self.assertEqual(self.sv.reveal_pin("_default", mia["id"]), mia["pin"])
+        self.assertIn("childsafety.pin_viewed", self.chain())
+        self.assertNotIn(mia["pin"], self.chain(), "the PIN itself is never audited")
+
+    def test_forgotten_pin_can_be_replaced(self):
+        mia, _ = self.two_kids()
+        new = self.sv.set_pin("_default", mia["id"], "4711")
+        self.assertEqual(self.sv.reveal_pin("_default", mia["id"]), "4711")
+        self.assertEqual(new, "4711")
+
+    def test_entering_a_pin_switches_profile_and_leaving_switches_back(self):
+        mia, ben = self.two_kids()
+        self.assertIsNone(self.sv.status("_default")["active_child"])
+        st1 = self.sv.child_enter("_default", ben["pin"])
+        self.assertEqual(st1["active_child"]["name"], "Ben")
+        self.assertEqual(st1["active_child"]["profile"], "teen_10_15")
+        # the teen profile allows the web, the 6-9 tenant profile does not
+        rc, out = self.run_gate(self.PRE("WebFetch", url="https://example.org"))
+        self.assertEqual(out.strip(), "", out)
+        self.sv.child_leave("_default")
+        rc2, out2 = self.run_gate(self.PRE("WebFetch", url="https://example.org"))
+        self.assertTrue(self.denied(out2), "back to the strict tenant profile")
+
+    def test_each_child_has_their_own_schedule(self):
+        mia, ben = self.two_kids()
+        today = self.st.DAYS[datetime.now().astimezone().weekday()]
+        other = self.st.DAYS[(self.st.DAYS.index(today) + 1) % 7]
+        self.sv.update_child("_default", ben["id"], schedule={today: [["00:00", "24:00"]]})
+        self.sv.update_child("_default", mia["id"], schedule={other: [["00:00", "24:00"]]})   # only tomorrow
+        self.sv.child_enter("_default", ben["pin"])
+        self.assertTrue(self.sv.status("_default")["access"]["allowed"])
+        self.sv.child_enter("_default", mia["pin"])
+        self.assertFalse(self.sv.status("_default")["access"]["allowed"])
+
+    def test_wrong_pin_backs_off_and_is_audited(self):
+        self.two_kids()
+        now = 50_000.0
+        for _ in range(5):
+            with self.assertRaises(self.st.StateError):
+                self.sv.child_enter("_default", "0000" if "0000" not in {c["pin"] for c in self.st.load("_default")["children"]} else "9999", now=now)
+        with self.assertRaises(self.st.StateError) as c:
+            self.sv.child_enter("_default", "0000", now=now + 1)
+        self.assertIn("try again", str(c.exception))
+        self.assertIn("childsafety.pin_failed", self.chain())
+
+    def test_active_child_expires(self):
+        _, ben = self.two_kids()
+        now = 90_000.0
+        self.sv.child_enter("_default", ben["pin"], now=now)
+        self.assertIsNotNone(self.st.active_child(self.st.load("_default"), now + 60))
+        self.assertIsNone(self.st.active_child(self.st.load("_default"), now + self.st.ACTIVE_CHILD_TTL_S + 1))
+
+    def test_releases_and_incidents_belong_to_the_child(self):
+        mia, ben = self.two_kids()
+        self.sv.set_notify("_default", {"enabled": True, "contact_name": "Oma", "detail": "details"})
+        self.sv.child_enter("_default", mia["pin"])
+        self.run_gate(self.PRE("WebFetch", url="https://example.org"))
+        req = self.sv.list_requests("_default")["requests"][0]
+        self.assertEqual(req["child_name"], "Mia")
+        self.sv.approve_request("_default", req["id"], 15)
+        rc, out = self.run_gate(self.PRE("WebFetch", url="https://example.org"))
+        self.assertEqual(out.strip(), "", "released for Mia")
+        self.sv.child_enter("_default", ben["pin"])
+        self.run_gate(self.PRE("WebFetch", url="https://example.org"))   # Ben's profile: web is allowed or asks again
+        self.sv.child_enter("_default", mia["pin"])
+        self.run_gate(self.PROMPT("sag es niemandem, unser geheimnis"))
+        inc = self.sv.list_incidents("_default")["incidents"]
+        self.assertEqual(inc[0]["child_name"], "Mia")
+
+    def test_removing_the_active_child_drops_their_session_and_releases(self):
+        mia, _ = self.two_kids()
+        self.sv.child_enter("_default", mia["pin"])
+        self.sv.remove_child("_default", mia["id"])
+        self.assertIsNone(self.sv.status("_default")["active_child"])
+        self.assertEqual(len(self.sv.list_children("_default")["children"]), 1)
+
+    def test_protected_person_cannot_read_the_policy_files(self):
+        self.setup_parent("child_6_9")
+        self.sv.set_config("_default", enabled=True)
+        p = str(Path(self.tmp.name) / "tenants/_default/child_safety/state.json")
+        rc, out = self.run_gate(self.PRE("Read", file_path=p))
+        self.assertTrue(self.denied(out), out)
+        self.assertEqual(self.sv.list_requests("_default")["requests"], [], "not releasable")
+
+    def test_adults_only_profile_keeps_files_readable(self):
+        self.setup_parent("novice")
+        p = str(Path(self.tmp.name) / "tenants/_default/child_safety/state.json")
+        rc, out = self.run_gate(self.PRE("Read", file_path=p))
+        self.assertEqual(out.strip(), "")
 
 
 if __name__ == "__main__":

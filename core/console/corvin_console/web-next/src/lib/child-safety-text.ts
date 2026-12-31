@@ -58,7 +58,7 @@ export interface Text {
   pmChild: string; pmAdult: string; pmSwitchToChild: string;
   parentArea: string; tooMany: (t: string) => string; logIn: string; forgot: string; recoveryCode: string;
   newParentPassword: string; resetPassword: string; back: string;
-  tabs: Record<"Access" | "Schedule" | "Requests" | "Settings", string>; logout: string;
+  tabs: Record<"Access" | "Schedule" | "Children" | "Requests" | "Settings", string>; logout: string;
   protection: string; protectionHint: string; protectionOn: string; rightNow: string; lockUntil: string;
   lockFor: (m: number) => string; allowFor: (m: number) => string; backToSchedule: string; duration: string;
   lockedManually: string; releasedManually: string; until: string; untilYouChange: string; schedulePaused: string;
@@ -102,7 +102,7 @@ const EN: Text = {
   parentArea: "Parent area", tooMany: (t) => `Too many attempts. Try again in ${t}.`, logIn: "Log in",
   forgot: "Forgot password", recoveryCode: "Recovery code", newParentPassword: "New parent password",
   resetPassword: "Reset password", back: "Back",
-  tabs: { Access: "Access", Schedule: "Schedule", Requests: "Requests", Settings: "Settings" },
+  tabs: { Access: "Access", Schedule: "Schedule", Children: "Children", Requests: "Requests", Settings: "Settings" },
   logout: "Log out of parent area",
   protection: "Protection", protectionHint: "Switch everything below on or off.", protectionOn: "Protection on",
   rightNow: "Right now", lockUntil: "Lock until I unlock", lockFor: (m) => `Lock for ${m} min`,
@@ -165,7 +165,7 @@ const DE: Text = {
   parentArea: "Elternbereich", tooMany: (t) => `Zu viele Versuche. Bitte in ${t} erneut versuchen.`, logIn: "Anmelden",
   forgot: "Passwort vergessen", recoveryCode: "Wiederherstellungscode", newParentPassword: "Neues Eltern-Passwort",
   resetPassword: "Passwort zurücksetzen", back: "Zurück",
-  tabs: { Access: "Zugang", Schedule: "Zeitplan", Requests: "Anfragen", Settings: "Einstellungen" },
+  tabs: { Access: "Zugang", Schedule: "Zeitplan", Children: "Kinder", Requests: "Anfragen", Settings: "Einstellungen" },
   logout: "Aus dem Elternbereich abmelden",
   protection: "Schutz", protectionHint: "Alles darunter ein- oder ausschalten.", protectionOn: "Schutz an",
   rightNow: "Jetzt", lockUntil: "Sperren, bis ich entsperre", lockFor: (m) => `${m} Min. sperren`,

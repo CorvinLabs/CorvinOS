@@ -1201,6 +1201,14 @@ EVENT_SEVERITY: dict[str, str] = {
     "childsafety.recovery_used": "CRITICAL",
     "childsafety.disabled": "CRITICAL",
     "childsafety.notify_changed": "WARNING",
+    "childsafety.child_added": "INFO",
+    "childsafety.child_updated": "INFO",
+    "childsafety.child_removed": "WARNING",
+    "childsafety.pin_viewed": "WARNING",
+    "childsafety.pin_changed": "INFO",
+    "childsafety.child_entered": "INFO",
+    "childsafety.child_left": "INFO",
+    "childsafety.pin_failed": "WARNING",
     "guardian.access_blocked": "INFO",
     # Layer 4 — Plugin Lifecycle (core/plugins/corvin_plugins/lifecycle.py)
     # Metadata only: plugin_id, error_class. NEVER: error text with sensitive content.
@@ -5115,6 +5123,14 @@ _EVENT_ALLOWLIST: dict[str, frozenset[str]] = {
     "childsafety.recovery_used": frozenset({"tenant_id"}),
     "childsafety.disabled": frozenset({"tenant_id"}),
     "childsafety.notify_changed": frozenset({"tenant_id", "enabled", "channel", "detail"}),
+    "childsafety.child_added": frozenset({"tenant_id", "child", "profile"}),
+    "childsafety.child_updated": frozenset({"tenant_id", "child", "profile"}),
+    "childsafety.child_removed": frozenset({"tenant_id", "child"}),
+    "childsafety.pin_viewed": frozenset({"tenant_id", "child"}),
+    "childsafety.pin_changed": frozenset({"tenant_id", "child"}),
+    "childsafety.child_entered": frozenset({"tenant_id", "child"}),
+    "childsafety.child_left": frozenset({"tenant_id", "child"}),
+    "childsafety.pin_failed": frozenset({"tenant_id", "failures", "locked_s"}),
     "guardian.access_blocked": frozenset({"tenant_id", "profile", "reason"}),
     # CONCEPT-0112 P3 - mirrored by corvin_core/failure_classes.py (no prompt, no ids).
     "turn.failure_classified": frozenset({
