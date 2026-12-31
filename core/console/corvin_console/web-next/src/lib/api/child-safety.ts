@@ -21,8 +21,11 @@ export interface Status {
   login_locked_s: number;
   profiles: Profile[];
   days: Day[];
+  has_children?: boolean;
+  pin_locked_s?: number;
+  active_child?: { name: string; profile: Profile; until: number } | null;
 }
-export interface BlockedRequest { id: string; ts: number; kind: "tool_class" | "category" | "access"; target: string; rule_id: string; profile: string; hits_24h?: number }
+export interface BlockedRequest { id: string; ts: number; kind: "tool_class" | "category" | "access"; target: string; rule_id: string; profile: string; hits_24h?: number; child_name?: string }
 export interface Grant { id: string; kind: string; target: string; until: number }
 export interface Requests { requests: BlockedRequest[]; grants: Grant[] }
 
@@ -75,10 +78,27 @@ export interface Notify {
 }
 export interface Incident {
   id: string; ts: number; target: string; reason: "self_harm" | "grooming" | "repeated";
-  kind?: string; rule_id?: string; profile?: string;
+  kind?: string; rule_id?: string; profile?: string; child_name?: string;
 }
 export interface Incidents { enabled: boolean; detail?: string; contact_name?: string; channel?: string; incidents: Incident[] }
 export const getNotify = (token: string) => api<Notify>(`${P}/notify`, { headers: ph(token) });
 export const putNotify = (n: Partial<Notify>, token: string, csrf: string) =>
   api<Notify>(`${P}/notify`, { method: "PUT", csrf, headers: ph(token), body: n });
 export const getIncidents = (token: string) => api<Incidents>(`${P}/incidents`, { headers: ph(token) });
+
+export interface Child { id: string; name: string; profile: Profile; schedule: Schedule; timezone: string; active: boolean }
+export interface ChildList { children: Child[]; max: number }
+export const enterChild = (pin: string, csrf: string) => api<Status>(`${P}/child/enter`, { method: "POST", csrf, body: { pin } });
+export const leaveChild = (csrf: string) => api<Status>(`${P}/child/leave`, { method: "POST", csrf });
+export const getChildren = (token: string) => api<ChildList>(`${P}/children`, { headers: ph(token) });
+export const addChild = (name: string, profile: Profile, token: string, csrf: string) =>
+  api<{ id: string; name: string; pin: string }>(`${P}/children`, { method: "POST", csrf, headers: ph(token), body: { name, profile } });
+export const updateChild = (
+  id: string, body: Partial<{ name: string; profile: Profile; schedule: Schedule; timezone: string }>, token: string, csrf: string,
+) => api<ChildList>(`${P}/children/${encodeURIComponent(id)}`, { method: "PUT", csrf, headers: ph(token), body });
+export const removeChild = (id: string, token: string, csrf: string) =>
+  api<ChildList>(`${P}/children/${encodeURIComponent(id)}`, { method: "DELETE", csrf, headers: ph(token) });
+export const revealPin = (id: string, token: string, csrf: string) =>
+  api<{ pin: string }>(`${P}/children/${encodeURIComponent(id)}/pin/reveal`, { method: "POST", csrf, headers: ph(token) });
+export const setPin = (id: string, pin: string | null, token: string, csrf: string) =>
+  api<{ pin: string }>(`${P}/children/${encodeURIComponent(id)}/pin`, { method: "PUT", csrf, headers: ph(token), body: pin ? { pin } : {} });

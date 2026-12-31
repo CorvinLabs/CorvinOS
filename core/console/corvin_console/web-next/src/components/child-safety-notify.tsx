@@ -93,7 +93,7 @@ export function IncidentList({ token, lang }: { token: string; lang: Lang }) {
       <ul className="flex flex-col gap-1">
         {rows.map((i) => (
           <li key={i.id} className="rounded-md border border-border p-2 text-sm" data-testid="incident-row">
-            <span className="font-medium">{n.reason[i.reason]}</span>
+            <span className="font-medium">{n.reason[i.reason]}</span>{i.child_name ? ` - ${i.child_name}` : ""}
             {i.reason === "repeated" && <> - {targetLabel(i.kind ?? "category", i.target, lang)}</>}
             {i.kind && <> {n.kind[i.kind] ?? i.kind}</>}
             <div className="text-xs text-muted-foreground">

@@ -55,6 +55,44 @@ def _requests_path(tenant_id: str) -> Path:
     return _dir(tenant_id) / "requests.jsonl"
 
 
+MAX_CHILDREN = 8
+ACTIVE_CHILD_TTL_S = 4 * 3600
+PIN_RE = re.compile(r"\d{4,8}")
+
+
+def new_pin(taken: set[str]) -> str:
+    for _ in range(200):
+        p = f"{secrets.randbelow(10000):04d}"
+        if p not in taken:
+            return p
+    raise StateError("could not find a free PIN")
+
+
+def validate_pin(pin: str, taken: set[str]) -> str:
+    pin = str(pin or "").strip()
+    if not PIN_RE.fullmatch(pin):
+        raise StateError("a PIN is 4 to 8 digits")
+    if pin in taken:
+        raise StateError("another child already uses this PIN")
+    return pin
+
+
+def active_child(state: dict[str, Any], now: float | None = None) -> dict[str, Any] | None:
+    """The child whose PIN was entered and has not expired, else None (then the tenant-wide policy applies)."""
+    now = time.time() if now is None else now
+    ac = state.get("active_child")
+    if not isinstance(ac, dict) or ac.get("until", 0) <= now:
+        return None
+    return next((c for c in state.get("children", []) if c.get("id") == ac.get("id")), None)
+
+
+def view_for(state: dict[str, Any], child: dict[str, Any] | None) -> dict[str, Any]:
+    """The state as ``evaluate`` should see it: a child brings its own schedule and time zone."""
+    if child is None:
+        return state
+    return {**state, "schedule": child["schedule"], "timezone": child["timezone"]}
+
+
 NOTIFY_CHANNELS = ("in_app", "email", "telegram", "discord")
 NOTIFY_DETAILS = ("type", "details")
 INCIDENT_TTL_S = 30 * 24 * 3600
@@ -109,7 +147,8 @@ def default_state() -> dict[str, Any]:
         "grants": [], "resolved": {},
         "password": None, "recovery": None,
         "failures": {"count": 0, "locked_until": 0},
-        "notify": default_notify(),
+        "notify": default_notify(), "children": [], "active_child": None,
+        "pin_failures": {"count": 0, "locked_until": 0},
         "updated": 0,
     }
 
@@ -284,15 +323,17 @@ def evaluate(state: dict[str, Any], now: float | None = None) -> dict[str, Any]:
     return {"allowed": True, "reason": "no_schedule"}
 
 
-def active_grant(state: dict[str, Any], kind: str, target: str, now: float | None = None) -> bool:
+def active_grant(state: dict[str, Any], kind: str, target: str, now: float | None = None,
+                 child: str | None = None) -> bool:
+    """A release applies to the child it was made for; one without a child applies to everybody."""
     now = time.time() if now is None else now
     return any(g.get("kind") == kind and g.get("target") == target and g.get("until", 0) > now
-               for g in state.get("grants", []))
+               and g.get("child") in (None, child) for g in state.get("grants", []))
 
 
 # ---- requests (hook -> parent) ------------------------------------------------
 def add_request(tenant_id: str, kind: str, target: str, rule_id: str, profile: str,
-                now: float | None = None) -> str | None:
+                now: float | None = None, child: str | None = None) -> str | None:
     """Queue a blocked item for the parent. Deduplicated: the same (kind, target) is not queued again while
     an identical request is still pending. Returns the new request id, or None when it was a duplicate."""
     now = time.time() if now is None else now
@@ -300,11 +341,12 @@ def add_request(tenant_id: str, kind: str, target: str, rule_id: str, profile: s
     try:
         p.parent.mkdir(parents=True, exist_ok=True)
         for rec in _read_requests(tenant_id, now):
-            if rec["kind"] == kind and rec["target"] == target and not rec.get("done"):
+            if (rec["kind"] == kind and rec["target"] == target and rec.get("child") == child
+                    and not rec.get("done")):
                 return None
         rid = secrets.token_hex(6)
         line = json.dumps({"id": rid, "ts": int(now), "kind": kind, "target": target,
-                           "rule_id": rule_id, "profile": profile}, ensure_ascii=False)
+                           "rule_id": rule_id, "profile": profile, "child": child}, ensure_ascii=False)
         with open(p, "a", encoding="utf-8") as fh:
             fh.write(line + "\n")
         return rid
@@ -318,7 +360,7 @@ def _incidents_path(tenant_id: str) -> Path:
 
 
 def add_incident(tenant_id: str, kind: str, target: str, rule_id: str, profile: str,
-                 now: float | None = None) -> None:
+                 now: float | None = None, child: str | None = None) -> None:
     """Record that something was blocked (kind: prompt/tool/response; target: a category or tool class).
     Never the text. Failure to write is swallowed: it must not turn a block into an error."""
     now = time.time() if now is None else now
@@ -327,7 +369,7 @@ def add_incident(tenant_id: str, kind: str, target: str, rule_id: str, profile: 
         p.parent.mkdir(parents=True, exist_ok=True)
         with open(p, "a", encoding="utf-8") as fh:
             fh.write(json.dumps({"id": secrets.token_hex(6), "ts": int(now), "kind": kind, "target": target,
-                                 "rule_id": rule_id, "profile": profile}, ensure_ascii=False) + "\n")
+                                 "rule_id": rule_id, "profile": profile, "child": child}, ensure_ascii=False) + "\n")
     except OSError:
         pass
 
