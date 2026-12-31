@@ -133,6 +133,15 @@ A Marketplace plugin with `plugin_type: layer` is a layer delivered as data. Its
 | uninstall | The lifecycle still requires the plugin to be disabled first; the layer directory is removed after the record. |
 | guard | `GUARDS` maps a guard name to a check that runs before disable and uninstall. `parent_confirmation` (Child Safety) allows the change only with a valid parent session token (`parent_token` in the request body) while protection is on. An unknown guard name, or a guard that raises, REFUSES (403, audited `marketplace.layer_change_refused`). |
 
+### Minimum CorvinOS version (`requires_corvinos`, T-0010)
+
+A plugin whose page, routes or hooks ship with the console is only usable on a CorvinOS that contains them. Its
+`plugin.yaml` names the first such release: `requires_corvinos: ">=2.1.0"`. `corvin_console/plugin_compat.py::unmet()`
+is checked on every install (`marketplace_install._run_install`) and on both default-plugin paths
+(`default_plugins.py`); an older installation refuses with "this plugin needs CorvinOS X or newer; this installation is
+Y. Update CorvinOS first." and leaves no record. Only `>=` is understood; any other value is refused (fail closed). A
+bare checkout (`0.0.0...`) is never refused. The old `requires_version` field is display-only and is not enforced.
+
 A layer plugin is not loaded at boot (`bootstrap` skips it): the Layer Extension API loads the installed layer exactly as
 a hand-installed one, with deny-wins merging and no way to override a core deny. The Marketplace UI shows the 403 detail
 (`parent_confirmation_required`); a dedicated parent-token prompt in the UI is not built yet.
