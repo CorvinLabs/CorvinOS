@@ -27,6 +27,7 @@ from __future__ import annotations
 import re
 from typing import TYPE_CHECKING
 
+from .node_resources import check_graph
 from .node_types import NODE_TYPES, validate_common_fields
 
 if TYPE_CHECKING:
@@ -316,6 +317,12 @@ def _r10_per_type_validation(doc: "WorkflowDoc") -> None:
 _CHAT_TURN_NODE_TYPES = {"answer", "ask_human"}
 
 
+def _r12_resources(doc: "WorkflowDoc") -> None:
+    problem = check_graph(doc.graph)
+    if problem:
+        raise WorkflowInvalid("R12", problem)
+
+
 def _r11_chat_engine_needs_turn_node(doc: "WorkflowDoc") -> None:
     if doc.engine != "chat":
         return
@@ -344,11 +351,12 @@ RULES = (
     _r9c_branch_labels,
     _r9d_no_join_of_exclusive_branches,
     _r11_chat_engine_needs_turn_node,
+    _r12_resources,
 )
 
 
 def validate(doc: "WorkflowDoc") -> None:
-    """Run R1..R11 in order; first failure raises WorkflowInvalid. Anything else a rule
+    """Run R1..R12 in order; first failure raises WorkflowInvalid. Anything else a rule
     raises on a malformed document is reported as WorkflowInvalid too (A-10)."""
     for rule in RULES:
         try:

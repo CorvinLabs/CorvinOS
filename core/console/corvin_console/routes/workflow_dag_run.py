@@ -43,7 +43,16 @@ _KEEPALIVE_S = 15.0
 
 
 def needs_dag_engine(graph: list[Any]) -> bool:
-    return any(isinstance(n, dict) and str(n.get("type", "agent")) in DAG_ONLY_TYPES for n in graph)
+    # A step that declares resources, connectors, forge tools or skills runs on the DAG engine too: it is the
+    # one place that grants them (the console's own executor never let the CLI call them).
+    return any(
+        isinstance(n, dict) and (
+            str(n.get("type", "agent")) in DAG_ONLY_TYPES
+            or (str(n.get("type", "agent")) in ("agent", "fan_out")
+                and any(n.get(k) for k in ("resources", "forge_tools", "skills", "tools")))
+        )
+        for n in graph
+    )
 
 
 def _with_usage(event: dict[str, Any], usage: dict[str, Any], result: Any,
@@ -79,7 +88,9 @@ def default_engine(tenant_id: str, graph: list[dict[str, Any]]) -> Any:
 
     if not any(node_requires_engine(n) for n in graph if isinstance(n, dict)):
         return _NullEngine()
-    return ClaudeCliEngine(tenant_id=tenant_id)
+    from .connectors import build_mcp_config_for_node  # noqa: PLC0415
+
+    return ClaudeCliEngine(tenant_id=tenant_id, connector_resolver=build_mcp_config_for_node)
 
 
 # Tests replace this; production never does.

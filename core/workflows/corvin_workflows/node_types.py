@@ -31,6 +31,8 @@ import os
 import re
 from typing import Any, Callable
 
+from .node_resources import spec_of
+
 # Forward references — runner imports node_types, node_types imports nothing.
 _Executor = Callable[..., Any]
 _Validator = Callable[[dict[str, Any]], None]
@@ -105,7 +107,7 @@ def _execute_agent(*, node, engine, state, inputs, audit) -> dict[str, Any]:
         inputs=dict(inputs),
         state=_call_state(state),
         iteration=0,
-        metadata={"node_id": node["id"], "node_type": "agent"},
+        metadata={"node_id": node["id"], "node_type": "agent", "resources": spec_of(node)},
     )
     _stamp_model(call, node, engine, state)
     audit("node.engine_call", node_id=node["id"], agent=call.agent, iteration=0)
@@ -170,7 +172,7 @@ def _execute_fan_out(*, node, engine, state, inputs, audit) -> dict[str, Any]:
             inputs={**inputs, "item": item, "item_index": i},
             state=dict(call_state),
             iteration=i,
-            metadata={"node_id": node["id"], "node_type": "fan_out", "item_index": i},
+            metadata={"node_id": node["id"], "node_type": "fan_out", "item_index": i, "resources": spec_of(node)},
         )
         _stamp_model(call, node, engine, state, item_index=i)
         audit("node.engine_call", node_id=node["id"], agent=call.agent, iteration=i)

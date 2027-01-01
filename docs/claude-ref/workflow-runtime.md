@@ -25,6 +25,33 @@ server (the chat that called the tool), by the CLI, and by the scheduler (the sc
 checkpoint keeps it across a pause. The console needs none: an unresolved `ask_human` pauses for
 the console operator. Until 2026-12-04 nothing set it, so `auto` failed on every non-console path.
 
+## What a step may use (`resources`)
+
+A step has no shell, no host files and no tool it does not declare. `agent` and `fan_out` steps declare
+`resources: [...]` (table: `corvin_workflows/node_resources.py::RESOURCES`, which also feeds the designer prompt):
+
+| Resource | Tools | Private data |
+|---|---|---|
+| `web` | WebSearch, WebFetch | no |
+| `data` | `datasource_query` (read-only, registered sources) | yes |
+| `knowledge` | `rag_query` | yes |
+| `artifacts` | artifact list / search / get | yes |
+| `storage` | `assistant.files`, `assistant.sheet` | yes |
+| `forge` | `forge_list`, `forge_tool`, `forge_exec` (sandbox: no network, files only under `/tmp`) | no |
+| `skills` | `skill_list`, `skill_get`, `skill_create` (persona `assistant`: task/session scope) | yes |
+
+`tools:` (connectors, console runs only), `forge_tools:` and `skills:` (bodies in the prompt) work the same way.
+
+- The tools come from the forge / skill-forge MCP servers, so licence, classification, tenant and audit gates
+  apply. `mcp_filter.py` lists and forwards only the granted tools, whatever the operator's CLI settings allow.
+- Validator rule **R12**: unknown names and other node types are refused, and a `web` step may not read private
+  data itself or through any upstream step (it could leave the machine in a URL).
+- A step that asks for anything runs on the DAG engine (default model `sonnet`, 300 s). A missing server or
+  connector fails the step; it never runs with less than it asked for.
+- An `agent` / `fan_out` step that answers `{"status": "blocked", "reason": …}` is `node_failed`. This is the
+  model's own report, not a proof that a `complete` step did its job.
+- The design chat appends the server's list of the access a generated draft asks for.
+
 ## Execution invariants
 
 - Every node reaches exactly ONE terminal event per run (`node_completed` / `node_failed` /

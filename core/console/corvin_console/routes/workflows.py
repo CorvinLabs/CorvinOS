@@ -5200,8 +5200,30 @@ def _run_claude_for_design(prompt: str) -> str:
 _AWP_YAML_PROMPT = """\
 Based on this conversation about a workflow, generate a complete valid AWP YAML.
 
+WHAT A STEP CAN REALLY DO — plan only with this. A step has NO shell, NO file system and no tool it does
+not declare. An agent step without 'resources' can only think and write about what it is given.
+Resources (agent and fan_out steps, field 'resources: [name, ...]'):
+{resources}
+Connectors that are connected here (field 'tools: [id]'): {connectors}
+Registered data sources (use resource 'data' and name the source in the instructions): {datasources}
+'web' may not be combined with, or follow, a step that reads data, knowledge, storage, artifacts, skills
+or a connector. Fetching many series from the web is not possible; say so instead of planning it.
+A 'code' step runs sandboxed Python without network for exact calculations:
+    - id: compute
+      type: code
+      language: python3
+      depends_on: [previous]
+      inputs: {{rows: previous.rows}}
+      outputs: [result]
+      source: |
+        def main(rows):
+            return {{"result": len(rows)}}
+Every agent step returns a JSON object; name its fields in the instructions, and a fan_out's items_from must
+name a field that is a list (previous.rows), never free text. Add a 'deliver' step only when the user asked
+for delivery and named the channel.
+
 STRICT RULES — violations will break the system:
-- Only these node types: agent | fan_out | delegation_loop | deliver | approval
+- Only these node types: agent | fan_out | delegation_loop | deliver | approval | code | merge
 - agent must always be: assistant
 - ALL nodes require depends_on (list, may be empty)
 - ALL nodes require instructions (one clear sentence describing what this step does)
@@ -5277,7 +5299,7 @@ For human-in-the-loop review checkpoints (Newman in the Loop), use type: approva
       message: "Please review the results above and approve or reject to continue."
       timeout_s: 3600   # max wait time in seconds (default 3600 = 1 hour)
 
-For forge tools (custom code tools) and skills, add to agent nodes:
+For existing forge tools and skills (use resources forge/skills to create new ones), add to agent nodes:
     - id: analyze
       type: agent
       forge_tools: [tool_name]   # forge tool IDs
@@ -5299,6 +5321,30 @@ def _chat_history_text(chat: list[dict[str, Any]], n: int = 10) -> str:
             lines.append(f"{'User' if role == 'user' else 'Assistant'}: {content}")
     return "\n".join(lines)
 
+def _grant_note(graph: list[dict[str, Any]]) -> str:
+    """The SERVER's statement of what a generated draft may touch: never left to the model to mention."""
+    lines = []
+    for n in graph:
+        spec = n.get("spec") or n
+        grants = [str(x) for key in ("resources", "tools", "forge_tools", "skills") for x in (spec.get(key) or [])]
+        if spec.get("type") == "deliver":
+            grants.append(f"sends to {(spec.get('config') or {}).get('channel', '?')}")
+        if grants:
+            lines.append(f"- {spec.get('id')}: {', '.join(grants)}")
+    return ("\n\nAccess this draft asks for:\n" + "\n".join(lines)) if lines else ""
+
+
+def _datasource_names(tenant_id: str | None) -> list[str]:
+    """Names only (never settings or credentials) of the tenant's registered data sources."""
+    if not tenant_id:
+        return []
+    try:
+        from corvin_compute.fabric.datasources.registry import DataSourceRegistry  # noqa: PLC0415
+        return [str(c.name) for c in DataSourceRegistry().list_connections(tenant_id)][:30]
+    except Exception:  # noqa: BLE001 - optional plugin; none listed then
+        return []
+
+
 def _generate_awp_yaml(chat: list[dict[str, Any]], user_msg: str, wid: str,
                        tenant_id: str | None = None) -> str | None:
     """Call Claude to generate a valid AWP YAML from conversation context.
@@ -5310,7 +5356,16 @@ def _generate_awp_yaml(chat: list[dict[str, Any]], user_msg: str, wid: str,
     refused: an ungated spawn is never the fallback."""
     full_chat = chat + [{"role": "user", "content": user_msg}]
     history = _chat_history_text(full_chat, n=12)
-    prompt = _AWP_YAML_PROMPT.format(history=history)
+    try:
+        from corvin_workflows.node_resources import catalogue  # noqa: PLC0415
+        resources = catalogue()
+    except Exception:  # noqa: BLE001 - no workflow package: plan without resources
+        resources = "  (none)"
+    prompt = _AWP_YAML_PROMPT.format(
+        history=history, resources=resources,
+        connectors=", ".join(_get_connected_connector_ids(tenant_id or "")) or "none",
+        datasources=", ".join(_datasource_names(tenant_id)) or "none",
+    )
     if not tenant_id:
         _log.warning("workflow yaml generation refused: no tenant for the spawn gate (wid=%s)", wid)
         return None
@@ -5606,6 +5661,7 @@ async def _design_turn(
             _write_awpkg_sidecar(tenant_id, wid)
             yaml_update = new_yaml
             meta["updated_at"] = time.time()
+            reply += _grant_note(_parse_graph(new_yaml))
         except HTTPException as e:
             # The designer's draft failed the validator: it is dropped and the designer must
             # regenerate it. That is a named, counted degradation (ADR-2275), shown in the

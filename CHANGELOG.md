@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Added — Workflows: steps can use the OS resources they declare (2027-01-01)
+- `resources:` on agent and fan_out steps: web, data, knowledge, artifacts, storage, forge, skills. Everything else stays denied.
+- `tools:`, `forge_tools:` and `skills:` now work; before, the CLI was never allowed to call them. Such steps run on the DAG engine, so they have web access only with `resources: [web]`.
+- A step that reports it is blocked fails instead of counting as done. The workflow designer plans only with what a step can do.
+
 ### Changed — Workflows: the editor looks and works like Slides and Paint (2027-01-01)
 - The design chat is a collapsible side bar on the right, its input sits under the canvas. The node inspector, I/O, Ready and Explain are tabs of that side bar.
 - A menu (Home, Insert, File, View) holds every function; Insert adds each node type, and the header switches between workflows.

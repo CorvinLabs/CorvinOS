@@ -7,6 +7,7 @@ never requires the `claude` binary to be on PATH — only `--engine claude`
 from __future__ import annotations
 
 import json
+import tempfile
 import logging
 import os
 import re
@@ -353,6 +354,12 @@ def _build_prompt(call: EngineCall) -> str:
     if call.inputs:
         parts.append(f"\nWorkflow inputs:\n{json.dumps(call.inputs, indent=2, default=str)}")
     foreign: dict[str, str] = {}
+    spec = (call.metadata or {}).get("resources") or {}
+    if spec:
+        parts.append(
+            "\nYou have tools for: " + ", ".join(spec.get("resources", []) + spec.get("forge_tools", [])) +
+            ". Use them to get real results. Never invent data."
+        )
     if call.state:
         # Keep it bounded — full state can be large after several nodes.
         trimmed: dict[str, Any] = {}
@@ -381,6 +388,11 @@ def _build_prompt(call: EngineCall) -> str:
         "\nRespond with ONLY a single JSON object and nothing else — no markdown fences, "
         "no commentary, no explanation before or after it."
     )
+    if (call.metadata or {}).get("node_type") in ("agent", "fan_out"):
+        parts.append(
+            'If you cannot really do this step (missing data, tool or access), respond with '
+            '{"status": "blocked", "reason": "..."} instead of explaining or guessing.'
+        )
     return "\n".join(parts)
 
 
@@ -399,6 +411,8 @@ class ClaudeCliEngine:
     # take it from CORVIN_TENANT_ID; the console passes the authenticated session's tenant.
     tenant_id: str | None = None
     history: list[EngineCall] = field(default_factory=list)
+    # (tenant_id, connector ids) -> {"mcpServers": ...}; the console passes it, other callers have none.
+    connector_resolver: Any = field(default=None, repr=False, compare=False)
     # ADR-2308: what the CLI reported per node (model, token total), read once by the console's
     # run recorder for the node_completed event. Keyed by node id; one engine per console run.
     _node_usage: dict[str, dict[str, Any]] = field(default_factory=dict, repr=False, compare=False)
@@ -460,6 +474,8 @@ class ClaudeCliEngine:
         # ADR-2308: a model resolved for this node wins; otherwise the engine's own model (the
         # alias it always used) stays, so a node without a model is unchanged.
         model = call.model or self.model
+        if not call.model and model == _DEFAULT_MODEL and (call.metadata or {}).get("resources"):
+            model = "sonnet"  # working with tools needs more than the cheapest tier
         meta = call.metadata
         # every span joins its run, also for nodes the resolver never described (delegation_loop)
         meta.setdefault("run_id", str((call.state or {}).get("__run_id__", "")))
@@ -470,11 +486,33 @@ class ClaudeCliEngine:
         # and searches the system dirs first, so a bare "claude" skips the npm `claude.cmd`
         # that shutil.which (PATHEXT, PATH order) found in __post_init__ - and may start a
         # different claude than the one checked. POSIX: identical (which == execvp lookup).
+        spec = meta.get("resources") or {}
+        servers: dict[str, Any] = {}
+        allowed: list[str] = []
+        if spec:
+            from . import node_resources  # noqa: PLC0415
+
+            try:
+                servers, allowed = node_resources.grant(spec, tenant)
+                if spec.get("tools"):
+                    if self.connector_resolver is None:
+                        raise ValueError("connectors are only available in console runs")
+                    connectors = self.connector_resolver(tenant, spec["tools"]).get("mcpServers", {})
+                    if not connectors:
+                        raise ValueError(f"connector not connected: {', '.join(spec['tools'])}")
+                    servers.update(connectors)
+                    allowed.extend(f"mcp__{name}" for name in connectors)
+                skills = node_resources.skill_text(spec.get("skills", []), tenant)
+            except Exception as e:  # noqa: BLE001 - a step never runs with less than it asked for
+                raise ClaudeEngineError(f"resources of this step are not available: {e}") from e
+            if skills:
+                prompt = prompt + "\n\nActive skills:\n" + skills
+        denied = " ".join(t for t in _DENIED_TOOLS.split() if t not in allowed)
         cmd = [
             shutil.which("claude") or "claude", "-p", _guard_prompt_head(prompt),
             "--model", model,
             "--output-format", "json",
-            "--disallowedTools", _DENIED_TOOLS,
+            "--disallowedTools", denied,
             # DLG-9: only the MCP servers this spawn names — none — load. `_DENIED_TOOLS` covers
             # built-in tools only; without this flag the operator's user/project MCP servers
             # (mail, drive, the orchestration MCP's own a2a_send/acs_delegate) were callable by a
@@ -486,18 +524,27 @@ class ClaudeCliEngine:
         # chain restored, the tenant's provider redirect applied. Refuses the spawn when the
         # shared helpers are unavailable.
         env = _worker_spawn_env(tenant)
+        config_path = ""
+        if allowed:
+            cmd += ["--allowedTools", ",".join(allowed)]
+        if servers:
+            fd, config_path = tempfile.mkstemp(prefix="wf_mcp_", suffix=".json")
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                json.dump({"mcpServers": servers}, fh)
+            cmd.append(f"--mcp-config={config_path}")
+        timeout_s = max(self.timeout_s, 300) if spec else self.timeout_s
         span_id = _span_start(tenant, meta, model)
         _emit_resolution(tenant, meta, prompt, span_id)
         t0 = perf_counter()
         try:
             proc = subprocess.run(
-                cmd, capture_output=True, text=True, timeout=self.timeout_s, encoding="utf-8", errors="replace",
+                cmd, capture_output=True, text=True, timeout=timeout_s, encoding="utf-8", errors="replace",
                 env=env,
             )
         except subprocess.TimeoutExpired as e:
             _span_end(tenant, meta, span_id, "", {}, "error", t0)
             raise ClaudeEngineError(
-                f"claude call for agent={call.agent!r} timed out after {self.timeout_s}s"
+                f"claude call for agent={call.agent!r} timed out after {timeout_s}s"
             ) from e
         except OSError as e:
             # the CLI did not start: not found, not executable, or an argv over the kernel limit
@@ -508,6 +555,9 @@ class ClaudeCliEngine:
             why = ("the prompt is over the kernel's argument limit" if e.errno == _errno.E2BIG
                    else "the claude CLI could not be started")
             raise ClaudeEngineError(f"{why} ({code})") from e
+        finally:
+            if config_path:
+                os.unlink(config_path)
         if proc.returncode != 0:
             _text, usage, reported, cost, _err = _split_envelope(proc.stdout or "")
             _span_end(tenant, meta, span_id, reported, usage, "error", t0, cost)
@@ -523,4 +573,7 @@ class ClaudeCliEngine:
             raise ClaudeEngineError(
                 f"claude call for agent={call.agent!r} reported an error: {text.strip()[-2000:]}"
             )
-        return _extract_json(text)
+        result = _extract_json(text)
+        if meta.get("node_type") in ("agent", "fan_out") and result.get("status") == "blocked":
+            raise ClaudeEngineError(f"step blocked: {str(result.get('reason', 'no reason given'))[:500]}")
+        return result
