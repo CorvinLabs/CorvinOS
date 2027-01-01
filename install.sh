@@ -10,6 +10,7 @@
 #   ./install.sh                                  # install from this checkout
 #   sh install.sh --editable /path/to/CorvinOS    # install from another checkout
 #   sh install.sh --with-claude-code              # also install the Claude Code CLI
+#   ./install.sh --no-ide-plugins                 # do not install the VS Code / PyCharm plugins
 #   ./install.sh --check                          # READ-ONLY diagnosis (exit 0 healthy / 1 problems / 2 cannot decide)
 #   ./install.sh --repair                         # rebuild whatever is unhealthy, back up configs first
 #
@@ -27,8 +28,9 @@
 # Claude Code install are skipped with a notice when bash is absent.
 #
 # What it downloads: the pinned uv installer, Python packages (via uv), a
-# Node.js runtime (scripts/ensure-node.sh) - and, ONLY with --with-claude-code,
-# https://claude.ai/install.sh.
+# Node.js runtime (scripts/ensure-node.sh), the CorvinOS chat plugin for every
+# VS Code / PyCharm found (from their stores, unless --no-ide-plugins) - and,
+# ONLY with --with-claude-code, https://claude.ai/install.sh.
 #
 # Log and lock live in ${XDG_STATE_HOME:-$HOME/.local/state}/corvinos/ (mode
 # 700), not in the world-writable /tmp: there another local user could
@@ -63,6 +65,7 @@ INSTALL_LOG="${CORVIN_INSTALL_LOG:-$STATE_DIR/corvinos-install.log}"
 OPEN_LAN=0
 EDITABLE=""
 WITH_CLAUDE=0
+IDE_PLUGINS=1
 ALWAYS_ON=0
 PRESET=""
 MODE="install"   # install | check | repair
@@ -167,15 +170,17 @@ while [ $# -gt 0 ]; do
         --no-claude-code)
             # The default since 2026-11-19; still accepted so old command lines keep working.
             WITH_CLAUDE=0; shift ;;
+        --no-ide-plugins)
+            IDE_PLUGINS=0; shift ;;
         --check)
             MODE="check"; shift ;;
         --repair)
             MODE="repair"; shift ;;
         -h|--help)
-            sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+            sed -n '2,23p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *)
             die "Unknown argument: $1
-Usage: $0 [--check|--repair] [--editable|-e <path>] [--autostart] [--always-on] [--lan] [--preset {minimal|standard|advanced}] [--with-claude-code]" ;;
+Usage: $0 [--check|--repair] [--editable|-e <path>] [--autostart] [--always-on] [--lan] [--preset {minimal|standard|advanced}] [--with-claude-code] [--no-ide-plugins]" ;;
     esac
 done
 
@@ -1014,6 +1019,13 @@ if [ "$NEED_MANUAL" = 1 ]; then
     printf '\n  %s NEEDS YOUR ATTENTION: a check reported something this installer will never repair on its own\n' "$(_red '✗')"
     printf '    (the audit chain and your data are append-only records). Run ./install.sh --check for the details.\n'
     _MANUAL_EXIT=3
+fi
+
+# IDE plugins (best effort, never fails the install).
+if [ "$IDE_PLUGINS" = 1 ] && [ -f "$REPO_DIR/scripts/install_ide_plugins.sh" ]; then
+    echo ""
+    echo "  Installing the IDE plugins ..."
+    sh "$REPO_DIR/scripts/install_ide_plugins.sh" || true
 fi
 
 if [ -t 1 ] || [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; then

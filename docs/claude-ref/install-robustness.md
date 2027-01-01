@@ -50,6 +50,10 @@ Not repaired on purpose: bridge and adapter units (`corvin-voice-bridge-*`) are 
 
 `tests/e2e/fresh_system/chaos/` (opt-in, `CORVIN_CHAOS_E2E=1`, README there): breaks a real install in a systemd container, asserts detect, repair, recovery, data byte-identity and idempotency (fingerprint, rc lines, units, console pid). Offline tests: `tests/test_install_check_contract.py`.
 
+## IDE plugins
+
+After the console proof both installers run `scripts/install_ide_plugins.{sh,ps1}`: the CorvinOS chat plugin goes into every VS Code family editor (`code`, `code-insiders`, `codium`, `cursor`, `windsurf`) and into PyCharm, from their stores. Present plugins are left alone, a missing or broken IDE never fails the install, each install call is time-limited. Opt out: `--no-ide-plugins` / `-NoIdePlugins` / `CORVIN_NO_IDE_PLUGINS=1`. Skipped under `sudo` on Linux and macOS. `--check` never runs it. Tests: `tests/test_install_ide_plugins.py` (the PowerShell script is not executed by any test).
+
 ## Known limits
 
 `--check` verifies the audit chain only structurally (last record); the full hash walk is the boot tripwire's. A failed `corvin-install` provisioning step (e.g. Chromium download) is a warning, not a repair trigger, once the marker exists.

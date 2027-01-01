@@ -131,6 +131,7 @@ and nothing ever prompts for a password.
 ./install.sh --editable /path/to/CorvinOS   # install another clone
 ./install.sh --lan                          # allow pairing over LAN
 ./install.sh --with-claude-code             # also install the Claude Code CLI (not installed by default)
+./install.sh --no-ide-plugins               # skip the VS Code / PyCharm plugins (installed by default)
 ./install.sh --preset minimal               # console only
 ./install.sh --autostart                    # accepted, nothing to do: the console is ALWAYS registered to start by itself (boot on Linux, login on macOS)
 ./install.sh --always-on                    # additionally run as a SYSTEM service (needs sudo; survives a reboot with nobody logged in)
@@ -141,6 +142,7 @@ and nothing ever prompts for a password.
 ```powershell
 .\install.ps1 -Editable C:\path\to\CorvinOS   # install another clone
 .\install.ps1 -Port 8790                     # different port (URL is always 127.0.0.1)
+.\install.ps1 -NoIdePlugins                  # skip the VS Code / PyCharm plugins (installed by default)
 .\install.ps1 -RebuildWeb                    # force a console rebuild
 .\install.ps1 -NoStart                       # install only, start nothing
 .\install.ps1 -DryRun                        # report every step, change nothing

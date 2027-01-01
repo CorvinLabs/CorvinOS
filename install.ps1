@@ -113,6 +113,7 @@ param(
     [switch]$Provision,
     [switch]$NoStart,
     [switch]$NoBrowser,
+    [switch]$NoIdePlugins,
     [switch]$RebuildWeb,
     [switch]$Check,
     [switch]$Repair,
@@ -189,7 +190,7 @@ $DebugLogFile = Join-Path $LogDir "install-debug.log"
 $null = New-Item -ItemType Directory -Path $LogDir -Force -ErrorAction SilentlyContinue
 
 $script:CurrentStep        = 0
-$script:TotalSteps         = 28   # keep in sync with the Write-Step call count
+$script:TotalSteps         = 28 # keep in sync with the Write-Step call count
 $script:InstallationFailed = $false
 $script:Warnings           = New-Object System.Collections.ArrayList
 
@@ -2654,6 +2655,16 @@ if ($NoStart -or $DryRun -or -not $script:ConsoleReady) {
     } else {
         Write-Log -Message "Local login answered HTTP $($login.StatusCode) without a session cookie -- the console will show its login page" -Level "Warn"
     }
+}
+
+Write-Step "Installing the IDE plugins (VS Code, PyCharm)"
+$idePluginScript = Join-Path $RepoPath "scripts\install_ide_plugins.ps1"
+if ($NoIdePlugins) {
+    Write-Log -Message "Skipped (-NoIdePlugins)" -Level "Info"
+} elseif ($DryRun) {
+    Write-Log -Message "[DRY RUN] Would install the CorvinOS plugin into the IDEs found" -Level "Info"
+} elseif (Test-Path -LiteralPath $idePluginScript) {
+    try { & $idePluginScript } catch { Write-Log -Message "IDE plugins not installed: $($_.Exception.Message)" -Level "Warn" }
 }
 
 Write-Step "Opening the console in the browser"
