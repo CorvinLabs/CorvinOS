@@ -94,7 +94,9 @@ TAB_SOURCES += [
 ]
 
 # Tab-array declarations under src/ that are deliberately not parsed (file, name) -> reason.
-TAB_DECLS_IGNORED: dict[tuple[str, str], str] = {}
+TAB_DECLS_IGNORED: dict[tuple[str, str], str] = {
+    ("src/pages/workflows.tsx", "MENU_TABS"): "button groups of the editor's menu bar (local state, no ?tab= deep link), not separate views",
+}
 
 # String-literal unions that define a tab set: a `type *Tab*/*View* = 'a' | 'b'` alias or a
 # tab/view-named `useState<'a' | 'b'>`. Every one found under src/ is either parsed here
@@ -106,7 +108,7 @@ UNION_SOURCES: dict[tuple[str, str, str], tuple[str, str]] = {
     ("src/components/GenericPluginInspector.tsx", "state", "activeTab"): ("src:src/components/GenericPluginInspector.tsx", ""),
     ("src/components/SkillInspector.tsx", "state", "activeTab"): ("src:src/components/SkillInspector.tsx", ""),
     ("src/pages/chat.tsx", "state", "auditTab"): ("/app/chat", "audit:"),
-    ("src/pages/workflows.tsx", "state", "inspectorTab"): ("/app/workflows", "inspector:"),
+    ("src/pages/workflows.tsx", "state", "sideTab"): ("/app/workflows", "inspector:"),
     ("src/pages/workflows.tsx", "state", "runTab"): ("/app/workflows", "run:"),
 }
 UNIONS_IGNORED: dict[tuple[str, str, str], str] = {
@@ -125,6 +127,7 @@ ROLE_TAB_FILES: dict[str, str] = {
     "src/pages/tasks/index.tsx": "parsed: VIEWS",
     "src/components/chat/ChatContextSidebar.tsx": "parsed: MODES",
     "src/pages/tasks/graph-view.tsx": "ignored: the tabs are the tenant's initiatives at runtime (data), not a declared set",
+    "src/pages/workflows.tsx": "ignored: the side bar tabs are the sideTab union (parsed, UNION_SOURCES); the menu tabs are button groups",
     "src/pages/memory.tsx": "ignored: the tablist is a filter over one list (local state, no ?tab= deep link), not separate views",
     "src/pages/child-safety.tsx": "ignored: parent-area sections (Access/Schedule/Requests/Settings) behind the parent password, local state, no ?tab= deep link",
 }

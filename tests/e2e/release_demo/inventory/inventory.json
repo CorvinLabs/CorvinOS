@@ -2,7 +2,7 @@
   "counts": {
     "by_kind": {
       "ai-panels": 1,
-      "button-tab": 88,
+      "button-tab": 90,
       "deeplink": 20,
       "manifest": 2,
       "page": 30,
@@ -967,6 +967,32 @@
       ]
     },
     {
+      "id": "button-tab:/app/workflows#inspector:chat",
+      "kind": "button-tab",
+      "label": "inspector:chat",
+      "nav": false,
+      "owner": "/app/workflows",
+      "panel": false,
+      "route": "/app/workflows",
+      "slug": "button-tab-app-workflows-inspector-chat",
+      "sources": [
+        "src/pages/workflows.tsx state sideTab"
+      ]
+    },
+    {
+      "id": "button-tab:/app/workflows#inspector:explain",
+      "kind": "button-tab",
+      "label": "inspector:explain",
+      "nav": false,
+      "owner": "/app/workflows",
+      "panel": false,
+      "route": "/app/workflows",
+      "slug": "button-tab-app-workflows-inspector-explain",
+      "sources": [
+        "src/pages/workflows.tsx state sideTab"
+      ]
+    },
+    {
       "id": "button-tab:/app/workflows#inspector:io",
       "kind": "button-tab",
       "label": "inspector:io",
@@ -976,7 +1002,7 @@
       "route": "/app/workflows",
       "slug": "button-tab-app-workflows-inspector-io",
       "sources": [
-        "src/pages/workflows.tsx state inspectorTab"
+        "src/pages/workflows.tsx state sideTab"
       ]
     },
     {
@@ -989,7 +1015,7 @@
       "route": "/app/workflows",
       "slug": "button-tab-app-workflows-inspector-node",
       "sources": [
-        "src/pages/workflows.tsx state inspectorTab"
+        "src/pages/workflows.tsx state sideTab"
       ]
     },
     {
@@ -1002,7 +1028,7 @@
       "route": "/app/workflows",
       "slug": "button-tab-app-workflows-inspector-ready",
       "sources": [
-        "src/pages/workflows.tsx state inspectorTab"
+        "src/pages/workflows.tsx state sideTab"
       ]
     },
     {
