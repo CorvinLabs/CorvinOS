@@ -98,7 +98,8 @@ export const WorkflowComposer = React.memo(React.forwardRef<WorkflowComposerHand
     const canSend = connected && !uploading && (hasText || pendingAttachments.length > 0);
 
     return (
-      <div className="shrink-0 border-t border-border p-3" data-testid="workflow-composer">
+      <div className="shrink-0 border-t border-border px-2 py-2" data-testid="workflow-composer">
+        <div className="mx-auto w-full max-w-4xl">
         {attachments && (
           <>
             <input
@@ -145,7 +146,7 @@ export const WorkflowComposer = React.memo(React.forwardRef<WorkflowComposerHand
             <span className="ml-2 opacity-60" aria-hidden>✕</span>
           </button>
         )}
-        <div className="flex items-end gap-2 rounded-2xl border border-border bg-card px-2 py-1.5 shadow-sm transition-colors focus-within:border-accent/50 focus-within:ring-2 focus-within:ring-accent/15">
+        <div className="chat-composer-pill flex min-w-0 items-end gap-2 rounded-2xl border border-border bg-card px-2 py-1.5 shadow-sm transition-colors focus-within:border-accent/50 focus-within:ring-2 focus-within:ring-accent/15">
           {attachments && (
             <>
               <Button
@@ -191,6 +192,7 @@ export const WorkflowComposer = React.memo(React.forwardRef<WorkflowComposerHand
           >
             <Send className="h-4 w-4" />
           </Button>
+        </div>
         </div>
       </div>
     );

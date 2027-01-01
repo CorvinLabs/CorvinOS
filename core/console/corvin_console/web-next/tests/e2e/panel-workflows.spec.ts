@@ -13,7 +13,7 @@ test.describe('Workflows Panel', () => {
   test('navigates to workflows and loads', async ({ panelNav }) => {
     await panelNav.goto(panelSlug);
     await panelNav.assertLoaded(panelSlug);
-    expect(panelNav.page).toHaveURL(/\/app\/workflows/);
+    await expect(panelNav.page).toHaveURL(/\/app\/workflows/);
   });
 
   test('displays page title', async ({ panelNav }) => {

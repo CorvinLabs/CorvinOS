@@ -8,6 +8,7 @@
  *   WorkflowRunDetailPage /app/workflows/:wid/runs/:rid
  */
 import * as React from "react";
+import { createPortal } from "react-dom";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { runUsageLabel, runUsageTitle } from "@/lib/run-usage";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -39,6 +40,8 @@ import {
   Workflow,
   X,
   Zap,
+  PanelRightClose,
+  PanelRightOpen,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Markdown } from "@/components/markdown";
@@ -104,7 +107,9 @@ import { DropOverlay } from "@/components/chat/DropOverlay";
 import { DEFAULT_COMPOSER_LIMITS, type ComposerAttachmentRef, type ComposerContextAdapter } from "@/components/chat/composer-adapter";
 import { useFileDrop, supportsDirectoryDrop } from "@/hooks/use-file-drop";
 import { DataTable, TableCard, TableOverlay, type DataTableFetchParams, type TableEvent } from "@/components/table";
-import { tell } from "@/lib/dialogs";
+import { askConfirm, tell } from "@/lib/dialogs";
+import { readPref, storePref } from "@/components/chat/PanelChat";
+import { isEmbedded } from "@/components/layout";
 
 // ── Shared helpers ────────────────────────────────────────────────────────
 
@@ -1015,6 +1020,9 @@ function ChatPane({
   onPhaseUpdate,
   onGraphUpdate,
   csrf,
+  visible,
+  onSent,
+  composerSlot,
 }: {
   wid: string;
   initialChat: ChatEntry[];
@@ -1023,6 +1031,9 @@ function ChatPane({
   onPhaseUpdate: (phase: string) => void;
   onGraphUpdate: (graph: GraphNode[]) => void;
   csrf: string;
+  visible: boolean;
+  onSent: () => void;
+  composerSlot: HTMLElement;
 }) {
   const [messages, setMessages] = React.useState<DesignMessage[]>(initialChat);
   const [phase, setPhase] = React.useState(initialPhase);
@@ -1182,7 +1193,7 @@ function ChatPane({
 
   React.useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages, typing]);
+  }, [messages, typing, visible]);
 
   const send = React.useCallback((text: string, atts: ComposerAttachmentRef[] = []): boolean => {
     const t = text.trim();
@@ -1204,8 +1215,9 @@ function ChatPane({
     setMessages((prev) => [...prev, optimistic]);
     ws.send(JSON.stringify({ type: "user", text: t, ...(atts.length ? { attachments: atts.map((a) => a.id) } : {}) }));
     setPendingOffer(null);
+    onSent();
     return true;
-  }, [ws]);
+  }, [ws, onSent]);
 
   // The design chat's port into the shared composer: uploads land in THIS workflow's store,
   // commands come from the server table, Send goes over the design socket. The tenant is the
@@ -1233,11 +1245,11 @@ function ChatPane({
   };
 
   return (
-    <div className="relative flex flex-1 min-h-0 flex-col" data-testid="workflow-design-dropzone" {...paneDropHandlers}>
+    <div className={cn("relative flex flex-1 min-h-0 flex-col", !visible && "hidden")} data-testid="workflow-design-dropzone" {...paneDropHandlers}>
       <DropOverlay active={paneDragging} folders={supportsDirectoryDrop} />
-      <div className="flex shrink-0 items-center justify-between border-b border-border px-3 py-2">
+      <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border px-2 py-1">
         <PhaseBreadcrumb phase={phase} />
-        <div className="flex items-center gap-2">
+        <div className="ml-auto flex items-center gap-2">
           {/* TTS active indicator */}
           {ttsPlaying && (
             <span className="flex items-center gap-1 rounded-full bg-accent/10 px-2 py-0.5 text-[10px] text-accent">
@@ -1300,6 +1312,7 @@ function ChatPane({
         <div ref={bottomRef} />
       </div>
 
+      {createPortal(<>
       {sendError && (
         <button
           type="button"
@@ -1319,6 +1332,7 @@ function ChatPane({
         adapter={adapter}
         onAuthExpired={refreshAuth}
       />
+      </>, composerSlot)}
     </div>
   );
 }
@@ -1478,7 +1492,15 @@ function ScheduleModal({
 
 // ── Bottom toolbar ────────────────────────────────────────────────────────
 
+const MENU_TABS = ["Home", "Insert", "File", "View"] as const;
+const menuButton = "inline-flex items-center gap-1 rounded-md border border-border bg-card px-2 py-1 text-xs hover:border-accent disabled:pointer-events-none disabled:opacity-50";
+
 function EditorToolbar({
+  onAddNode,
+  nodeBusy,
+  onNew,
+  onDelete,
+  onExplain,
   wid,
   csrf,
   yaml,
@@ -1500,7 +1522,13 @@ function EditorToolbar({
   onSchedule: () => void;
   onImport: (file: File) => void;
   graph: GraphNode[];
+  onAddNode: (entry: PaletteEntry) => void;
+  nodeBusy: boolean;
+  onNew: () => void;
+  onDelete: () => void;
+  onExplain: () => void;
 }) {
+  const [menu, setMenu] = React.useState<(typeof MENU_TABS)[number]>("Home");
   const [saving, setSaving] = React.useState(false);
   const [saved, setSaved] = React.useState(false);
   const [saveError, setSaveError] = React.useState<string | null>(null);
@@ -1551,77 +1579,84 @@ function EditorToolbar({
   };
 
   return (
-    <div className="flex items-center gap-1.5 border-b border-border bg-background/80 px-4 py-2.5 backdrop-blur">
-      {!isRunning ? (
-        <>
-          <Button size="sm" variant="default" onClick={() => onTest(false)} disabled={!yaml.trim()}>
-            <Play className="h-3.5 w-3.5" />
-            Test
-          </Button>
-          <Button
-            size="sm"
-            variant="outline"
-            onClick={() => onTest(true)}
-            disabled={!yaml.trim()}
-            title="Runs the workflow against a stub: checks structure and the acceptance case, not real execution"
-          >
-            <Zap className="h-3.5 w-3.5" />
-            Synthetic check
-          </Button>
-        </>
-      ) : (
-        <Button size="sm" variant="destructive" onClick={onStop}>
-          <Square className="h-3.5 w-3.5" />
-          Stop
-        </Button>
+    <div className="flex flex-wrap items-center gap-2 border-b border-border px-3 py-1.5">
+      <div role="tablist" aria-label="Workflow menu" className="mr-2 flex gap-1">
+        {MENU_TABS.map((t) => (
+          <button key={t} role="tab" aria-selected={menu === t} onClick={() => setMenu(t)}
+            className={cn("border-b-2 px-2 py-1 text-xs", menu === t ? "border-accent text-accent" : "border-transparent")}>
+            {t}
+          </button>
+        ))}
+      </div>
+      {isRunning && (
+        <button className={cn(menuButton, "border-destructive text-destructive")} onClick={onStop}>
+          <Square className="h-3 w-3" />Stop
+        </button>
       )}
-      <div className="mx-1 h-4 w-px bg-border" />
-      <Button size="sm" variant="outline" onClick={save} disabled={saving}>
-        {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : saved ? "Saved ✓" : "Save"}
-      </Button>
+      {menu === "Home" && (
+        <>
+          {!isRunning && (
+            <>
+              <button className={cn(menuButton, "border-accent bg-accent text-accent-foreground")} onClick={() => onTest(false)} disabled={!yaml.trim()}>
+                <Play className="h-3 w-3" />Test
+              </button>
+              <button className={menuButton} onClick={() => onTest(true)} disabled={!yaml.trim()}
+                title="Runs the workflow against a stub: checks structure and the acceptance case, not real execution">
+                <Zap className="h-3 w-3" />Synthetic check
+              </button>
+            </>
+          )}
+          <button className={menuButton} onClick={save} disabled={saving}>
+            {saving ? <Loader2 className="h-3 w-3 animate-spin" /> : saved ? "Saved ✓" : "Save"}
+          </button>
+          <button className={cn(menuButton, hasSchedule && "border-accent text-accent")} onClick={onSchedule}>
+            <Calendar className="h-3 w-3" />{hasSchedule ? "Scheduled" : "Schedule"}
+          </button>
+        </>
+      )}
+      {menu === "Insert" && NODE_PALETTE.map((entry) => (
+        <button key={entry.type} className={menuButton} disabled={nodeBusy} data-testid={`menu-add-${entry.type}`}
+          onClick={() => onAddNode(entry)}>
+          <span aria-hidden>{entry.emoji}</span>{entry.label}
+        </button>
+      ))}
+      {menu === "File" && (
+        <>
+          <button className={menuButton} onClick={onNew}><Plus className="h-3 w-3" />New workflow</button>
+          <button className={menuButton} onClick={() => importInputRef.current?.click()} title="Import .awp.yaml or .awpkg">
+            <Upload className="h-3 w-3" />Import
+          </button>
+          <button className={menuButton} onClick={exportAwpkg} disabled={exportingPkg || !yaml.trim()}
+            title="Export self-contained .awpkg bundle (includes tools & skills)">
+            {exportingPkg ? <Loader2 className="h-3 w-3 animate-spin" /> : <Package className="h-3 w-3" />}Download .awpkg
+          </button>
+          <button className={menuButton} onClick={onDelete}><X className="h-3 w-3" />Delete</button>
+        </>
+      )}
+      {menu === "View" && (
+        <>
+          <Link className={menuButton} to={`/app/workflows/${wid}/runs`}><Clock className="h-3 w-3" />Run history</Link>
+          <button className={menuButton} onClick={onExplain}><Lightbulb className="h-3 w-3" />Explain</button>
+          <Link className={menuButton} to="/app/workflows"><Workflow className="h-3 w-3" />All workflows</Link>
+        </>
+      )}
+      <input
+        ref={importInputRef}
+        type="file"
+        accept=".yaml,.yml,.awpkg"
+        className="hidden"
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          if (file) onImport(file);
+          e.target.value = "";
+        }}
+      />
       {saveError && (
         <span data-testid="save-error" className="max-w-[28ch] truncate text-xs text-destructive" title={saveError}>
           {saveError}
         </span>
       )}
-      <div className="flex items-center gap-1">
-        <Button size="sm" variant="ghost" onClick={exportAwpkg} disabled={exportingPkg || !yaml.trim()} title="Export self-contained .awpkg bundle (includes tools & skills)">
-          {exportingPkg ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Package className="h-3.5 w-3.5" />}
-          PKG
-        </Button>
-        <Button
-          size="sm"
-          variant="ghost"
-          onClick={() => importInputRef.current?.click()}
-          title="Import .awp.yaml or .awpkg"
-        >
-          <Upload className="h-3.5 w-3.5" />
-          Import
-        </Button>
-        <input
-          ref={importInputRef}
-          type="file"
-          accept=".yaml,.yml,.awpkg"
-          className="hidden"
-          onChange={(e) => {
-            const file = e.target.files?.[0];
-            if (file) onImport(file);
-            e.target.value = "";
-          }}
-        />
-      </div>
-      <Button
-        size="sm"
-        variant={hasSchedule ? "secondary" : "ghost"}
-        onClick={onSchedule}
-        className="ml-1"
-      >
-        <Calendar className="h-3.5 w-3.5" />
-        {hasSchedule ? "Scheduled" : "Schedule"}
-      </Button>
-      <div className="ml-auto flex items-center gap-2 text-xs text-muted-foreground">
-        <span>{graph.length} node{graph.length !== 1 ? "s" : ""}</span>
-      </div>
+      <span className="ml-auto text-xs text-muted-foreground">{graph.length} node{graph.length !== 1 ? "s" : ""}</span>
     </div>
   );
 }
@@ -1934,7 +1969,7 @@ function QuickAddPalette({
   busy: boolean;
 }) {
   return (
-    <div data-testid="quick-add-palette" className="absolute bottom-14 right-4 z-20 w-56 rounded-xl border border-border bg-card shadow-xl shadow-black/20">
+    <div data-testid="quick-add-palette" className="absolute bottom-24 right-4 z-20 w-56 rounded-xl border border-border bg-card shadow-xl shadow-black/20">
       <div className="flex items-center justify-between border-b border-border px-3 py-2">
         <span className="text-[10px] font-medium uppercase tracking-widest text-muted-foreground">Add node</span>
         <Button variant="ghost" size="icon" className="h-5 w-5 text-muted-foreground" onClick={onClose}>
@@ -2551,6 +2586,8 @@ function WorkflowIOPanel({ yaml }: { yaml: string }) {
 
 // ── WorkflowEditorPage ────────────────────────────────────────────────────
 
+const CHAT_OPEN_KEY = "corvin.workflows.historyOpen";
+
 export function WorkflowEditorPage() {
   const { wid } = useParams<{ wid: string }>();
   const { session } = useAuth();
@@ -2575,13 +2612,20 @@ export function WorkflowEditorPage() {
   const [isRunning, setIsRunning] = React.useState(false);
   const [runError, setRunError] = React.useState<string | null>(null);
   const [scheduleOpen, setScheduleOpen] = React.useState(false);
-  const [showExplanation, setShowExplanation] = React.useState(false);
   const [showQuickAdd, setShowQuickAdd] = React.useState(false);
   const [currentRid, setCurrentRid] = React.useState<string | null>(null);
   const [awaitingApproval, setAwaitingApproval] = React.useState<{ nodeId: string; message: string } | null>(null);
   const [awaitingReply, setAwaitingReply] = React.useState<{ nodeId: string; prompt: string; history: ChatTurn[] } | null>(null);
-  const [inspectorTab, setInspectorTab] = React.useState<"node" | "io" | "ready">("node");
+  const [sideTab, setSideTab] = React.useState<"chat" | "node" | "io" | "ready" | "explain">("chat");
+  const [createOpen, setCreateOpen] = React.useState(false);
+  const navigate = useNavigate();
+  const workflows = useQuery({ queryKey: ["workflows"], queryFn: ({ signal }) => listWorkflows(signal) });
   const abortRef = React.useRef<AbortController | null>(null);
+  const [chatOpen, setChatOpen] = React.useState(() => readPref(CHAT_OPEN_KEY) !== "0");
+  const [composerSlot, setComposerSlot] = React.useState<HTMLDivElement | null>(null);
+  const toggleSide = (next: boolean) => { storePref(CHAT_OPEN_KEY, next ? "1" : "0"); setChatOpen(next); };
+  const showChatTab = React.useCallback(() => setSideTab("chat"), []);
+  const showSide = (tab: typeof sideTab) => { setSideTab(tab); toggleSide(true); };
 
   React.useEffect(() => {
     if (detail.data) {
@@ -2630,6 +2674,7 @@ export function WorkflowEditorPage() {
       applyNodeResponse(res);
       setSelectedNode(id);
       setShowQuickAdd(false);
+      showSide("node");
     } catch (e) {
       setRunError(`Could not add the node: ${e instanceof Error ? e.message : String(e)}`);
     } finally {
@@ -2817,6 +2862,19 @@ export function WorkflowEditorPage() {
     finishRunUi();
   };
 
+  const deleteCurrent = async () => {
+    if (!session || !wid) return;
+    const yes = await askConfirm(`Delete workflow "${wid}"?`, { detail: "This removes it and all its run history permanently.", ok: "Delete" });
+    if (!yes) return;
+    try {
+      await deleteWorkflow(wid, session.csrf_token);
+      await qc.invalidateQueries({ queryKey: ["workflows"] });
+      navigate("/app/workflows");
+    } catch (e) {
+      setRunError(`Delete failed: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  };
+
   // Phase 5: import a workflow file into the current editor slot
   const handleImport = async (file: File) => {
     if (!session) return;
@@ -2854,7 +2912,9 @@ export function WorkflowEditorPage() {
   const wf = detail.data.workflow;
 
   return (
-    <div className="-mx-6 -my-8 flex h-[calc(100vh-3.5rem)] flex-col overflow-hidden">
+    <div className={cn("flex flex-col overflow-hidden lg:flex-row",
+      isEmbedded() ? "fixed inset-0 z-50 bg-background" : "-mx-6 -my-8 h-[calc(100vh-3.5rem)]")}>
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
       {/* Pipeline-source banner (ADR-0090) */}
       {wf.source === "compute_pipeline" && (
         <div className="flex items-center gap-2 px-6 py-2 bg-violet-50 dark:bg-violet-950/30 border-b border-violet-200 dark:border-violet-800 text-xs text-violet-700 dark:text-violet-400">
@@ -2872,67 +2932,60 @@ export function WorkflowEditorPage() {
           </a>
         </div>
       )}
-      {/* Header */}
-      <div className="flex items-center gap-3 border-b border-border px-6 py-3">
-        <Button asChild variant="ghost" size="icon" className="h-8 w-8">
-          <Link to="/app/workflows">
+      <header className="flex flex-wrap items-center gap-2 border-b border-border px-3 py-2">
+        <Button asChild variant="ghost" size="icon" className="h-7 w-7">
+          <Link to="/app/workflows" aria-label="All workflows">
             <ArrowLeft className="h-4 w-4" />
           </Link>
         </Button>
-        <Workflow className="h-5 w-5 text-accent" />
-        <div className="min-w-0">
-          <h2 className="truncate font-semibold leading-tight">{wf.title || wf.id}</h2>
-          <div className="text-[11px] font-mono text-muted-foreground">{wf.id}</div>
-        </div>
-        <div className="ml-auto flex items-center gap-2">
-          <Button asChild variant="ghost" size="sm" className="text-xs">
-            <Link to={`/app/workflows/${wid}/runs`}>
-              <Clock className="h-3.5 w-3.5" />
-              Run history
-            </Link>
-          </Button>
-          <Button
-            variant={showExplanation ? "accent" : "ghost"}
-            size="sm"
-            className="text-xs gap-1"
-            title="Explain workflow"
-            onClick={() => setShowExplanation((v) => !v)}
-          >
-            <Lightbulb className="h-3.5 w-3.5" />
-            Explain
-          </Button>
-        </div>
-      </div>
+        <h1 className="text-sm font-semibold">Workflows</h1>
+        <select aria-label="Workflow" className="max-w-56 rounded-md border border-border bg-card px-2 py-1 text-xs"
+          value={wid} onChange={(e) => navigate(`/app/workflows/${e.target.value}`)}>
+          {!workflows.data?.workflows.some((w) => w.id === wid) && <option value={wid}>{wf.title || wf.id}</option>}
+          {workflows.data?.workflows.map((w) => <option key={w.id} value={w.id}>{w.title || w.id}</option>)}
+        </select>
+        <Button size="sm" variant="accent" className="h-7 px-2 text-xs" onClick={() => setCreateOpen(true)}>
+          <Plus className="mr-1 h-3.5 w-3.5" />New
+        </Button>
+        <span className="ml-auto font-mono text-[11px] text-muted-foreground">{wf.id}</span>
+      </header>
+      <EditorToolbar
+        wid={wid!}
+        csrf={session!.csrf_token}
+        yaml={yaml}
+        onTest={startRun}
+        onStop={stopRun}
+        isRunning={isRunning}
+        hasSchedule={wf.has_schedule}
+        onSchedule={() => setScheduleOpen(true)}
+        onImport={handleImport}
+        graph={graph}
+        onAddNode={addNodeFromPalette}
+        nodeBusy={nodeBusy}
+        onNew={() => setCreateOpen(true)}
+        onDelete={deleteCurrent}
+        onExplain={() => showSide("explain")}
+      />
 
-      {/* Three-pane layout */}
       <div className="flex flex-1 min-h-0 overflow-hidden">
-        {/* Center: Canvas */}
+        {/* Canvas */}
         <div className="relative flex flex-1 flex-col min-w-0">
-          <EditorToolbar
-            wid={wid!}
-            csrf={session!.csrf_token}
-            yaml={yaml}
-            onTest={startRun}
-            onStop={stopRun}
-            isRunning={isRunning}
-            hasSchedule={wf.has_schedule}
-            onSchedule={() => setScheduleOpen(true)}
-            onImport={handleImport}
-            graph={graph}
-          />
           <div className="relative flex flex-1 min-h-0 flex-col">
           <AwpCanvas
             nodes={graph}
             nodeStates={nodeStates}
             selectedId={selectedNode}
-            onSelect={(id) => setSelectedNode((prev) => (prev === id ? null : id))}
+            onSelect={(id) => {
+              setSelectedNode((prev) => (prev === id ? null : id));
+              if (id !== selectedNode) showSide("node");
+            }}
             className="flex-1 bg-muted/10 p-4"
             organic={organicCanvas}
           />
           {/* M10: Quick-Add FAB */}
           <button
             className={cn(
-              "absolute bottom-4 right-4 z-10 flex h-9 w-9 items-center justify-center rounded-full border border-border bg-card shadow-md",
+              "absolute bottom-14 right-4 z-10 flex h-9 w-9 items-center justify-center rounded-full border border-border bg-card shadow-md",
               "text-muted-foreground transition-colors hover:border-accent/50 hover:text-accent active:scale-95",
               showQuickAdd && "border-accent/50 bg-accent/10 text-accent",
             )}
@@ -2997,9 +3050,47 @@ export function WorkflowEditorPage() {
               </button>
             </div>
           )}
-          {/* Edit window (design chat) directly under the workflow view */}
-          <div data-testid="workflow-edit-window" className="h-72 shrink-0 border-t border-border flex flex-col overflow-hidden">
+        </div>
+      </div>
+      <div ref={setComposerSlot} data-testid="workflow-composer-slot" className="shrink-0" />
+      </div>
+
+      {/* Right: design chat and node inspector as tabs, as in the office suite panels */}
+      <section
+        aria-label="Chat"
+        data-testid="workflow-edit-window"
+        className={cn(
+          "flex min-h-0 shrink-0 flex-col overflow-hidden border-t border-border bg-background lg:border-l lg:border-t-0",
+          chatOpen ? "h-[40%] lg:h-full lg:w-[clamp(18rem,24vw,26rem)]" : "lg:h-full lg:w-11",
+        )}
+      >
+        <div className={cn("flex shrink-0 items-center gap-1 border-b border-border px-2 py-1", !chatOpen && "lg:flex-col lg:border-b-0 lg:px-1")}>
+          <Button
+            variant="ghost"
+            size="sm"
+            className="h-7 w-7 shrink-0 p-0"
+            aria-label={chatOpen ? "Collapse side bar" : "Expand side bar"}
+            title={chatOpen ? "Collapse side bar" : "Expand side bar"}
+            aria-expanded={chatOpen}
+            onClick={() => toggleSide(!chatOpen)}
+          >
+            {chatOpen ? <PanelRightClose className="h-4 w-4" /> : <PanelRightOpen className="h-4 w-4" />}
+          </Button>
+          {chatOpen && (
+            <div role="tablist" aria-label="Side bar" className="flex gap-1">
+              {([["chat", "Chat"], ["node", "Node"], ["io", "I/O"], ["ready", "Ready"], ["explain", "Explain"]] as const).map(([id, label]) => (
+                <button key={id} role="tab" aria-selected={sideTab === id} onClick={() => setSideTab(id)}
+                  data-testid={`inspector-tab-${id}`}
+                  className={cn("border-b-2 px-2 py-1 text-xs", sideTab === id ? "border-accent text-accent" : "border-transparent")}>
+                  {label}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+        {composerSlot && (
           <ChatPane
+            key={wid}
             wid={wid!}
             initialChat={detail.data.chat}
             initialPhase={phase}
@@ -3007,75 +3098,39 @@ export function WorkflowEditorPage() {
             onPhaseUpdate={(p) => setPhase(p)}
             onGraphUpdate={(g) => setGraph(g)}
             csrf={session!.csrf_token}
+            visible={chatOpen && sideTab === "chat"}
+            onSent={showChatTab}
+            composerSlot={composerSlot}
           />
-        </div>
-        </div>
+        )}
+        {chatOpen && sideTab !== "chat" && (
+          <div className="min-h-0 flex-1 overflow-y-auto">
+            {sideTab === "node" ? (
+              <NodeInspector
+                node={selectedNodeData}
+                nodeState={selectedNodeData ? (nodeStates[selectedNodeData.id] ?? "idle") : undefined}
+                wid={wid!}
+                allNodeIds={graph.map((n) => n.id)}
+                csrf={session!.csrf_token}
+                onNodeChanged={applyNodeResponse}
+              />
+            ) : sideTab === "io" ? (
+              <WorkflowIOPanel yaml={yaml} />
+            ) : sideTab === "ready" ? (
+              <ReadinessPanel wid={wid!} csrf={session!.csrf_token} phase={phase} onPhaseChange={setPhase} />
+            ) : (
+              <ExplanationDrawer wid={wid!} csrf={session!.csrf_token} onClose={() => setSideTab("chat")} />
+            )}
+          </div>
+        )}
+      </section>
 
-        {/* Right: Inspector / Explanation */}
-        <div className="w-64 shrink-0 border-l border-border flex flex-col overflow-hidden">
-          {showExplanation ? (
-            <ExplanationDrawer
-              wid={wid!}
-              csrf={session!.csrf_token}
-              onClose={() => setShowExplanation(false)}
-            />
-          ) : (
-            <>
-              <div className="flex shrink-0 items-center justify-between border-b border-border px-3 py-2">
-                <div className="flex items-center gap-1">
-                  <button
-                    className={cn("text-[10px] font-medium uppercase tracking-widest px-1.5 py-0.5 rounded transition-colors",
-                      inspectorTab === "node" ? "bg-accent/15 text-accent" : "text-muted-foreground hover:text-foreground")}
-                    onClick={() => setInspectorTab("node")}
-                  >
-                    Node
-                  </button>
-                  <button
-                    className={cn("text-[10px] font-medium uppercase tracking-widest px-1.5 py-0.5 rounded transition-colors",
-                      inspectorTab === "io" ? "bg-accent/15 text-accent" : "text-muted-foreground hover:text-foreground")}
-                    onClick={() => setInspectorTab("io")}
-                  >
-                    I/O
-                  </button>
-                  <button
-                    className={cn("text-[10px] font-medium uppercase tracking-widest px-1.5 py-0.5 rounded transition-colors",
-                      inspectorTab === "ready" ? "bg-accent/15 text-accent" : "text-muted-foreground hover:text-foreground")}
-                    onClick={() => setInspectorTab("ready")}
-                    data-testid="inspector-tab-ready"
-                  >
-                    Ready
-                  </button>
-                </div>
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  className="h-5 w-5 text-muted-foreground/60 hover:text-accent"
-                  title="Explain workflow"
-                  onClick={() => setShowExplanation(true)}
-                >
-                  <Lightbulb className="h-3.5 w-3.5" />
-                </Button>
-              </div>
-              <div className="flex-1 overflow-y-auto">
-                {inspectorTab === "node" ? (
-                  <NodeInspector
-                    node={selectedNodeData}
-                    nodeState={selectedNodeData ? (nodeStates[selectedNodeData.id] ?? "idle") : undefined}
-                    wid={wid!}
-                    allNodeIds={graph.map((n) => n.id)}
-                    csrf={session!.csrf_token}
-                    onNodeChanged={applyNodeResponse}
-                  />
-                ) : inspectorTab === "io" ? (
-                  <WorkflowIOPanel yaml={yaml} />
-                ) : (
-                  <ReadinessPanel wid={wid!} csrf={session!.csrf_token} phase={phase} onPhaseChange={setPhase} />
-                )}
-              </div>
-            </>
-          )}
-        </div>
-      </div>
+      <CreateWorkflowDialog
+        open={createOpen}
+        onOpenChange={setCreateOpen}
+        csrf={session!.csrf_token}
+        onCreated={(id) => navigate(`/app/workflows/${id}`)}
+      />
 
       {scheduleOpen && (
         <ScheduleModal

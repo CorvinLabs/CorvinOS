@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Changed — Workflows: the editor looks and works like Slides and Paint (2027-01-01)
+- The design chat is a collapsible side bar on the right, its input sits under the canvas. The node inspector, I/O, Ready and Explain are tabs of that side bar.
+- A menu (Home, Insert, File, View) holds every function; Insert adds each node type, and the header switches between workflows.
+
 ### Fixed — Windows: the console boot through the IDE plugin is a blocking CI check (2026-12-30)
 - New blocking job *Windows console boot through the IDE plugin* (`.github/workflows/test-windows-installation-e2e.yml`): on a fresh
   Windows runner the VS Code plugin's own host (Corvin-Marketplace `ide_chat`) runs THIS commit's `install.ps1`, the IDE is closed

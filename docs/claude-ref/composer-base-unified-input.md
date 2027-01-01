@@ -526,6 +526,12 @@ Assumption A1 (operator wording "Unterworkflow / Edit-Fenster"; the code has no 
 concept — `sub_workflow`/`subworkflow`/`child_workflow`: 0 hits): the editing window of a workflow is
 the design chat in the editor, so P2/P3 already are its migration. No sub-workflow feature was invented.
 
+Layout (as in the office suite panels Slides/Paint): header with the workflow picker, a ribbon menu
+(Home · Insert · File · View), the canvas, and a collapsible right side bar with the tabs Chat · Node ·
+I/O · Ready · Explain (selecting a node opens Node). The composer sits under the canvas (portaled into
+`workflow-composer-slot`; it stays usable on every tab and while collapsed) and carries the shared
+`chat-composer-pill` class, so the VS Code look keeps it round like the chat's.
+
 The one other free-text input of the editor, the `ask_human` reply panel
 (`WorkflowChatPanel`), now uses `WorkflowComposer` too (`attachments={false}`: a reply is text-only).
 Send → `POST …/runs/{rid}/resume`, which runs the pre-spawn gates on the reply; a refusal (403
