@@ -70,6 +70,7 @@ class DraftBody(BaseModel):
 class ReplyBody(BaseModel):
     folder: str
     uid: int
+    validity: int = 0
     mode: str = Field(pattern="^(reply|reply_all|forward)$")
 
 
@@ -94,6 +95,7 @@ class MoveBody(BaseModel):
 class SaveBody(BaseModel):
     folder: str
     uid: int
+    validity: int = 0
     number: int
 
 
@@ -117,6 +119,7 @@ class InviteBody(BaseModel):
 class AnswerBody(BaseModel):
     folder: str
     uid: int
+    validity: int = 0
     answer: str = Field(pattern="^(accept|tentative|decline)$")
 
 
@@ -160,8 +163,8 @@ async def message(account_id: str, rec: Read, folder: str, uid: int, validity: i
 
 
 @router.get("/mail/accounts/{account_id}/attachment")
-async def attachment(account_id: str, rec: Read, folder: str, uid: int, number: int) -> Response:
-    name, _, data = await call(host.attachment, rec.tenant_id, account_id, folder, uid, number)
+async def attachment(account_id: str, rec: Read, folder: str, uid: int, number: int, validity: int = 0) -> Response:
+    name, _, data = await call(host.attachment, rec.tenant_id, account_id, folder, uid, number, validity)
     return _download(name, data)
 
 
@@ -175,7 +178,7 @@ def _download(name: str, data: bytes) -> Response:
 
 @router.post("/mail/accounts/{account_id}/save-attachment")
 async def save_attachment(account_id: str, body: SaveBody, rec: Write) -> dict:
-    return await call(host.save_attachment, rec.tenant_id, account_id, body.folder, body.uid, body.number, "user")
+    return await call(host.save_attachment, rec.tenant_id, account_id, body.folder, body.uid, body.number, "user", body.validity)
 
 
 @router.post("/mail/accounts/{account_id}/move")
@@ -186,12 +189,12 @@ async def move(account_id: str, body: MoveBody, rec: Write) -> dict:
 
 @router.post("/mail/accounts/{account_id}/reply")
 async def reply(account_id: str, body: ReplyBody, rec: Write) -> dict:
-    return await call(host.reply_draft, rec.tenant_id, account_id, body.folder, body.uid, body.mode, "user")
+    return await call(host.reply_draft, rec.tenant_id, account_id, body.folder, body.uid, body.mode, "user", body.validity)
 
 
 @router.post("/mail/accounts/{account_id}/invite-answer")
 async def invite_answer(account_id: str, body: AnswerBody, rec: Write) -> dict:
-    return await call(host.answer_invite, rec.tenant_id, account_id, body.folder, body.uid, body.answer, "user")
+    return await call(host.answer_invite, rec.tenant_id, account_id, body.folder, body.uid, body.answer, "user", body.validity)
 
 
 @router.get("/mail/drafts")

@@ -151,7 +151,7 @@ export function MailPage() {
     return make().then((d) => { if (here.current === asked) { setDraftId(d.draft_id); setError(null); } }, fail)
       .finally(() => setPending(false));
   };
-  const answer = (mode: "reply" | "reply_all" | "forward") => openDraft(() => api.reply(id, folder, uid!, mode, csrf));
+  const answer = (mode: "reply" | "reply_all" | "forward") => openDraft(() => api.reply(id, folder, uid!, mode, validity, csrf));
   const moveTo = (to: string) => api.move(id, folder, uid!, to, validity, csrf).then(() => {
     setUid(null);
     void qc.invalidateQueries({ queryKey: ["mail", "messages"] });
@@ -279,7 +279,7 @@ export function MailPage() {
                           <div className="flex gap-2">
                             {(["accept", "tentative", "decline"] as const).map((a) => (
                               <Button key={a} size="sm" variant={a === "accept" ? "accent" : "ghost"} className="h-7 px-3 text-xs capitalize"
-                                disabled={pending} onClick={() => void openDraft(() => api.answerInvite(id, folder, uid, a, csrf).then((r) => r.draft))}>{a}</Button>
+                                disabled={pending} onClick={() => void openDraft(() => api.answerInvite(id, folder, uid, a, validity, csrf).then((r) => r.draft))}>{a}</Button>
                             ))}
                           </div>
                         </div>
@@ -290,9 +290,9 @@ export function MailPage() {
                           {message.attachments.map((a) => (
                             <li key={a.index} className="flex items-center gap-2 rounded-md border border-border bg-card px-2 py-1 text-xs">
                               <Paperclip className="h-3 w-3" />
-                              <a className="underline" href={api.attachmentUrl(id, folder, uid, a.index)} download={a.name}>{a.name}</a>
+                              <a className="underline" href={api.attachmentUrl(id, folder, uid, a.index, validity)} download={a.name}>{a.name}</a>
                               <button aria-label={`Save ${a.name} to Storage`} title="Save to Storage"
-                                onClick={() => void api.saveAttachment(id, folder, uid, a.index, csrf).then((item) => setNote(`${item.name} is in Storage.`), fail)}><FolderDown className="h-3.5 w-3.5" /></button>
+                                onClick={() => void api.saveAttachment(id, folder, uid, a.index, validity, csrf).then((item) => setNote(`${item.name} is in Storage.`), fail)}><FolderDown className="h-3.5 w-3.5" /></button>
                             </li>
                           ))}
                         </ul>

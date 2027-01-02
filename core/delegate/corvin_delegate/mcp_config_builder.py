@@ -109,6 +109,8 @@ def _forge_spec(persona: str, repo_root: Path) -> McpServerSpec:
             # delegate-MCP env; we forward to the forge-MCP env so
             # `tool.created` events carry the right persona.
             "CORVIN_CALLER_PERSONA": persona,
+            # Whose turn this is: assistant.mail answers only the owner. Unknown counts as not the owner.
+            "CORVIN_SENDER_ROLE": os.environ.get("CORVIN_SENDER_ROLE") or "delegated",
             # PYTHONPATH: repo root FIRST, then the forge package dir. forge
             # imports ``corvin_operator.license`` (and ``corvin_operator.forge
             # .forge.*`` through it); with only ``corvin_operator/forge`` on the

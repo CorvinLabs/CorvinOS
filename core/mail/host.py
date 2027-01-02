@@ -302,18 +302,18 @@ def message(tenant_id: str, account_id: str, folder: str, uid: int, *, actor: st
     return {**result, "uid": int(uid), "folder": folder, "account_id": account_id}
 
 
-def attachment(tenant_id: str, account_id: str, folder: str, uid: int, number: int) -> tuple[str, str, bytes]:
-    found = engine(tenant_id, "message").parts(_raw(tenant_id, account_id, folder, uid))
+def attachment(tenant_id: str, account_id: str, folder: str, uid: int, number: int, validity: int = 0) -> tuple[str, str, bytes]:
+    found = engine(tenant_id, "message").parts(_raw(tenant_id, account_id, folder, uid, validity=validity))
     if not 0 <= number < len(found):
         raise MailNotFound(number)
     name, kind, data, _ = found[number]
     return name, kind, data
 
 
-def save_attachment(tenant_id: str, account_id: str, folder: str, uid: int, number: int, actor: str) -> dict:
+def save_attachment(tenant_id: str, account_id: str, folder: str, uid: int, number: int, actor: str, validity: int = 0) -> dict:
     from core.office import service
 
-    name, _, data = attachment(tenant_id, account_id, folder, uid, number)
+    name, _, data = attachment(tenant_id, account_id, folder, uid, number, validity)
     with tempfile.TemporaryDirectory() as tmp:
         source = Path(tmp) / "attachment"
         source.write_bytes(data)
@@ -382,6 +382,14 @@ def _is_address(tenant_id: str, value: Any) -> bool:
         return bool(engine(tenant_id, "accounts").address(str(value or "")))
     except ValueError:
         return False
+
+
+def _reached(tenant_id: str, value: str) -> str:
+    """The address as it would be written when sent, to compare with."""
+    try:
+        return engine(tenant_id, "accounts").address(value).lower()
+    except ValueError:
+        return value.lower()
 
 
 def _addresses(tenant_id: str, values: Any) -> list[str]:
@@ -453,9 +461,9 @@ def _store_draft(tenant_id: str, draft: dict, actor: str) -> dict:
     return draft
 
 
-def reply_draft(tenant_id: str, account_id: str, folder: str, uid: int, mode: str, actor: str) -> dict:
+def reply_draft(tenant_id: str, account_id: str, folder: str, uid: int, mode: str, actor: str, validity: int = 0) -> dict:
     """``mode``: reply, reply_all or forward. The quoted original is part of the text."""
-    original = message(tenant_id, account_id, folder, uid, actor=actor)
+    original = message(tenant_id, account_id, folder, uid, actor=actor, validity=validity)
     me = _account(tenant_id, account_id)["email"].lower()
     sender = original["reply_to"] or original["from"]
     subject = original["subject"]
@@ -479,11 +487,11 @@ def reply_draft(tenant_id: str, account_id: str, folder: str, uid: int, mode: st
     elsewhere = sorted({p["email"] for p in original["reply_to"] if p["email"].lower() not in senders})
     fields["reply"] = {"folder": folder, "uid": int(uid), "mode": mode, "message_id": original["message_id"],
                        "references": original["references"],
-                       "participants": sorted({p["email"].lower() for p in people}),
+                       "participants": sorted({_reached(tenant_id, p["email"]) for p in people}),
                        "reply_elsewhere": elsewhere if mode != "forward" else []}
     found = []
     if mode == "forward":  # one download for all of them, and no half-filled draft
-        found = engine(tenant_id, "message").parts(_raw(tenant_id, account_id, folder, uid))
+        found = engine(tenant_id, "message").parts(_raw(tenant_id, account_id, folder, uid, validity=validity))
         if sum(len(data) for _, _, data, _ in found) > MAX_ATTACHMENTS_TOTAL:
             raise MailRefused("the attachments are larger than 25 MB; forward the mail at your provider")
     draft = save_draft(tenant_id, fields, actor)
@@ -577,7 +585,8 @@ def _invisible(texts: list[str]) -> int:
     return sum(1 for text in texts for c in text
                if c not in _JOINERS and c not in "\n\t" and (
                    unicodedata.category(c) in ("Cf", "Co", "Cn", "Cc") or 0xFE00 <= ord(c) <= 0xFE0D
-                   or 0xE0100 <= ord(c) <= 0xE01EF))
+                   or 0xE0100 <= ord(c) <= 0xE01EF or c in "\u034f\u115f\u1160\u2800\u3164\uffa0")
+               ) + sum(len(run) for text in texts for run in re.findall(f"[{_JOINERS}]{{3,}}", text))
 
 
 def release_card(tenant_id: str, draft_id: str) -> dict:
@@ -984,12 +993,12 @@ def invite_draft(tenant_id: str, event_id: str, account_id: str | None, actor: s
                                   "invite": {"ics": text, "method": "REQUEST"}}, actor)
 
 
-def answer_invite(tenant_id: str, account_id: str, folder: str, uid: int, answer: str, actor: str) -> dict:
+def answer_invite(tenant_id: str, account_id: str, folder: str, uid: int, answer: str, actor: str, validity: int = 0) -> dict:
     """Accept puts the event into the calendar; either answer becomes a reply draft the person releases."""
     status = {"accept": "ACCEPTED", "tentative": "TENTATIVE", "decline": "DECLINED"}.get(answer)
     if status is None:
         raise MailRefused("answer is accept, tentative or decline")
-    original = message(tenant_id, account_id, folder, uid, actor=actor)
+    original = message(tenant_id, account_id, folder, uid, actor=actor, validity=validity)
     invite = original.get("invite")
     if not invite or not invite["events"]:
         raise MailRefused("this mail is not an invitation")

@@ -56,6 +56,7 @@ import os  # noqa: E402
 import re  # noqa: E402
 import shlex  # noqa: E402
 import sys  # noqa: E402
+import urllib.parse  # noqa: E402
 from pathlib import Path  # noqa: E402
 
 # ADR-0141 Tier 3 — capability version, parsed (without import) by
@@ -5161,8 +5162,9 @@ _MCP_SERVER_SELF_START_RE = re.compile(
     r"|forge\.py\s+mcp\b|-m\s*forge\s+mcp\b)")
 # The mail routes of the console belong to the person: a worker that calls them from its shell would release a mail
 # nobody looked at. Like every rule here it stops the naive call, not a program written to get around it.
-_MAIL_ROUTE_RE = re.compile(r"/mail/(?:drafts|accounts|calendar)\b")
-_WEB_CALL_RE = re.compile(r"(?i)\b(?:curl|wget|https?|xh|ncat?|socat|telnet|invoke-webrequest|invoke-restmethod|iwr|irm)(?:\.exe)?\s")
+_MAIL_ROUTE_RE = re.compile(r"/console/+mail/+(?:drafts|accounts|calendar)\b")
+_WEB_CALL_RE = re.compile(r"(?i)\b(?:curl|wget|https?|xh|node|deno|bun|ncat?|socat|telnet|invoke-webrequest|invoke-restmethod|iwr|irm)(?:\.exe)?\s")
+_unquote_url = urllib.parse.unquote
 _MAIL_ROUTE_HINT = (
     "path_gate: the mail and calendar routes of the console are for the person. Use the tool assistant.mail: it reads, "
     "drafts and proposes; the person checks and sends in the Mail panel.")
@@ -5299,7 +5301,7 @@ def _check_unguarded(payload: dict) -> tuple[bool, str]:
             return True, ""
         if _MCP_SERVER_SELF_START_RE.search(re.sub(r"[\"'\\]", "", cmd)):
             return False, _MCP_SERVER_SELF_START_HINT  # RL-5
-        _plain = re.sub(r"[\"'\\]", "", cmd)
+        _plain = re.sub(r"/(?:\./+)+", "/", _unquote_url(re.sub(r"[\"'\\]", "", cmd)))
         if _MAIL_ROUTE_RE.search(_plain) and _WEB_CALL_RE.search(_plain):
             return False, _MAIL_ROUTE_HINT
         if tool == "PowerShell":

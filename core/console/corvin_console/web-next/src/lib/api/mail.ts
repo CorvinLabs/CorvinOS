@@ -55,16 +55,16 @@ export const messages = (id: string, folder: string, q: string, limit: number) =
 /** `validity`: the numbering the list was read with; a server may renumber a folder. */
 export const message = (id: string, folder: string, uid: number, validity = 0) =>
   get<Message>(`${acc(id)}/message?folder=${enc(folder)}&uid=${uid}&validity=${validity}`);
-export const attachmentUrl = (id: string, folder: string, uid: number, n: number) =>
-  `${BASE}${acc(id)}/attachment?folder=${enc(folder)}&uid=${uid}&number=${n}`;
-export const saveAttachment = (id: string, folder: string, uid: number, number: number, csrf: string) =>
-  send<{ id: string; name: string }>(`${acc(id)}/save-attachment`, csrf, { folder, uid, number });
+export const attachmentUrl = (id: string, folder: string, uid: number, n: number, validity: number) =>
+  `${BASE}${acc(id)}/attachment?folder=${enc(folder)}&uid=${uid}&number=${n}&validity=${validity}`;
+export const saveAttachment = (id: string, folder: string, uid: number, number: number, validity: number, csrf: string) =>
+  send<{ id: string; name: string }>(`${acc(id)}/save-attachment`, csrf, { folder, uid, number, validity });
 export const move = (id: string, folder: string, uid: number, to: string, validity: number, csrf: string) =>
   send(`${acc(id)}/move`, csrf, { folder, uid, to, validity });
-export const reply = (id: string, folder: string, uid: number, mode: string, csrf: string) =>
-  send<Draft>(`${acc(id)}/reply`, csrf, { folder, uid, mode });
-export const answerInvite = (id: string, folder: string, uid: number, answer: string, csrf: string) =>
-  send<{ draft: Draft }>(`${acc(id)}/invite-answer`, csrf, { folder, uid, answer });
+export const reply = (id: string, folder: string, uid: number, mode: string, validity: number, csrf: string) =>
+  send<Draft>(`${acc(id)}/reply`, csrf, { folder, uid, mode, validity });
+export const answerInvite = (id: string, folder: string, uid: number, answer: string, validity: number, csrf: string) =>
+  send<{ draft: Draft }>(`${acc(id)}/invite-answer`, csrf, { folder, uid, answer, validity });
 
 export const drafts = () => get<{ drafts: Draft[] }>("/mail/drafts");
 export const getDraft = (id: string) => get<Draft>(`/mail/drafts/${enc(id)}`);

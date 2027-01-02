@@ -80,11 +80,12 @@ mirrored. Design: Corvin-Knowledge NOTE-0041.
 - **Server settings** travel with the password in the vault; a changed `accounts.json` cannot redirect it.
   `office/mail/` itself is not yet a path-gate protected tree. The agent
   tool has no send action, attaches files of its own chat only (not by path from `office/` or another chat) and, on a
-  messenger, works only in the owner's private chat (`CORVIN_SENDER_ROLE`). `path_gate` refuses shell calls
+  messenger, works only in the owner's private chat (`CORVIN_SENDER_ROLE`; Discord, Telegram and Slack
+  direct messages. WhatsApp, e-mail and scheduled bridge tasks do not say that a chat is private, so mail is refused there). `path_gate` refuses shell calls
   of the worker to `/v1/console/mail/*`. **Limit:** none of this stops a program the worker writes and runs as the same
   OS user: `auth/local-login` gives any local process a session. That needs OS-level isolation of the worker.
 - **Mail text is third-party data:** handed to the model with a notice; HTML is converted to text server-side;
-  attachments are only ever downloaded. Headers are cut at 8 KB (addresses 64 KB), a mail inside a mail is one
+  attachments are only ever downloaded. Headers are cut at 8 KB (recipients and references 256 KB), a mail inside a mail is one
   attachment, and a structure built to exhaust the reader is not taken apart. A message number is only used with the
   folder numbering (UIDVALIDITY) it was listed with.
 - **Calendar:** what the agent creates is `proposed` until the person accepts it. An invitation replaces only an event
