@@ -330,11 +330,12 @@ def test_wfb_r1_15_scheduled_console_workflow_runs(sandbox):
     wd = _workflows_home(sandbox)
     (wd / "my_flow.awp.yaml").write_text(
         "awp: '1.0.0'\nworkflow:\n  name: my_flow\n  description: a console-authored flow\norchestration:\n  graph:\n"
-        "    - id: a\n      type: deliver\n      depends_on: []\n      config: {channel: discord, chat_id: x}\n", encoding="utf-8"
+        "    - id: n\n      type: merge\n      depends_on: []\n      strategy: dict_union\n      inputs: [note]\n      output: text\n"
+        "    - id: a\n      type: deliver\n      depends_on: [n]\n      config: {channel: discord, chat_id: x}\n", encoding="utf-8"
     )
     outbox = sandbox / "outbox"
     item = {"id": "t2", "channel": "console", "chat_id": "c", "workflow_name": "my_flow",
-            "workflow_inputs": {}}
+            "workflow_inputs": {"note": {"msg": "hi"}}}
     import os as _os
     _os.environ["ADAPTER_OUTBOX"] = str(outbox)
     try:

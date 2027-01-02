@@ -41,6 +41,15 @@ def _unsandboxed_opt_in() -> bool:
         "1", "true", "yes", "on",
     }
 
+def code_available() -> bool:
+    """Can a ``code`` step run on this computer?"""
+    if str(_FORGE_ROOT) not in sys.path:
+        sys.path.insert(0, str(_FORGE_ROOT))
+    from forge.sandbox import have_bwrap  # noqa: PLC0415
+
+    return have_bwrap() or _unsandboxed_opt_in()
+
+
 _RUNNER_PREAMBLE = "import json\nimport sys\n\n"
 _RUNNER_EPILOGUE = """
 
@@ -71,6 +80,9 @@ def _resolve_selector(selector: str, *, state: dict[str, Any], inputs: dict[str,
         for part in parts[1:]:
             if not isinstance(value, dict):
                 return None
+            if part == "output" and len(parts) == 2 and value and part not in value and "_terminal" not in value:
+                # Older YAML selects `<step>.output`, whatever the model named its field: its only field, else all.
+                return next(iter(value.values())) if len(value) == 1 else json.dumps(value, ensure_ascii=False, default=str)
             value = value.get(part)
         return value
     if selector in inputs:

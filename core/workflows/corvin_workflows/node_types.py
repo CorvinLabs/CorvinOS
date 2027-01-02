@@ -97,6 +97,14 @@ def _validate_agent(node: dict[str, Any]) -> None:
     _validate_node_model(node)
 
 
+def check_returns(node: dict[str, Any], output: Any) -> None:
+    """The step's own promise (``returns: [field, ...]``): a reply without a promised field is a failure."""
+    missing = [f for f in node.get("returns") or []
+               if not isinstance(output, dict) or output.get(f) is None or output.get(f) == ""]
+    if missing:
+        raise ValueError(f"the step did not deliver {', '.join(missing)} (promised in 'returns')")
+
+
 def _execute_agent(*, node, engine, state, inputs, audit) -> dict[str, Any]:
     """Single engine.spawn call. The agent reads from `state` + `inputs`."""
     from .engines import EngineCall
@@ -107,11 +115,14 @@ def _execute_agent(*, node, engine, state, inputs, audit) -> dict[str, Any]:
         inputs=dict(inputs),
         state=_call_state(state),
         iteration=0,
-        metadata={"node_id": node["id"], "node_type": "agent", "resources": spec_of(node)},
+        metadata={"node_id": node["id"], "node_type": "agent", "resources": spec_of(node),
+                  "returns": list(node.get("returns") or [])},
     )
     _stamp_model(call, node, engine, state)
     audit("node.engine_call", node_id=node["id"], agent=call.agent, iteration=0)
-    return engine.spawn(call)
+    out = engine.spawn(call)
+    check_returns(node, out)
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -146,6 +157,9 @@ def _execute_fan_out(*, node, engine, state, inputs, audit) -> dict[str, Any]:
             f"fan_out: items_from {field!r} names no workflow input, node output or field that exists "
             f"(check the spelling; an empty list is fine, a missing source is not)"
         )
+    if isinstance(items, str) and "resources" not in node:
+        # The same older YAML hands over text, one item per line.
+        items = [x for x in (line.strip().lstrip("•-* ").strip() for line in items.splitlines()) if x]
     if not isinstance(items, list):
         raise ValueError(f"fan_out: items_from {field!r} did not resolve to a list")
 
@@ -172,11 +186,13 @@ def _execute_fan_out(*, node, engine, state, inputs, audit) -> dict[str, Any]:
             inputs={**inputs, "item": item, "item_index": i},
             state=dict(call_state),
             iteration=i,
-            metadata={"node_id": node["id"], "node_type": "fan_out", "item_index": i, "resources": spec_of(node)},
+            metadata={"node_id": node["id"], "node_type": "fan_out", "item_index": i, "resources": spec_of(node),
+                      "returns": list(node.get("returns") or [])},
         )
         _stamp_model(call, node, engine, state, item_index=i)
         audit("node.engine_call", node_id=node["id"], agent=call.agent, iteration=i)
         results.append(engine.spawn(call))
+        check_returns(node, results[-1])
     return {"items": results, "count": len(results)}
 
 
@@ -440,6 +456,16 @@ def _stringify_for_chat(value: Any) -> str:
     return str(value)
 
 
+# (channel name, bridge) -> channel id; the console sets it.
+CHANNEL_RESOLVER: Callable[[str, str], str | None] | None = None
+
+
+class NotSent(RuntimeError):
+    """A channel step that sent nothing. Retrying cannot change that."""
+
+    final_failure = True
+
+
 def _write_outbox(channel: str, chat_id: str, text: str, *, extra: dict[str, Any] | None = None) -> None:
     """Shared outbox-write path (bridge daemons poll this directory) — used
     by `deliver`, `ask_human`, and `answer` so all three chat-facing node
@@ -491,33 +517,61 @@ def _write_outbox(channel: str, chat_id: str, text: str, *, extra: dict[str, Any
     )
 
 
+def deliver_text(node: dict[str, Any], state: dict[str, Any]) -> str:
+    """What a ``deliver`` step sends: each upstream step's ``output`` / ``text``, else its only text field or its
+    ``report`` / ``message`` / ``summary``, else the whole object as JSON."""
+    parts: list[str] = []
+    for dep in node.get("depends_on") or []:
+        value = state.get(dep)
+        if isinstance(value, dict) and "_terminal" in value:
+            value = value.get("result")  # a delegation loop: its result, never its protocol
+        if isinstance(value, dict):
+            texts = {k: v for k, v in value.items() if isinstance(v, str) and v.strip()}
+            key = next((k for k in ("output", "text", "report", "message", "summary") if k in texts), None)
+            if key is None and len(texts) == 1:
+                key = next(iter(texts))
+            if key is not None:
+                parts.append(texts[key])
+            elif any(v not in (None, "", [], {}) for v in value.values()):
+                parts.append(_stringify_for_chat(value))
+        elif value is not None:
+            parts.append(str(value))
+    return "\n\n".join(p for p in parts if p).strip()
+
+
 def _execute_deliver(*, node: dict[str, Any], engine: Any, state: dict[str, Any], inputs: dict[str, Any], audit: Any) -> dict[str, Any]:
     """Write upstream output to the bridge outbox so the messenger daemon delivers it."""
     cfg = node.get("config") or {}
     channel = cfg["channel"]
     chat_id = str(cfg.get("chat_id", "auto"))
 
-    # Collect text from upstream nodes via state
-    deps = node.get("depends_on") or []
-    text_parts: list[str] = []
-    for dep in deps:
-        dep_val = state.get(dep)
-        if isinstance(dep_val, dict):
-            text_parts.append(str(dep_val.get("output", dep_val.get("text", ""))))
-        elif dep_val is not None:
-            text_parts.append(str(dep_val))
-    text = "\n\n".join(p for p in text_parts if p).strip()
-
+    # A message that was not sent is a failed step, never a success with a note in it.
+    text = deliver_text(node, state)
     if not text:
         audit("deliver.skipped", node_id=node["id"], reason="no upstream output")
-        return {"delivered": False, "reason": "no upstream output"}
+        raise NotSent("nothing was sent: the step before it produced no output")
 
     if chat_id == "auto":
         chat_id = str(state.get("__trigger_chat_id__", ""))
         if not chat_id:
             audit("deliver.skipped", node_id=node["id"], reason="chat_id=auto but no trigger context")
-            return {"delivered": False, "reason": "chat_id=auto — no trigger context available"}
+            if state.get("__console_run__"):
+                # The operator at the console is the reader: show the text and say plainly that it went nowhere.
+                return {"delivered": False, "output": text, "reason": "not sent: this run was started in the console, not from a chat, so there is no chat to answer"}
+            raise NotSent("nothing was sent: chat_id 'auto' means the chat that started the run, and this run was "
+                          "not started from a chat. Name a chat_id.")
 
+    if channel == "discord" and chat_id.startswith("#"):
+        resolver = CHANNEL_RESOLVER
+        if resolver is None:  # CLI, scheduler, MCP
+            try:
+                from corvin_console.routes.connectors import resolve_channel_name as resolver  # noqa: PLC0415
+            except ImportError:
+                resolver = None
+        resolved = resolver(chat_id, channel) if resolver is not None else None
+        if not resolved:
+            raise NotSent(f"nothing was sent: the Discord channel {chat_id!r} could not be found")
+        chat_id = resolved
     _write_outbox(channel, chat_id, text, extra={"_workflow_deliver": True})
     audit("deliver.sent", node_id=node["id"], channel=channel, chat_id=chat_id, chars=len(text))
     return {"delivered": True, "channel": channel, "chat_id": chat_id, "chars": len(text)}
@@ -991,10 +1045,12 @@ def _execute_route_classify(*, node, engine, state, inputs, audit) -> dict[str, 
         f"\n\nInput:\n<<<INPUT\n{query}\nINPUT>>>"
     ).strip()
     call = EngineCall(
-        agent=node["agent"],
+        agent=node.get("agent") or "assistant",
         instructions=instructions,
-        inputs=dict(inputs),
-        state=_call_state(state),
+        # Only the input between the markers: with every upstream result beside it the model was distracted
+        # and sorted 14 under "large" although the rule said below 100 is small (measured 2027-01-02).
+        inputs={},
+        state={k: v for k, v in _call_state(state).items() if str(k).startswith("_")},
         iteration=0,
         metadata={"node_id": node["id"], "node_type": "route", "mode": "classify", "classes": classes},
     )
@@ -1332,6 +1388,12 @@ def validate_common_fields(node: dict[str, Any]) -> None:
         strat = retry.get("error_strategy", "abort")
         if strat not in _ERROR_STRATEGIES:
             raise ValueError(f"retry.error_strategy must be one of {sorted(_ERROR_STRATEGIES)}, got {strat!r}")
+    returns = node.get("returns")
+    if returns is not None:
+        if node.get("type", "agent") not in ("agent", "fan_out"):
+            raise ValueError("only agent and fan_out steps take 'returns'")
+        if not isinstance(returns, list) or not all(isinstance(r, str) and r.isidentifier() for r in returns):
+            raise ValueError("'returns' must be a list of field names")
     share = node.get("share_output")
     if share is not None and (not isinstance(share, list) or not all(isinstance(x, str) for x in share)):
         raise ValueError("'share_output' must be a list of field names")

@@ -49,7 +49,8 @@ def needs_dag_engine(graph: list[Any]) -> bool:
         isinstance(n, dict) and (
             str(n.get("type", "agent")) in DAG_ONLY_TYPES
             or (str(n.get("type", "agent")) in ("agent", "fan_out")
-                and any(n.get(k) for k in ("resources", "forge_tools", "skills", "tools")))
+                # the key alone counts: a draft written for the resource contract says `resources: []`
+                and ("resources" in n or any(n.get(k) for k in ("forge_tools", "skills", "tools"))))
         )
         for n in graph
     )
@@ -88,9 +89,13 @@ def default_engine(tenant_id: str, graph: list[dict[str, Any]]) -> Any:
 
     if not any(node_requires_engine(n) for n in graph if isinstance(n, dict)):
         return _NullEngine()
-    from .connectors import build_mcp_config_for_node  # noqa: PLC0415
+    from corvin_workflows import node_types  # noqa: PLC0415
 
-    return ClaudeCliEngine(tenant_id=tenant_id, connector_resolver=build_mcp_config_for_node)
+    from .connectors import connected_mcp_config, resolve_channel_name  # noqa: PLC0415
+
+    node_types.CHANNEL_RESOLVER = resolve_channel_name
+
+    return ClaudeCliEngine(tenant_id=tenant_id, timeout_s=180, connector_resolver=connected_mcp_config)
 
 
 # Tests replace this; production never does.

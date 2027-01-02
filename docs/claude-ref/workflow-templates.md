@@ -26,7 +26,8 @@ Until 2026-10-24 the tab rendered five hard-coded cards (`daily_briefing`, `aler
 whose ids the server did not know; "Use" opened an empty dialog and wrote two `sessionStorage` keys
 nothing read.
 
-The four templates are `agent`/`delegation_loop` graphs, i.e. every run of one spawns the engine.
+Every run of a template spawns the engine. Each one uses only abilities a step really has (`resources`, `returns`);
+`inbox-monitor` needs the Gmail connector. Until 2027-01-02 they held steps nothing could execute ("Store the processed data.").
 
 ## Node field `model` (ADR-2308)
 

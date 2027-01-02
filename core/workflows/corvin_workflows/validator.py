@@ -317,6 +317,17 @@ def _r10_per_type_validation(doc: "WorkflowDoc") -> None:
 _CHAT_TURN_NODE_TYPES = {"answer", "ask_human"}
 
 
+def _r13_selectors_read_promised_fields(doc: "WorkflowDoc") -> None:
+    """A selector into an agent step that declares ``returns`` names one of those fields: anything else is None."""
+    promised = {n["id"]: set(n["returns"]) for n in doc.graph if n.get("type", "agent") == "agent" and n.get("returns")}
+    for n in doc.graph:
+        for sel in _selectors_of(n):
+            root, _, rest = sel.partition(".")
+            if root in promised and rest and rest.split(".", 1)[0] not in promised[root]:
+                raise WorkflowInvalid("R13", f"node {n['id']!r}: {sel!r} is not among the fields {root!r} returns "
+                                             f"({sorted(promised[root])})")
+
+
 def _r12_resources(doc: "WorkflowDoc") -> None:
     problem = check_graph(doc.graph)
     if problem:
@@ -352,11 +363,12 @@ RULES = (
     _r9d_no_join_of_exclusive_branches,
     _r11_chat_engine_needs_turn_node,
     _r12_resources,
+    _r13_selectors_read_promised_fields,
 )
 
 
 def validate(doc: "WorkflowDoc") -> None:
-    """Run R1..R12 in order; first failure raises WorkflowInvalid. Anything else a rule
+    """Run R1..R13 in order; first failure raises WorkflowInvalid. Anything else a rule
     raises on a malformed document is reported as WorkflowInvalid too (A-10)."""
     for rule in RULES:
         try:

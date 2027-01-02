@@ -678,6 +678,17 @@ def _win_cmd_wrap(cfg: dict) -> dict:
     return cfg
 
 
+def connected_mcp_config(tenant_id: str, tool_ids: list[str]) -> dict[str, Any]:
+    """``build_mcp_config_for_node`` for connectors that are all enabled and ready; otherwise ValueError names the gap."""
+    enabled_cfg, vault = _read_enabled(tenant_id), _read_vault(tenant_id)
+    missing = [c for c in tool_ids if c not in _CATALOG_BY_ID or _connector_status(c, enabled_cfg, vault) != "connected"]
+    config = build_mcp_config_for_node(tenant_id, tool_ids)
+    missing += [c for c in tool_ids if c not in missing and c not in config["mcpServers"]]
+    if missing:
+        raise ValueError(f"connector not connected: {', '.join(missing)}")
+    return config
+
+
 def build_mcp_config_for_node(tenant_id: str, tool_ids: list[str]) -> dict[str, Any]:
     """Build the mcpServers dict for workflow node execution. Called by the runner."""
     enabled_cfg = _read_enabled(tenant_id)

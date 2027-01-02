@@ -413,6 +413,40 @@ export async function getReadiness(wid: string): Promise<ReadinessReport> {
   return api(`/workflows/${encodeURIComponent(wid)}/readiness`);
 }
 
+// ── Verify (real trial run, reviewers, repairs) ─────────────────────────────
+
+export interface VerifyState {
+  running: boolean;
+  busy_with: string | null;
+  log: string[];
+  error: string | null;
+  /** False when the workflow changed after the check. */
+  current: boolean;
+  result: {
+    verified: boolean;
+    reason: string;
+    rounds: { round: number; stage: string; findings: unknown[] }[];
+    findings: { stage: string; step: string; problem: string; blocking: boolean }[];
+    unproven: string[];
+    changed: boolean;
+    access: string;
+    previous_yaml?: string;
+    proposed_yaml?: string;
+  } | null;
+}
+
+export async function getVerify(wid: string): Promise<VerifyState> {
+  return api(`/workflows/${encodeURIComponent(wid)}/verify`);
+}
+
+export async function startVerify(wid: string, csrf: string): Promise<{ running: true }> {
+  return api(`/workflows/${encodeURIComponent(wid)}/verify`, { method: "POST", csrf });
+}
+
+export async function cancelVerify(wid: string, csrf: string): Promise<{ ok: true }> {
+  return api(`/workflows/${encodeURIComponent(wid)}/verify/cancel`, { method: "POST", csrf });
+}
+
 export async function putAcceptance(wid: string, acceptance: AcceptanceCase, csrf: string): Promise<{ ok: true }> {
   return api(`/workflows/${encodeURIComponent(wid)}/acceptance`, { method: "PUT", csrf, body: acceptance });
 }

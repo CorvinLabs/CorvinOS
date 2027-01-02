@@ -158,6 +158,11 @@ class _SyntheticEngine(StubEngine):
     """StubEngine that also honours `{"__raise__": true}` in a canned response."""
 
     def spawn(self, call: EngineCall) -> dict[str, Any]:
+        # A reply recorded for this very step (a verified trial run) beats the agent-wide one.
+        own = self.responses.get((call.metadata or {}).get("node_id"))
+        if isinstance(own, dict):
+            self.history.append(call)
+            return dict(own)
         out = super().spawn(call)
         if isinstance(out, dict) and out.get("__raise__"):
             raise RuntimeError("synthetic failure requested by the acceptance case")
@@ -172,7 +177,9 @@ def _default_reply(call: EngineCall) -> dict[str, Any]:
     if md.get("node_type") == "delegation_loop" and md.get("role") == "manager":
         return {"decision": "COMPLETE", "result": {"synthetic": True}, "confidence": 1.0}
     text = f"synthetic response from {call.agent}"
-    return {"output": text, "text": text, "summary": text, "items": []}
+    out = {"output": text, "text": text, "summary": text, "items": []}
+    out.update({f: [text] for f in md.get("returns") or []})
+    return out
 
 
 def _shims(stubs: dict[str, dict[str, Any]]) -> dict[str, Any]:
@@ -349,7 +356,7 @@ def _node_models(doc: WorkflowDoc, tenant_id: str | None = None) -> Signal:
     if not missing:
         return Signal("node_model", "info", f"all {len(scoped)} model node(s) set 'model:'", 0)
     where = ("the site default (CORVIN_HELPER_MODEL_WORKFLOW_NODE)" if site_default() else
-             "the path default (DAG engine: haiku; console executor: the CLI's own default)")
+             "the path default (DAG engine: haiku, sonnet with resources or for classify; console executor: the CLI's own default)")
     return Signal(
         "node_model",
         "info",

@@ -179,6 +179,56 @@ class MaterialiseTests(unittest.TestCase):
         self.assertEqual(len(fired), 0)
 
 
+class BackgroundWorkflowTests(unittest.TestCase):
+    """The adapter loop must not wait for a scheduled workflow, and its schedule entry must survive."""
+
+    def test_a_long_workflow_does_not_block_and_keeps_its_cron_entry(self):
+        import tempfile
+        import threading
+        import time
+        from unittest import mock
+
+        entry = {"id": "bg1", "channel": "discord", "chat_id": "c", "sender": "s", "text": "x", "kind": "workflow",
+                 "workflow_name": "w", "cron": "0 7 * * *", "next_run": 1.0, "last_fire": 0.0}
+        store = {"items": [entry]}
+        release, done = threading.Event(), threading.Event()
+
+        def slow(item, now, bridges_root=None):
+            release.wait(10)
+            done.set()
+            return True
+
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(scheduler, "SCHEDULE_FILE", Path(tmp) / "schedule.json"), \
+                mock.patch.dict("os.environ", {"ADAPTER_OUTBOX": str(Path(tmp) / "out")}), \
+                mock.patch.object(scheduler, "_interrupted_reported", False), \
+                mock.patch.object(scheduler, "load", lambda for_write=False: [dict(x) for x in store["items"]]), \
+                mock.patch.object(scheduler, "save", lambda items: store.__setitem__("items", items)), \
+                mock.patch.object(scheduler, "_run_workflow_to_outbox", slow):
+            t0 = time.time()
+            fired = scheduler.materialize_due(Path(tmp), background=True)
+            self.assertLess(time.time() - t0, 2)
+            self.assertEqual([f["id"] for f in fired], ["bg1"])
+            self.assertEqual(len(store["items"]), 1)
+            self.assertGreater(store["items"][0]["next_run"], time.time())
+            # the next tick does not start it again while it runs
+            store["items"][0].update(next_run=1.0, last_fire=0.0)
+            self.assertEqual(scheduler.materialize_due(Path(tmp), background=True), [])
+            self.assertGreater(store["items"][0]["next_run"], time.time(), "skip drops the fire, it does not queue it")
+            store["items"][0].update(next_run=1.0, last_fire=0.0, overrun="queue")
+            self.assertEqual(scheduler.materialize_due(Path(tmp), background=True), [])
+            self.assertEqual(store["items"][0]["next_run"], 1.0, "queue stays due")
+            self.assertEqual(len(list((Path(tmp) / "running_workflows").glob("*.json"))), 1)
+            # a restart now: the next process names the cut-off run and does not start it again
+            scheduler._interrupted_reported = False
+            scheduler._report_interrupted_runs()
+            notes = [json.loads(p.read_text()) for p in (Path(tmp) / "out").glob("sched_wf_cut_*.json")]
+            self.assertEqual([n["chat_id"] for n in notes], ["c"])
+            self.assertIn("cut off by a restart", notes[0]["text"])
+            release.set()
+            self.assertTrue(done.wait(5))
+
+
 class MaterialiseConcurrencyTests(unittest.TestCase):
     """Two overlapping `materialize_due()` callers racing the same
     schedule.json (e.g. two bridge/adapter processes alive against one

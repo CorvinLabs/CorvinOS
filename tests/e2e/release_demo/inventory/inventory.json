@@ -2,7 +2,7 @@
   "counts": {
     "by_kind": {
       "ai-panels": 1,
-      "button-tab": 90,
+      "button-tab": 91,
       "deeplink": 20,
       "manifest": 2,
       "page": 30,
@@ -1014,6 +1014,19 @@
       "panel": false,
       "route": "/app/workflows",
       "slug": "button-tab-app-workflows-inspector-node",
+      "sources": [
+        "src/pages/workflows.tsx state sideTab"
+      ]
+    },
+    {
+      "id": "button-tab:/app/workflows#inspector:output",
+      "kind": "button-tab",
+      "label": "inspector:output",
+      "nav": false,
+      "owner": "/app/workflows",
+      "panel": false,
+      "route": "/app/workflows",
+      "slug": "button-tab-app-workflows-inspector-output",
       "sources": [
         "src/pages/workflows.tsx state sideTab"
       ]

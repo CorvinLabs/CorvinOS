@@ -325,7 +325,7 @@ def test_a_classify_route_carries_its_model_into_the_argv_and_the_audit_event(cl
     calls = _argv(cli_env)
     assert len(calls) == 3  # seed + two classify routes; the condition route never spawns
     assert _model_of(_call_for(calls, "MARK-TRIAGE-PINNED")) == tier_model("sonnet")
-    assert _model_of(_call_for(calls, "MARK-TRIAGE-PLAIN")) == "haiku"  # the engine alias, unchanged
+    assert _model_of(_call_for(calls, "MARK-TRIAGE-PLAIN")) == "sonnet"  # the rest of the run depends on this decision
     resolved = {d["node_id"]: d for d in _events("workflow.node_model_resolved", before)}
     assert set(resolved) == {"seed", "triage_pinned", "triage_plain"}  # "gate" is never resolved
     assert resolved["triage_pinned"]["source"] == "node"

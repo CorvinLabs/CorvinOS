@@ -15920,7 +15920,7 @@ def main() -> int:
                     time.monotonic() - last_sched_poll > SCHED_INTERVAL
                 ):
                     try:
-                        fired = _scheduler.materialize_due(INBOX)
+                        fired = _scheduler.materialize_due(INBOX, background=True)
                         if fired:
                             log(f"scheduler: fired {len(fired)} task(s)")
                     except Exception as e:

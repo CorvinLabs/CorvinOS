@@ -163,3 +163,97 @@ test("File downloads the package and deletes the workflow only after the confirm
   await expect(page).toHaveURL(/\/app\/workflows$/);
   expect(await status()).toBe(404);
 });
+
+test("the Output tab shows what a run produced, readable, also in the embedded page", async ({ page }) => {
+  const who = await page.request.get(`${API}/auth/whoami`);
+  const h = { "X-CSRF-Token": (await who.json()).csrf_token as string };
+  const yaml = `awp: "1.0.0"
+workflow:
+  name: qa_output
+  description: output e2e
+orchestration:
+  engine: dag
+  graph:
+    - id: write
+      type: code
+      language: python3
+      depends_on: []
+      outputs: [report, count]
+      source: |
+        def main():
+            return {"report": "# Headline\\n\\n- **first** point", "count": 3}
+`;
+  const put = await page.request.put(`${API}/workflows/${wid}/yaml`, { headers: h, data: { yaml } });
+  expect(put.status(), await put.text()).toBe(200);
+  await page.goto(`${ORIGIN}/console/app/workflows/${wid}?embed=1`);
+  await side(page, "output").click();
+  await expect(page.getByText("No run yet.")).toBeVisible({ timeout: 20_000 });
+  await page.getByRole("button", { name: "Test", exact: true }).click();
+  await expect(side(page, "output")).toHaveAttribute("aria-selected", "true");
+  const report = page.getByTestId("output-field-report");
+  await expect(report.getByRole("heading", { name: "Headline" })).toBeVisible({ timeout: 20_000 });
+  await expect(report.locator("strong")).toHaveText("first");
+  await expect(page.getByTestId("output-field-count")).toContainText("3");
+  await page.getByRole("link", { name: "Full view" }).click();
+  await expect(page.getByTestId("output-field-report").first().getByRole("heading", { name: "Headline" })).toBeVisible();
+});
+
+test("inputs typed in the I/O tab reach the run", async ({ page }) => {
+  const h = await headers(page.request);
+  const yaml = `awp: "1.0.0"
+workflow:
+  name: qa_inputs
+  description: inputs e2e
+  inputs:
+    - name: who
+      description: "Who to greet"
+      required: false
+orchestration:
+  engine: dag
+  graph:
+    - id: greet
+      type: code
+      language: python3
+      depends_on: []
+      inputs: {who: who}
+      outputs: [text]
+      source: |
+        def main(who=None):
+            return {"text": "Hello " + (who or "nobody")}
+`;
+  const put = await page.request.put(`${API}/workflows/${wid}/yaml`, { headers: h, data: { yaml } });
+  expect(put.status(), await put.text()).toBe(200);
+  await openEditor(page);
+  await side(page, "io").click();
+  await page.getByLabel("Value for who").fill("Ada");
+  await page.getByRole("button", { name: "Test", exact: true }).click();
+  await expect(page.getByTestId("output-field-text")).toContainText("Hello Ada", { timeout: 20_000 });
+});
+
+test("Verify follows the check, shows what was proven and offers the repaired draft", async ({ page }) => {
+  let state: Record<string, unknown> = { running: false, busy_with: null, log: [], error: null, result: null, current: false };
+  await page.route(`**/v1/console/workflows/${wid}/verify`, (route) => {
+    if (route.request().method() === "POST") {
+      state = { ...state, running: true, log: ["Round 1: trial run"] };
+      return route.fulfill({ status: 202, json: { running: true } });
+    }
+    return route.fulfill({ json: state });
+  });
+  await openEditor(page);
+  await page.getByRole("button", { name: "Verify…" }).click();
+  await page.getByTestId("verify-start").click();
+  await expect(page.getByTestId("verify-progress")).toContainText("Round 1: trial run");
+  await expect(page.getByTestId("verify-stop")).toBeVisible();
+  const proposed = YAML.replace("ok?", "really ok?");
+  state = {
+    running: false, busy_with: null, log: [], error: null, current: true,
+    result: {
+      verified: false, reason: "defects are left after 4 round(s)", rounds: [], changed: false, access: "", proposed_yaml: proposed,
+      findings: [{ stage: "review", step: "draft", problem: "truth: wrong number", blocking: true }], unproven: ["draft"],
+    },
+  };
+  await expect(page.getByTestId("verify-result")).toContainText("Not verified.");
+  await expect(page.getByTestId("verify-result")).toContainText("truth: wrong number");
+  await page.getByTestId("verify-use-proposal").click();
+  await expect.poll(async () => (await (await page.request.get(`${API}/workflows/${wid}`)).json()).yaml).toContain("really ok?");
+});

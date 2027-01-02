@@ -180,7 +180,7 @@ def test_G4_templates_are_served_and_create_a_workflow(server, sandbox, sess_a):
     assert r.status_code == 200, r.text[:200]
     tpls = {t["id"]: t for t in r.json()["templates"]}
     assert {"daily-digest", "inbox-monitor", "data-pipeline", "approval-loop"} <= set(tpls)
-    assert tpls["daily-digest"]["node_count"] == 4 and tpls["daily-digest"]["description"]
+    assert tpls["daily-digest"]["node_count"] == 2 and tpls["daily-digest"]["description"]
 
     c = harness.fetch(server, sess_a, "/workflows", method="POST",
                       json_body={"id": "gap_digest", "title": "Gap digest", "template": "daily-digest"})
@@ -188,7 +188,7 @@ def test_G4_templates_are_served_and_create_a_workflow(server, sandbox, sess_a):
     d = harness.fetch(server, sess_a, "/workflows/gap_digest").json()
     assert "name: gap_digest" in d["yaml"]
     node_ids = [n["id"] for n in d["graph"]["nodes"]] if isinstance(d["graph"], dict) else [n["id"] for n in d["graph"]]
-    assert node_ids == ["cron_trigger", "fetch_content", "summarise", "deliver"], node_ids
+    assert node_ids == ["collect_news", "write_digest"], node_ids
     created = _events(sandbox, "workflow.created")
     assert any((r.get("details") or {}).get("target_id") == "gap_digest"
                and (r.get("details") or {}).get("trigger") == "template=daily-digest" for r in created)

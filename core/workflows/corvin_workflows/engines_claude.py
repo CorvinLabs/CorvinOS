@@ -50,7 +50,7 @@ except Exception:  # pragma: no cover - guard unavailable => refuse, never bypas
 _JSON_FENCE_RE = re.compile(r"```(?:json)?\s*(.*?)\s*```", re.DOTALL)
 _NODE_USAGE_CAP = 512  # a long-lived engine (MCP server) must not grow without a reader
 _DEFAULT_MODEL = "haiku"  # cheapest tier — this engine is for structural E2E proof, not quality
-_DEFAULT_TIMEOUT_S = 60
+_DEFAULT_TIMEOUT_S = 180
 _DENIED_TOOLS = "Bash Edit Write Read Glob Grep WebSearch WebFetch Task NotebookEdit"
 
 
@@ -388,7 +388,18 @@ def _build_prompt(call: EngineCall) -> str:
         "\nRespond with ONLY a single JSON object and nothing else — no markdown fences, "
         "no commentary, no explanation before or after it."
     )
-    if (call.metadata or {}).get("node_type") in ("agent", "fan_out"):
+    meta = call.metadata or {}
+    if meta.get("returns"):
+        parts.append("The object must contain these fields, each with real content: " + ", ".join(meta["returns"]))
+    if meta.get("role") == "manager":
+        left = int(meta.get("max_total_workers") or 0) - int(meta.get("workers_spawned") or 0)
+        parts.append(
+            "You manage this task. Reply with exactly one of:\n"
+            '{"decision": "DELEGATE", "workers": [{"agent": "assistant", "instructions": "one self-contained task"}]}\n'
+            '{"decision": "COMPLETE", "result": {...}}\n'
+            '{"decision": "FAIL", "reason": "..."}\n'
+            f"Workers left: {left}. Use COMPLETE as soon as the earlier iterations contain what is needed.")
+    if meta.get("node_type") in ("agent", "fan_out"):
         parts.append(
             'If you cannot really do this step (missing data, tool or access), respond with '
             '{"status": "blocked", "reason": "..."} instead of explaining or guessing.'
@@ -413,6 +424,8 @@ class ClaudeCliEngine:
     history: list[EngineCall] = field(default_factory=list)
     # (tenant_id, connector ids) -> {"mcpServers": ...}; the console passes it, other callers have none.
     connector_resolver: Any = field(default=None, repr=False, compare=False)
+    # Set only for the decoder's trial run: tools a step creates live there and are thrown away.
+    trial_root: str = ""
     # ADR-2308: what the CLI reported per node (model, token total), read once by the console's
     # run recorder for the node_completed event. Keyed by node id; one engine per console run.
     _node_usage: dict[str, dict[str, Any]] = field(default_factory=dict, repr=False, compare=False)
@@ -446,6 +459,25 @@ class ClaudeCliEngine:
                 "--engine stub"
             )
 
+    def _grants(self, spec: dict[str, list[str]], tenant: str) -> tuple[dict[str, Any], list[str], str]:
+        """MCP servers, allowed tool names and skill bodies of one step; a step never runs with less than it asked for."""
+        if not spec:
+            return {}, [], ""
+        from . import node_resources  # noqa: PLC0415
+
+        try:
+            servers, allowed = node_resources.grant(spec, tenant, trial_root=self.trial_root)
+            if spec.get("tools"):
+                resolver = self.connector_resolver
+                if resolver is None:  # CLI, scheduler, MCP: the same resolver the console passes
+                    from corvin_console.routes.connectors import connected_mcp_config as resolver  # noqa: PLC0415
+                connectors = resolver(tenant, spec["tools"])["mcpServers"]
+                servers.update(connectors)
+                allowed.extend(f"mcp__{name}" for name in connectors)
+            return servers, allowed, node_resources.skill_text(spec.get("skills", []), tenant)
+        except Exception as e:  # noqa: BLE001
+            raise ClaudeEngineError(f"resources of this step are not available: {e}") from e
+
     def spawn(self, call: EngineCall) -> dict[str, Any]:
         self.history.append(call)
         prompt = _build_prompt(call)
@@ -458,6 +490,10 @@ class ClaudeCliEngine:
                 f"spawn refused for agent={call.agent!r}: no tenant bound to this engine "
                 "(construct ClaudeCliEngine(tenant_id=...))"
             )
+        spec = (call.metadata or {}).get("resources") or {}
+        servers, allowed, skills = self._grants(spec, tenant)
+        if skills:
+            prompt = prompt + "\n\nActive skills:\n" + skills
         # WFB-R1-09: the gates judge the exact payload the worker receives (instructions, inputs
         # and upstream state). Refused → audit, then raise; nothing reaches the CLI below.
         refusal = _pre_spawn_refusal(prompt, tenant)
@@ -474,8 +510,9 @@ class ClaudeCliEngine:
         # ADR-2308: a model resolved for this node wins; otherwise the engine's own model (the
         # alias it always used) stays, so a node without a model is unchanged.
         model = call.model or self.model
-        if not call.model and model == _DEFAULT_MODEL and (call.metadata or {}).get("resources"):
-            model = "sonnet"  # working with tools needs more than the cheapest tier
+        demanding = (call.metadata or {}).get("resources") or (call.metadata or {}).get("mode") == "classify"
+        if not call.model and model == _DEFAULT_MODEL and demanding:
+            model = "sonnet"  # tools, and a decision the rest of the run depends on, need more than the cheapest tier
         meta = call.metadata
         # every span joins its run, also for nodes the resolver never described (delegation_loop)
         meta.setdefault("run_id", str((call.state or {}).get("__run_id__", "")))
@@ -486,32 +523,15 @@ class ClaudeCliEngine:
         # and searches the system dirs first, so a bare "claude" skips the npm `claude.cmd`
         # that shutil.which (PATHEXT, PATH order) found in __post_init__ - and may start a
         # different claude than the one checked. POSIX: identical (which == execvp lookup).
-        spec = meta.get("resources") or {}
-        servers: dict[str, Any] = {}
-        allowed: list[str] = []
-        if spec:
-            from . import node_resources  # noqa: PLC0415
-
-            try:
-                servers, allowed = node_resources.grant(spec, tenant)
-                if spec.get("tools"):
-                    if self.connector_resolver is None:
-                        raise ValueError("connectors are only available in console runs")
-                    connectors = self.connector_resolver(tenant, spec["tools"]).get("mcpServers", {})
-                    if not connectors:
-                        raise ValueError(f"connector not connected: {', '.join(spec['tools'])}")
-                    servers.update(connectors)
-                    allowed.extend(f"mcp__{name}" for name in connectors)
-                skills = node_resources.skill_text(spec.get("skills", []), tenant)
-            except Exception as e:  # noqa: BLE001 - a step never runs with less than it asked for
-                raise ClaudeEngineError(f"resources of this step are not available: {e}") from e
-            if skills:
-                prompt = prompt + "\n\nActive skills:\n" + skills
         denied = " ".join(t for t in _DENIED_TOOLS.split() if t not in allowed)
         cmd = [
             shutil.which("claude") or "claude", "-p", _guard_prompt_head(prompt),
             "--model", model,
             "--output-format", "json",
+            # The list of built-in tools is closed here: a deny-list missed every newer tool, and an operator's
+            # `defaultMode: bypassPermissions` approved them all (adversarial review, 2027-01-02).
+            "--tools", ",".join(t for t in allowed if not t.startswith("mcp__")),
+            "--permission-mode", "dontAsk",
             "--disallowedTools", denied,
             # DLG-9: only the MCP servers this spawn names — none — load. `_DENIED_TOOLS` covers
             # built-in tools only; without this flag the operator's user/project MCP servers

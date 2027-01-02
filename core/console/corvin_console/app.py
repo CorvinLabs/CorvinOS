@@ -113,6 +113,7 @@ from .routes import (
     chat_groups as chat_groups_route,
     workflow_composer as workflow_composer_route,
     workflow_readiness as workflow_readiness_route,
+    workflow_verify as workflow_verify_route,
     voice as voice_route,
     voice_call as voice_call_route,
     voice_summary as voice_summary_route,
@@ -473,6 +474,7 @@ except Exception as _workflows_exc:
 router.include_router(workflow_composer_route.router, tags=["console-workflow-composer"])
 # ADR-2275 — workflow readiness gate (synthetic check, acceptance case, audited override).
 router.include_router(workflow_readiness_route.router, tags=["console-workflow-readiness"])
+router.include_router(workflow_verify_route.router, tags=["console-workflow-verify"])
 router.include_router(connectors_route.router, tags=["console-connectors"])
 router.include_router(setup_route.router, tags=["console-setup"])
 # Phase D extension — settings file watcher SSE stream.

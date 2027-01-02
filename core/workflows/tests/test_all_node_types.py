@@ -134,7 +134,8 @@ def test_console_run_deliver_and_answer_with_auto_chat_do_not_fabricate_a_chat(_
     resume_workflow(run.run_id, "yes", engine=eng)
     done = resume_workflow(run.run_id, "approve", engine=eng)
     assert done.state == "complete"
-    assert done.nodes["notify"].output["delivered"] is False
+    notify = done.nodes["notify"].output
+    assert notify["delivered"] is False and notify["output"] and "not sent" in notify["reason"]
     assert done.nodes["reply"].output["sent"] is False
     assert _envelopes(_sandbox) == []
 

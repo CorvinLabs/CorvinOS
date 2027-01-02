@@ -78,7 +78,7 @@ export CORVIN_AUDIT_ANCHOR_KEY="$ROOT/home/audit-anchor.key"
 # (audit_path_not_redirected), so the chain resolves from CORVIN_HOME alone.
 unset FORGE_ROOT
 export CORVIN_TENANT_ID=_default
-export PYTHONPATH="$A:$A/core/console:$A/core/gateway:$A/core/license:$A/core/compliance:$A/core/plugins:$A/corvin_operator/forge:$A/corvin_operator/skill-forge"
+export PYTHONPATH="$A:$A/core/workflows:$A/core/console:$A/core/gateway:$A/core/license:$A/core/compliance:$A/core/plugins:$A/corvin_operator/forge:$A/corvin_operator/skill-forge"
 # cwd = the throwaway home: not a git checkout, and no legacy in-repo index.
 cd "$CORVIN_HOME" || exit 1
 exec "${CORVIN_FRESH_PYTHON:-$R/core/console/.venv/bin/python}" -m uvicorn corvin_gateway.app:app \

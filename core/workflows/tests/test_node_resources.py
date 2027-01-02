@@ -37,6 +37,10 @@ def test_valid_grants_pass():
     ([_agent("a", resources=["web", "data"])], "private data"),
     ([_agent("a", resources=["knowledge"]), _agent("b", ["a"]), _agent("c", ["b"], resources=["web"])], "private data"),
     ([_agent("a", tools=["gmail"]), _agent("b", ["a"], resources=["web"])], "private data"),
+    ([_agent("a", resources=["web"], skills=["s"])], "private data"),
+    ([_agent("a", skills=["s"]), _agent("b", ["a"], resources=["web"])], "private data"),
+    ([{"id": "a", "type": "peer_agent", "depends_on": [], "endpoint_id": "e", "agent_id": "r", "instruction": "x"},
+      _agent("b", ["a"], resources=["web"])], "private data"),
 ])
 def test_invalid_grants_are_refused(nodes, words):
     with pytest.raises(WorkflowInvalid, match=words):
@@ -63,14 +67,50 @@ def test_filter_in_front_of_the_real_forge_server(tmp_path, monkeypatch):
          "params": {"protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}}},
         {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
         {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "datasource_query", "arguments": {}}},
-        {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "forge_list", "arguments": {}}},
+        {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "forge_exec", "arguments": {"name": "assistant.someone_elses", "input": {}}}},
     ]
     proc = subprocess.run([cfg["command"], *cfg["args"]], input="".join(json.dumps(r) + "\n" for r in requests),
                           capture_output=True, text=True, timeout=60, env={**os.environ, **cfg["env"]})
     replies = {m["id"]: m for m in map(json.loads, proc.stdout.splitlines()) if "id" in m}
-    assert {t["name"] for t in replies[2]["result"]["tools"]} == {"forge_list", "forge_tool", "forge_exec"}, proc.stderr
+    assert {t["name"] for t in replies[2]["result"]["tools"]} == {"forge_tool", "forge_exec"}, proc.stderr
     assert "not granted" in replies[3]["error"]["message"]
-    assert "result" in replies[4]
+    assert "created itself" in replies[4]["error"]["message"]
+
+
+def test_a_step_never_replaces_a_tool_or_reaches_another_registry():
+    from corvin_workflows.mcp_filter import check_call
+
+    allowed = {"forge_tool", "forge_exec"}
+    assert "overwrite" in check_call({"name": "forge_tool", "arguments": {"name": "x", "overwrite": True}}, allowed, set())
+    call = {"name": "forge_tool", "arguments": {"name": "x", "scope": "user"}}
+    assert check_call(call, allowed, set()) is None and "scope" not in call["arguments"]
+    assert check_call({"name": "forge_exec", "arguments": {"name": "x"}}, allowed, {"x"}) is None
+
+
+def test_only_declared_builtin_tools_reach_the_cli(monkeypatch):
+    """Found by review: an operator's bypassPermissions default gave every step RemoteTrigger, CronCreate and more."""
+    import corvin_workflows.engines_claude as ec
+    from corvin_workflows.engines import EngineCall
+
+    seen = []
+    monkeypatch.setattr(ec, "_pre_spawn_refusal", lambda p, t: seen.append(p) or None)
+    monkeypatch.setattr(ec, "_worker_spawn_env", lambda t: {})
+    monkeypatch.setattr(ec.shutil, "which", lambda n: "/bin/claude")
+    monkeypatch.setattr(nr, "skill_text", lambda names, t: "SKILL BODY" if names else "")
+
+    def run(cmd, **kw):
+        seen.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0, '{"a": 1}', "")
+    monkeypatch.setattr(ec.subprocess, "run", run)
+    for resources, skills, tools in (([], [], ""), (["web"], [], "WebSearch,WebFetch"), ([], ["s"], "")):
+        seen.clear()
+        spec = {k: v for k, v in (("resources", resources), ("skills", skills)) if v}
+        ec.ClaudeCliEngine(tenant_id="_default").spawn(
+            EngineCall(agent="a", instructions="x", metadata={"node_id": "n", "node_type": "agent", "resources": spec}))
+        prompt, cmd = seen
+        assert cmd[cmd.index("--tools") + 1] == tools
+        assert cmd[cmd.index("--permission-mode") + 1] == "dontAsk"
+        assert ("SKILL BODY" in prompt) == bool(skills)  # the gates judge skill text too
 
 
 @pytest.mark.skipif(os.environ.get("CORVIN_E2E_REAL_CLAUDE") != "1" or not shutil.which("claude"),

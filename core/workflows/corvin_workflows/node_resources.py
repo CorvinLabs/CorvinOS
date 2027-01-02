@@ -25,7 +25,7 @@ RESOURCES: dict[str, tuple[str, tuple[str, ...], bool, str]] = {
                   "read files earlier sessions produced"),
     "storage": ("forge", ("assistant.files", "assistant.sheet"), True,
                 "the office storage: list files, build spreadsheets and charts"),
-    "forge": ("forge", ("forge_list", "forge_tool", "forge_exec"), False,
+    "forge": ("forge", ("forge_tool", "forge_exec"), False,
               "write and run sandboxed Python tools (no network, no host files) for calculations"),
     "skills": ("skill-forge", ("skill_list", "skill_get", "skill_create"), True,
                "look up skills and create new ones (scope session; they earn wider scopes through grades)"),
@@ -49,7 +49,8 @@ def check_graph(graph: list[dict[str, Any]]) -> str | None:
     """Reason the graph's grants are invalid, or None.
 
     A step that can reach the open web must not see private data, neither its own nor what an
-    upstream step read: anything in its prompt could leave the machine in a URL.
+    upstream step read: anything in its prompt could leave the machine in a URL. Workflow inputs and a human's
+    reply are what the operator typed into this run; they are not covered.
     """
     by_id = {n.get("id"): n for n in graph}
     for n in graph:
@@ -65,7 +66,7 @@ def check_graph(graph: list[dict[str, Any]]) -> str | None:
             return f"node {n.get('id')!r}: only agent and fan_out steps take 'resources'"
 
     def private(node: dict[str, Any]) -> bool:
-        return bool(_names(node, "tools") or _names(node, "forge_tools")) or any(
+        return node.get("type") == "peer_agent" or any(_names(node, k) for k in ("tools", "forge_tools", "skills")) or any(
             RESOURCES.get(r, ("", (), False, ""))[2] for r in _names(node, "resources"))
 
     for n in graph:
@@ -89,7 +90,25 @@ def cli_name(server: str, tool: str) -> str:
     return f"mcp__{server}__" + re.sub(r"[^A-Za-z0-9_-]", "_", tool)
 
 
-def _server_command(server: str, tenant_id: str) -> tuple[list[str], dict[str, str]]:
+def new_trial_root(tenant_id: str) -> Path:
+    """An empty tool registry for one trial run (inside the tenant, so its audit records reach the tenant's chain)."""
+    import secrets  # noqa: PLC0415
+    import shutil  # noqa: PLC0415
+
+    forge_dir = _REPO / "corvin_operator" / "forge"
+    if str(forge_dir) not in sys.path:
+        sys.path.insert(0, str(forge_dir))
+    from forge import paths as forge_paths  # noqa: PLC0415
+
+    home = forge_paths.tenant_forge_dir(tenant_id)
+    root = home / "trial" / secrets.token_hex(8)
+    root.mkdir(parents=True)
+    if (home / "policy.json").is_file():
+        shutil.copy(home / "policy.json", root / "policy.json")
+    return root
+
+
+def _server_command(server: str, tenant_id: str, root: str = "") -> tuple[list[str], dict[str, str]]:
     forge_dir = _REPO / "corvin_operator" / "forge"
     skill_dir = _REPO / "corvin_operator" / "skill-forge"
     if str(forge_dir) not in sys.path:
@@ -100,23 +119,23 @@ def _server_command(server: str, tenant_id: str) -> tuple[list[str], dict[str, s
            "PYTHONPATH": os.pathsep.join([str(forge_dir), str(skill_dir), str(_REPO), str(_REPO / "core" / "compute")])}
     if server == "forge":
         return [sys.executable, str(forge_dir / "forge.py"), "--root",
-                str(forge_paths.tenant_forge_dir(tenant_id)), "mcp"], env
+                root or str(forge_paths.tenant_forge_dir(tenant_id)), "mcp"], env
     return [sys.executable, "-m", "skill_forge.mcp_server"], env
 
 
-def grant(spec: dict[str, list[str]], tenant_id: str) -> tuple[dict[str, Any], list[str]]:
+def grant(spec: dict[str, list[str]], tenant_id: str, *, trial_root: str = "") -> tuple[dict[str, Any], list[str]]:
     """``(mcpServers, allowed CLI tool names)`` for one spawn."""
     wanted: dict[str, list[str]] = {}
     for name in spec.get("resources", []):
         server, tools, _private, _text = RESOURCES[name]
         wanted.setdefault(server, []).extend(tools)
     if spec.get("forge_tools"):
-        wanted.setdefault("forge", []).extend(["forge_list", *spec["forge_tools"]])
+        wanted.setdefault("forge", []).extend(spec["forge_tools"])
     allowed = list(wanted.pop("builtin", []))
     servers: dict[str, Any] = {}
     for server, tools in wanted.items():
         tools = sorted(set(tools))
-        command, env = _server_command(server, tenant_id)
+        command, env = _server_command(server, tenant_id, trial_root)
         servers[server] = {"command": sys.executable,
                            "args": [str(Path(__file__).with_name("mcp_filter.py")), ",".join(tools), "--", *command],
                            "env": env}

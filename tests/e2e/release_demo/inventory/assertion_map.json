@@ -308,6 +308,10 @@
       "reason": "W-0b maps no assertions; the panel/deep-link/tab predicate is written in W-6 (WP-03)",
       "status": "pending"
     },
+    "button-tab:/app/workflows#inspector:output": {
+      "reason": "W-0b maps no assertions; the panel/deep-link/tab predicate is written in W-6 (WP-03)",
+      "status": "pending"
+    },
     "button-tab:/app/workflows#inspector:ready": {
       "reason": "W-0b maps no assertions; the panel/deep-link/tab predicate is written in W-6 (WP-03)",
       "status": "pending"

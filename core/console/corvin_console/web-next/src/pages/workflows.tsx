@@ -99,6 +99,7 @@ import { MediaGallery, ImageCard, type MediaItem } from "@/components/media";
 import { WorkflowComposer, type WorkflowComposerHandle } from "@/components/workflows/WorkflowComposer";
 import { NodeSpecEditor } from "@/components/workflows/NodeSpecEditor";
 import { ReadinessPanel } from "@/components/workflows/ReadinessPanel";
+import { VerifyPanel } from "@/components/workflows/VerifyPanel";
 import { NODE_PALETTE, nextNodeId, type PaletteEntry, type PeerTarget } from "@/lib/workflow-node-types";
 import { listPeerAgents } from "@/lib/api/federation";
 import { firstChoice, peerChoices } from "@/lib/peer-agent-choices";
@@ -1501,6 +1502,7 @@ function EditorToolbar({
   onNew,
   onDelete,
   onExplain,
+  onVerify,
   wid,
   csrf,
   yaml,
@@ -1527,6 +1529,7 @@ function EditorToolbar({
   onNew: () => void;
   onDelete: () => void;
   onExplain: () => void;
+  onVerify: () => void;
 }) {
   const [menu, setMenu] = React.useState<(typeof MENU_TABS)[number]>("Home");
   const [saving, setSaving] = React.useState(false);
@@ -1603,6 +1606,10 @@ function EditorToolbar({
               <button className={menuButton} onClick={() => onTest(true)} disabled={!yaml.trim()}
                 title="Runs the workflow against a stub: checks structure and the acceptance case, not real execution">
                 <Zap className="h-3 w-3" />Synthetic check
+              </button>
+              <button className={menuButton} onClick={onVerify} disabled={!yaml.trim()}
+                title="A real trial run on a small sample plus independent reviewers; repairs what they find">
+                <Check className="h-3 w-3" />Verify…
               </button>
             </>
           )}
@@ -2515,7 +2522,12 @@ export function WorkflowChatPanel({
 
 // ── Workflow I/O Panel ────────────────────────────────────────────────────
 
-function WorkflowIOPanel({ yaml }: { yaml: string }) {
+function WorkflowIOPanel({ yaml, values, onChange }: {
+  yaml: string;
+  /** What Test sends for each input; an empty field sends nothing, so the step's own default applies. */
+  values: Record<string, string>;
+  onChange: (values: Record<string, string>) => void;
+}) {
   const parsed = React.useMemo(() => {
     if (!yaml.trim()) return null;
     try {
@@ -2571,6 +2583,10 @@ function WorkflowIOPanel({ yaml }: { yaml: string }) {
             {item.required && <Badge variant="secondary" className="text-[9px] px-1 py-0">required</Badge>}
           </div>
           {item.desc && <span className="text-[10px] text-muted-foreground">{item.desc}</span>}
+          {label === "Inputs" && (
+            <Input aria-label={`Value for ${item.name}`} className="mt-1 h-7 text-xs" placeholder="Value for the next Test (optional)"
+              value={values[item.name] ?? ""} onChange={(e) => onChange({ ...values, [item.name]: e.target.value })} />
+          )}
         </div>
       ))}
     </div>
@@ -2616,8 +2632,9 @@ export function WorkflowEditorPage() {
   const [currentRid, setCurrentRid] = React.useState<string | null>(null);
   const [awaitingApproval, setAwaitingApproval] = React.useState<{ nodeId: string; message: string } | null>(null);
   const [awaitingReply, setAwaitingReply] = React.useState<{ nodeId: string; prompt: string; history: ChatTurn[] } | null>(null);
-  const [sideTab, setSideTab] = React.useState<"chat" | "node" | "io" | "ready" | "explain">("chat");
+  const [sideTab, setSideTab] = React.useState<"chat" | "node" | "io" | "output" | "ready" | "explain">("chat");
   const [createOpen, setCreateOpen] = React.useState(false);
+  const [runInputs, setRunInputs] = React.useState<Record<string, string>>({});
   const navigate = useNavigate();
   const workflows = useQuery({ queryKey: ["workflows"], queryFn: ({ signal }) => listWorkflows(signal) });
   const abortRef = React.useRef<AbortController | null>(null);
@@ -2717,6 +2734,7 @@ export function WorkflowEditorPage() {
     } else if (evt.type === "run_completed") {
       if (!evt.ok) setRunError(evt.error ?? (evt.synthetic ? "The synthetic check failed." : "The run failed."));
       void qc.invalidateQueries({ queryKey: ["workflow-runs", wid] });
+      if (!evt.dry_run) showSide("output");
       return "ended";
     }
     return undefined;
@@ -2786,7 +2804,10 @@ export function WorkflowEditorPage() {
           "Content-Type": "application/json",
           "X-CSRF-Token": session.csrf_token,
         },
-        body: JSON.stringify({ inputs: {}, dry_run: dry }),
+        body: JSON.stringify({
+          inputs: Object.fromEntries(Object.entries(runInputs).filter(([, v]) => v.trim())),
+          dry_run: dry,
+        }),
         signal: ctrl.signal,
       });
       if (!res.ok) {
@@ -2965,6 +2986,7 @@ export function WorkflowEditorPage() {
         onNew={() => setCreateOpen(true)}
         onDelete={deleteCurrent}
         onExplain={() => showSide("explain")}
+        onVerify={() => showSide("ready")}
       />
 
       <div className="flex flex-1 min-h-0 overflow-hidden">
@@ -3077,8 +3099,8 @@ export function WorkflowEditorPage() {
             {chatOpen ? <PanelRightClose className="h-4 w-4" /> : <PanelRightOpen className="h-4 w-4" />}
           </Button>
           {chatOpen && (
-            <div role="tablist" aria-label="Side bar" className="flex gap-1">
-              {([["chat", "Chat"], ["node", "Node"], ["io", "I/O"], ["ready", "Ready"], ["explain", "Explain"]] as const).map(([id, label]) => (
+            <div role="tablist" aria-label="Side bar" className="flex flex-wrap gap-1">
+              {([["chat", "Chat"], ["node", "Node"], ["io", "I/O"], ["output", "Output"], ["ready", "Ready"], ["explain", "Explain"]] as const).map(([id, label]) => (
                 <button key={id} role="tab" aria-selected={sideTab === id} onClick={() => setSideTab(id)}
                   data-testid={`inspector-tab-${id}`}
                   className={cn("border-b-2 px-2 py-1 text-xs", sideTab === id ? "border-accent text-accent" : "border-transparent")}>
@@ -3115,9 +3137,14 @@ export function WorkflowEditorPage() {
                 onNodeChanged={applyNodeResponse}
               />
             ) : sideTab === "io" ? (
-              <WorkflowIOPanel yaml={yaml} />
+              <WorkflowIOPanel yaml={yaml} values={runInputs} onChange={setRunInputs} />
+            ) : sideTab === "output" ? (
+              <RunOutputs wid={wid!} csrf={session!.csrf_token} />
             ) : sideTab === "ready" ? (
-              <ReadinessPanel wid={wid!} csrf={session!.csrf_token} phase={phase} onPhaseChange={setPhase} />
+              <>
+                <VerifyPanel wid={wid!} csrf={session!.csrf_token} />
+                <ReadinessPanel wid={wid!} csrf={session!.csrf_token} phase={phase} onPhaseChange={setPhase} />
+              </>
             ) : (
               <ExplanationDrawer wid={wid!} csrf={session!.csrf_token} onClose={() => setSideTab("chat")} />
             )}
@@ -3528,6 +3555,84 @@ function CopyButtonInline({ text }: { text: string }) {
 }
 
 
+// ── Node outputs, readable ────────────────────────────────────────────────
+
+/** An agent that answers with a JSON object gets one block per field, so its report reads as a report. */
+function NodeOutput({ text, csrf }: { text: string; csrf?: string }) {
+  const fields = React.useMemo(() => {
+    try {
+      const value: unknown = JSON.parse(text.trim());
+      if (value && typeof value === "object" && !Array.isArray(value)) {
+        const entries = Object.entries(value);
+        if (entries.some(([, v]) => typeof v === "string")) return entries;
+      }
+    } catch { /* not JSON */ }
+    return null;
+  }, [text]);
+  if (!fields) return <OutputBlock text={text} csrf={csrf} />;
+  return (
+    <div className="space-y-2">
+      {fields.map(([name, value]) => (
+        <div key={name} data-testid={`output-field-${name}`}>
+          <div className="mb-1 text-[10px] font-medium uppercase tracking-widest text-muted-foreground">{name.replace(/_/g, " ")}</div>
+          <OutputBlock text={typeof value === "string" ? value : JSON.stringify(value, null, 2)} csrf={csrf} />
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/** The Output tab: what each node of a run produced, newest run first, the final result on top. */
+function RunOutputs({ wid, csrf }: { wid: string; csrf: string }) {
+  const [picked, setPicked] = React.useState<string | null>(null);
+  const runs = useQuery({
+    queryKey: ["workflow-runs", wid],
+    queryFn: ({ signal }) => listRuns(wid, signal),
+    refetchInterval: 5000,
+  });
+  const list = [...(runs.data?.runs ?? [])].sort((a, b) => b.started_at - a.started_at);
+  const rid = (list.find((r) => r.rid === picked) ?? list.find((r) => !r.dry_run) ?? list[0])?.rid;
+  const detail = useQuery({
+    queryKey: ["workflow-run-detail", wid, rid],
+    queryFn: ({ signal }) => getRun(wid, rid!, signal),
+    enabled: !!rid,
+    refetchInterval: (q) => (q.state.data?.run.status === "running" || q.state.data?.run.status === "paused" ? 2000 : false),
+  });
+  if (runs.error) return <p role="alert" className="p-3 text-xs text-destructive">{(runs.error as Error).message}</p>;
+  if (!rid) {
+    return <p className="p-4 text-center text-xs text-muted-foreground">{runs.isLoading ? "Loading…" : "No run yet. Press Test; the outputs appear here."}</p>;
+  }
+  const run = detail.data?.run;
+  const results = (detail.data?.events ?? []).filter((e) => (e.type === "node_completed" && e.output) || e.type === "node_failed").reverse();
+  return (
+    <div className="space-y-3 p-3" data-testid="run-outputs">
+      <div className="flex items-center gap-2">
+        <select aria-label="Run" className="min-w-0 flex-1 rounded-md border border-border bg-card px-2 py-1 text-xs"
+          value={rid} onChange={(e) => setPicked(e.target.value)}>
+          {list.map((r) => (
+            <option key={r.rid} value={r.rid}>{`${formatTs(r.started_at)} · ${r.status}${r.dry_run ? " · synthetic" : ""}`}</option>
+          ))}
+        </select>
+        <Link className="shrink-0 text-xs text-accent hover:underline" to={`/app/workflows/${wid}/runs/${rid}`}>Full view</Link>
+      </div>
+      {run?.error && <p className="text-xs text-destructive">{run.error}</p>}
+      {detail.data && results.length === 0 && <p className="text-xs text-muted-foreground">No output yet.</p>}
+      {results.map((e, i) => (
+        <details key={`${rid}-${e.node_id}-${i}`} open={i === 0} className="rounded-md border border-border">
+          <summary className="cursor-pointer px-2 py-1 font-mono text-xs">
+            {e.node_id}{e.type === "node_failed" && <span className="text-destructive"> · failed</span>}
+          </summary>
+          <div className="p-2">
+            {e.type === "node_failed"
+              ? <p className="whitespace-pre-wrap text-xs text-destructive">{e.error}</p>
+              : <NodeOutput text={e.output!} csrf={csrf} />}
+          </div>
+        </details>
+      ))}
+    </div>
+  );
+}
+
 // ── ResultBanner — header + OutputBlock (Read button lives inside OutputBlock) ──
 
 function ResultBanner({
@@ -3551,7 +3656,7 @@ function ResultBanner({
         </span>
       </div>
       <div className="p-3">
-        <OutputBlock text={output} csrf={csrf} />
+        <NodeOutput text={output} csrf={csrf} />
       </div>
     </div>
   );

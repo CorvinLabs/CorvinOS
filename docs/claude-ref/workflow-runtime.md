@@ -37,7 +37,7 @@ A step has no shell, no host files and no tool it does not declare. `agent` and 
 | `knowledge` | `rag_query` | yes |
 | `artifacts` | artifact list / search / get | yes |
 | `storage` | `assistant.files`, `assistant.sheet` | yes |
-| `forge` | `forge_list`, `forge_tool`, `forge_exec` (sandbox: no network, files only under `/tmp`) | no |
+| `forge` | `forge_tool`, `forge_exec` (sandbox: no network, files only under `/tmp`); runs only tools the step created itself or was granted by name, never replaces one | no |
 | `skills` | `skill_list`, `skill_get`, `skill_create` (persona `assistant`: task/session scope) | yes |
 
 `tools:` (connectors, console runs only), `forge_tools:` and `skills:` (bodies in the prompt) work the same way.
@@ -46,11 +46,53 @@ A step has no shell, no host files and no tool it does not declare. `agent` and 
   apply. `mcp_filter.py` lists and forwards only the granted tools, whatever the operator's CLI settings allow.
 - Validator rule **R12**: unknown names and other node types are refused, and a `web` step may not read private
   data itself or through any upstream step (it could leave the machine in a URL).
-- A step that asks for anything runs on the DAG engine (default model `sonnet`, 300 s). A missing server or
+- The CLI gets a closed list of built-in tools (`--tools`) and `--permission-mode dontAsk`. A deny-list is not enough:
+  an operator's `defaultMode: bypassPermissions` approved every tool it did not name (RemoteTrigger, CronCreate, …).
+- R12 counts connectors, `forge_tools:`, `skills:` and `peer_agent` as private too. Workflow inputs and a human's reply
+  are not covered: the operator typed them into this run.
+- A step that carries the key `resources` (also `[]`) runs on the DAG engine (default model `sonnet`, 300 s). A missing server or
   connector fails the step; it never runs with less than it asked for.
 - An `agent` / `fan_out` step that answers `{"status": "blocked", "reason": …}` is `node_failed`. This is the
   model's own report, not a proof that a `complete` step did its job.
 - The design chat appends the server's list of the access a generated draft asks for.
+
+## What a step promises (`returns`)
+
+`returns: [field, ...]` on `agent` and `fan_out` is the step's output contract: a reply without a promised field (missing,
+null or empty text) fails the step. Rule **R13** refuses a selector into a field the step does not promise. YAML without
+`returns` keeps working: `<step>.output` reads the reply's only field or the whole object, and an older `fan_out` splits text by line.
+
+`deliver` sends the upstream step's text (`output`, `text`, `report`, `message`, `summary`, its only text field, or the
+object as JSON; a delegation loop's result, never its protocol). Nothing to send, or no chat to send to, fails the step. Only a run started
+in the console completes with `delivered: false` and shows the text, because the operator is its reader.
+
+## Verify: trial run, reviewers, repairs (`decoder.py`)
+
+`POST /v1/console/workflows/{wid}/verify` (also `GET` for progress and `POST …/verify/cancel`; the Ready tab) runs up to
+four rounds (at most five). Each round stops at the first stage that finds something:
+
+1. **static** - the validator, a channel the user never named, a connector or data source that is not there, a code step
+   without a sandbox, an agent step without `returns`.
+2. **trial** - a REAL run through `DAGRunner`: `fan_out` takes three items, sending and human answers are simulated, created
+   tools live in a throwaway registry. Steps with connectors, `storage`, `skills`, `forge_tools` or `peer_agent`, and
+   everything behind them, are not executed and are reported as `unproven`, like a branch that was not taken.
+3. **review** - four separate model calls (feasibility, truth, intent, effects). A finding counts only with the id of a step and a
+   quote that really occurs. Before its approval counts, each reviewer must find a defect planted in a copy.
+
+Only blocking findings go back to the designer, which changes the draft or answers `GAP: …` when an ability is missing. A
+proven repair is applied (the version before is kept); an unproven one is only proposed. The file is never
+touched when it was edited meanwhile. The result is bound to the YAML's hash. A proven trial also stores its replies as the
+acceptance case, unless the operator has one, so the free synthetic check replays real outputs.
+
+Limits: it costs several model calls; reviewers are the same model family as the builder; web facts are checked for
+consistency, not for truth; `verified` with `unproven` steps says nothing about those steps. Real-CLI tests:
+`CORVIN_E2E_REAL_CLAUDE=1 pytest core/workflows/tests/test_decoder.py core/workflows/tests/test_node_resources.py --timeout=900`.
+
+## Scheduled runs
+
+The bridge runs a scheduled workflow in its own thread (at most two at once, 30 minutes each), so messages are answered
+meanwhile. `overrun`: `skip` drops a fire while the previous run is going, `queue` starts it afterwards, `parallel` at once.
+A run cut off by a restart is named in its chat and not started again, because it may have sent something already.
 
 ## Execution invariants
 

@@ -453,7 +453,7 @@ def _run_workflow_to_outbox(
         # as an option and silently turn a scheduled run into a synthetic one.
         if not _re.match(r'^[a-zA-Z0-9_][a-zA-Z0-9_\-]*$', _k):
             continue  # skip keys with unsafe characters (no shell=True, but be conservative)
-        cmd.append(f"{_k}={v}")
+        cmd.append(f"{_k}={json.dumps(v, ensure_ascii=False) if isinstance(v, (dict, list)) else v}")
 
     env = dict(os.environ)
     # The run belongs to the tenant that scheduled it, never to whatever tenant this process
@@ -498,7 +498,7 @@ def _run_workflow_to_outbox(
         return False
 
     # Write a "starting" notification BEFORE the subprocess so the user gets
-    # immediate feedback instead of silence for up to 120 s.
+    # immediate feedback instead of silence while it works.
     _start_msg_id = f"sched_wf_start_{item['id']}_{int(now)}"
     _start_payload = {
         "msg_id": _start_msg_id,
@@ -517,7 +517,7 @@ def _run_workflow_to_outbox(
 
     try:
         result = _run_tree_safe(
-            cmd, env=env, capture_output=True, text=True, timeout=120, encoding="utf-8", errors="replace"
+            cmd, env=env, capture_output=True, text=True, timeout=WORKFLOW_TIMEOUT_S, encoding="utf-8", errors="replace"
         )
     except (subprocess.TimeoutExpired, OSError) as e:
         body = f"{_icon('warning')} workflow `{workflow_name}` failed to run: {e}"
@@ -568,7 +568,69 @@ def _run_workflow_to_outbox(
     return True
 
 
-def materialize_due(inbox_dir: Path, now: float | None = None) -> list[dict[str, Any]]:
+# Several steps of real work (research, calculation, report) need minutes; each step has its own shorter limit.
+WORKFLOW_TIMEOUT_S = 1800
+# Twenty schedules due at 08:00 must not start twenty sets of model processes at once.
+_WORKFLOW_SLOTS = threading.BoundedSemaphore(2)
+_interrupted_reported = False
+
+
+def _running_dir() -> Path:
+    return SCHEDULE_FILE.parent / "running_workflows"
+
+
+def _report_interrupted_runs() -> None:
+    """Once per process: a run a restart cut off is named in its chat. It is not started again, because it may have
+    sent something already."""
+    global _interrupted_reported
+    if _interrupted_reported:
+        return
+    _interrupted_reported = True
+    for marker in _running_dir().glob("*.json"):
+        try:
+            it = json.loads(marker.read_text(encoding="utf-8"))
+            env_outbox = os.environ.get("ADAPTER_OUTBOX")
+            outbox = Path(os.path.expanduser(os.path.expandvars(env_outbox))) if env_outbox \
+                else _bridges_root() / "shared" / "outbox"
+            outbox.mkdir(parents=True, exist_ok=True)
+            msg_id = f"sched_wf_cut_{it['id']}_{int(time.time())}"
+            (outbox / f"{msg_id}.json").write_text(json.dumps({
+                "msg_id": msg_id, "chat_id": str(it["chat_id"]), "channel": it["channel"], "_scheduled_workflow": True,
+                "ts": time.time(), "text": f"{_icon('warning')} Workflow `{it.get('workflow_name')}` was cut off by a "
+                                            "restart and did not finish. It was not started again."}, ensure_ascii=False),
+                encoding="utf-8")
+        except Exception:  # noqa: BLE001 - one broken marker must not stop the scheduler
+            logger.warning("schedule: interrupted run %s could not be reported", marker.name, exc_info=True)
+        marker.unlink(missing_ok=True)
+
+
+def _run_fired_workflow(it: dict[str, Any], now: float) -> bool:
+    """Run a fired workflow whose state is already advanced; put the entry back when it did not happen."""
+    try:
+        ok = _run_workflow_to_outbox(it, now=now)
+    except BaseException:
+        # the state is already advanced/dropped: put the entry back before the error
+        # reaches the loop, or a one-shot task would be lost (REF-12)
+        _persist_fired_state(it, now, restore=True)
+        raise
+    finally:
+        _RUNNING_WORKFLOW_TASKS.discard(it.get("id", ""))
+    if not ok:
+        _persist_fired_state(it, now, restore=True)
+    return ok
+
+
+def _run_fired_workflow_thread(it: dict[str, Any], now: float, marker: Path) -> None:
+    try:
+        with _WORKFLOW_SLOTS:
+            _run_fired_workflow(it, now)
+    except Exception:  # noqa: BLE001 - the entry is back in the schedule; the loop goes on
+        logger.warning("schedule: workflow task %s failed to run", it.get("id"), exc_info=True)
+    finally:
+        marker.unlink(missing_ok=True)
+
+
+def materialize_due(inbox_dir: Path, now: float | None = None, *, background: bool = False) -> list[dict[str, Any]]:
     """Drop a virtual inbox file for every text-task whose `next_run` has
     elapsed; for workflow-tasks execute the workflow and write straight into
     the channel outbox.
@@ -577,8 +639,12 @@ def materialize_due(inbox_dir: Path, now: float | None = None) -> list[dict[str,
     For recurring tasks: `next_run` is advanced via `_advance_cron`.
 
     Returns the list of fired entries (already with their post-fire state).
-    Designed to be called from the adapter's main poll loop.
+    Designed to be called from the adapter's main poll loop, which passes ``background=True``: a workflow then
+    runs in its own thread, so messages are answered while it works.
     """
+    if background:
+        _report_interrupted_runs()
+    started: list[dict[str, Any]] = []  # workflows now running in a thread; their state is persisted already
     if now is None:
         now = time.time()
     with _SCHEDULE_LOCK:
@@ -601,31 +667,31 @@ def materialize_due(inbox_dir: Path, now: float | None = None) -> list[dict[str,
 
         kind = it.get("kind", "text")
         if kind == "workflow":
-            # Overrun policy (console `schedule.overrun`): "skip" drops a fire while the previous
-            # run of the same task is still going in another caller of materialize_due (a second
-            # tick or thread); "queue" and "parallel" let it fire. Today the adapter runs the
-            # workflow synchronously inside its single poll loop, so no overlap can occur and
-            # all three policies behave alike — the policy is stored and read, and it binds the
-            # moment scheduled runs move to a worker thread (REF-05).
-            if it.get("id") in _RUNNING_WORKFLOW_TASKS and (it.get("overrun") or "skip") == "skip":
-                keep.append(it)
+            # Overrun policy (console `schedule.overrun`) while the previous run of the same task is still
+            # going: "skip" drops this fire and waits for the next time, "queue" stays due and starts when
+            # the run has ended, "parallel" fires (REF-05).
+            overrun = it.get("overrun") or "skip"
+            if it.get("id") in _RUNNING_WORKFLOW_TASKS and overrun != "parallel":
+                if overrun == "skip" and it.get("cron"):
+                    _persist_fired_state(it, now)
+                else:
+                    keep.append(it)
                 continue
             # Persist the advanced state FIRST: a crash between the run and the save used to make
             # the restarted adapter run the same workflow again (review WFB-R1-16). A failed
             # outbox write puts the original entry back below, so a retry is still possible.
             _persist_fired_state(it, now)
             _RUNNING_WORKFLOW_TASKS.add(it.get("id", ""))
-            try:
-                ok = _run_workflow_to_outbox(it, now=now)
-            except BaseException:
-                # the state is already advanced/dropped: put the entry back before the error
-                # reaches the loop, or a one-shot task would be lost (REF-12)
-                _persist_fired_state(it, now, restore=True)
-                raise
-            finally:
-                _RUNNING_WORKFLOW_TASKS.discard(it.get("id", ""))
-            if not ok:
-                _persist_fired_state(it, now, restore=True)
+            if background:
+                _running_dir().mkdir(parents=True, exist_ok=True)
+                marker = _running_dir() / f"{it.get('id')}-{int(now)}.json"
+                marker.write_text(json.dumps({k: it.get(k) for k in ("id", "channel", "chat_id", "workflow_name")}),
+                                  encoding="utf-8")
+                threading.Thread(target=_run_fired_workflow_thread, args=(it, now, marker),
+                                 name="scheduled-workflow", daemon=True).start()
+                started.append({**it, "last_fire": now})
+                continue
+            if not _run_fired_workflow(it, now):
                 keep.append(it)
                 continue
         else:
@@ -675,7 +741,7 @@ def materialize_due(inbox_dir: Path, now: float | None = None) -> list[dict[str,
                 current = load(for_write=True)
             except ScheduleFileCorrupt as exc:
                 logger.warning("schedule: %s — cron advancement not persisted this tick", exc)
-                return fired
+                return fired + started
             merged: list[dict[str, Any]] = []
             seen_ids: set[str] = set()
             for it in current:
@@ -693,7 +759,7 @@ def materialize_due(inbox_dir: Path, now: float | None = None) -> list[dict[str,
                 if it.get("id") not in seen_ids and it.get("id") not in fired_ids:
                     merged.append(it)
             save(merged)
-    return fired
+    return fired + started
 
 
 def humanize(item: dict[str, Any], now: float | None = None) -> str:

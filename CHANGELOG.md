@@ -7,6 +7,20 @@
 - `tools:`, `forge_tools:` and `skills:` now work; before, the CLI was never allowed to call them. Such steps run on the DAG engine, so they have web access only with `resources: [web]`.
 - A step that reports it is blocked fails instead of counting as done. The workflow designer plans only with what a step can do.
 
+### Added — Workflows: Verify, a real trial run with independent reviewers and repairs (2027-01-02)
+- The Ready tab runs a workflow for real on a small sample without sending or writing anything, lets reviewers look for defects and repairs what they find. A repair that is not proven is only proposed.
+- When a request needs an ability that is missing, the designer says so and names an alternative instead of building a workflow that cannot run.
+- New side bar tab Output: every step's result of a chosen run, formatted. Inputs for the next Test are entered in the I/O tab.
+
+### Security — Workflows: steps get only the tools they declare (2027-01-02)
+- Workflow steps run with a closed tool list. Before, a user default of `bypassPermissions` gave every step tools such as scheduling and remote triggers.
+- A step with web access can no longer follow a step that reads private data, a connector, a skill or another installation.
+
+### Changed — Workflows (2027-01-02)
+- `deliver` fails when nothing was sent, instead of counting as done. In a run started from the console it shows the text.
+- Scheduled workflows run beside the chat for up to 30 minutes (before: 2 minutes, blocking every message). Structured inputs of a schedule are passed on correctly.
+- The four templates contain only steps that can really run; `route` in mode `classify` works without `agent`.
+
 ### Changed — Workflows: the editor looks and works like Slides and Paint (2027-01-01)
 - The design chat is a collapsible side bar on the right, its input sits under the canvas. The node inspector, I/O, Ready and Explain are tabs of that side bar.
 - A menu (Home, Insert, File, View) holds every function; Insert adds each node type, and the header switches between workflows.

@@ -528,7 +528,7 @@ the design chat in the editor, so P2/P3 already are its migration. No sub-workfl
 
 Layout (as in the office suite panels Slides/Paint): header with the workflow picker, a ribbon menu
 (Home · Insert · File · View), the canvas, and a collapsible right side bar with the tabs Chat · Node ·
-I/O · Ready · Explain (selecting a node opens Node). The composer sits under the canvas (portaled into
+I/O · Output · Ready · Explain (selecting a node opens Node; a finished run opens Output, which shows each node's result of a chosen run, formatted). Ready starts Verify (workflow-runtime.md); I/O takes the values the next Test sends. The composer sits under the canvas (portaled into
 `workflow-composer-slot`; it stays usable on every tab and while collapsed) and carries the shared
 `chat-composer-pill` class, so the VS Code look keeps it round like the chat's.
 
