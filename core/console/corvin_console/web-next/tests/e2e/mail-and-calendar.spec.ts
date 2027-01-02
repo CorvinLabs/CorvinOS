@@ -74,7 +74,8 @@ test("mail and calendar", async ({ page }) => {
   await compose.getByRole("button", { name: "Check and send" }).click();
   const card = page.getByRole("dialog", { name: "Release this mail" });
   await expect(card).toContainText("ada@example.test");
-  await expect(card).toContainText("offer.pdf");
+  await expect(card.getByRole("link", { name: "offer.pdf" })).toBeVisible();
+  await page.screenshot({ path: test.info().outputPath("release-card.png") });
   await card.getByRole("button", { name: "Send now" }).click();
   await expect(page.getByRole("status").getByText("Sent to 1 recipient")).toBeVisible();
 
