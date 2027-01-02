@@ -4,6 +4,7 @@ from __future__ import annotations
 import datetime as dt
 import email
 import json
+import os
 import sys
 from email.message import EmailMessage
 from pathlib import Path
@@ -15,7 +16,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 from mail_fake_server import PASSWORD, USER, FakeMail  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[3]
-MARKETPLACE = Path("/home/shumway/projects/Corvin-Marketplace/plugins/buildin")
+MARKETPLACE = Path(os.environ.get("CORVIN_MARKETPLACE_ROOT") or "/home/shumway/projects/Corvin-Marketplace/plugins/buildin")
 PNG = b"\x89PNG\r\n\x1a\n" + b"\0" * 40
 
 
@@ -45,7 +46,8 @@ def mail(tmp_path, monkeypatch):
     monkeypatch.setenv("CORVIN_HOME", str(home))
     monkeypatch.setenv("CORVIN_MARKETPLACE_ROOT", str(MARKETPLACE))
     monkeypatch.setenv("CORVIN_AUDIT_ANCHOR_KEY", str(tmp_path / "anchor.key"))
-    monkeypatch.delenv("FORGE_ROOT", raising=False)
+    for name in ("FORGE_ROOT", "CORVIN_SENDER_ROLE", "CORVIN_CHANNEL_ID"):
+        monkeypatch.delenv(name, raising=False)
     for extra in ("corvin_operator/forge", "core/plugins"):
         monkeypatch.syspath_prepend(str(REPO / extra))
 

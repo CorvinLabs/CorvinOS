@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+### Fixed — the pip package starts the console again (2027-01-02)
+- A production module named `test_evidence.py` was left out of every wheel, so the console could not be imported.
+
 ### Added — Workflows: a `fetch` step reads web data without a model (2027-01-02)
 - One address or one per entry of a list (up to 600), https only, only to hosts allowed under Ready → Web access. All S&P 500 price series take about 20 seconds.
 
@@ -9,6 +12,10 @@
 - **Mail & Calendar** (Marketplace plugin `mail`) is part of CorvinOS and installed with it. It handles personal
   data, so it stays off until you enable it once. It reads and drafts; only you send. Not supported yet: OAuth
   sign-in, CalDAV sync, push, filter rules, scheduled sending.
+- An adversarial review before the release found and closed: hostile mails that stopped a folder from loading, files
+  the agent attached without a mark, guests' names and repeat rules missing on the release card, invitations that could
+  replace an own event, and incomplete erasure.
+- On a messenger the mail tool works only in the owner's own private chat.
 - **The office apps and Child Safety are installed always**, also over an earlier installation where one had been
   removed. Child Safety can no longer be uninstalled or switched off as a plugin; it protects nobody until a parent
   sets it up.

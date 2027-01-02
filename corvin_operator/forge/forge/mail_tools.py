@@ -6,9 +6,11 @@ or change a password: the person releases a mail in the panel.
 from __future__ import annotations
 
 import datetime as dt
+import os
+from pathlib import Path
 from typing import Any
 
-from .sheets_tools import _confined, _repo
+from .sheets_tools import _WORK_DIRS, _confined, _repo
 
 MAIL = "assistant.mail"
 NAMES = frozenset({MAIL})
@@ -24,7 +26,7 @@ DESCRIPTORS = [{
         "| drafts | get_draft (draft_id) | draft (account_id?, to, cc?, bcc?, subject, body; with draft_id and "
         "base_version to change one) | reply (account_id, folder, uid, mode: reply|reply_all|forward; then change the "
         "body with draft) | attach (draft_id, item: doc:|wb:|deck:|drawing:|file:<id> from assistant.files, or file: a "
-        "path in your workspace; inline: true shows a picture inside the text) | detach (draft_id, attachment_id) | "
+        "path in this chat's folder; inline: true shows a picture inside the text) | detach (draft_id, attachment_id) | "
         "ready (draft_id) marks it for the person to check and send | events (start, end as YYYY-MM-DD) | free (start, "
         "end, minutes?) | propose_event (title, start as YYYY-MM-DDTHH:MM, end?, all_day? (end is then the last day), location?, notes?, "
         "attendees?; event_id to change a proposal) | invite (event_id) makes an invitation draft. Events you create "
@@ -53,6 +55,30 @@ DESCRIPTORS = [{
 }]
 
 
+def _owner_only() -> None:
+    """Mail is the owner's. In a messenger chat with other people the host marks the turn as not the owner's alone."""
+    role = os.environ.get("CORVIN_SENDER_ROLE", "")
+    if role != "owner" and (role or os.environ.get("CORVIN_CHANNEL_ID")):
+        raise ValueError("mail and calendar are only available in the owner's own private chat or in the console")
+
+
+def _own_file(tenant_id: str, value: Any) -> tuple[Path, str]:
+    """(file, where it comes from). Files of other chats and the stores of the office apps are not attachable by path."""
+    from core.paths.tenant import tenant_home
+
+    source = _confined(tenant_id, value)
+    home, here = tenant_home(tenant_id).resolve(), Path.cwd().resolve()
+    place = source.relative_to(home)
+    if place.parts[0] == "office":
+        raise ValueError("attach something from the storage with item, not with file")
+    if place.parts[0] == "sessions" and here.is_relative_to(home / "sessions") and here != home / "sessions":
+        mine = home / "sessions" / here.relative_to(home / "sessions").parts[0]
+        if not source.is_relative_to(mine):
+            raise ValueError("that file belongs to another chat")
+    assert place.parts[0] in _WORK_DIRS
+    return source, str(place)
+
+
 def _draft_brief(draft: dict) -> dict:
     return {"ok": True, "draft_id": draft["draft_id"], "version": draft["version"], "to": draft["to"],
             "cc": draft["cc"], "bcc": draft["bcc"], "subject": draft["subject"], "status": draft["status"],
@@ -69,6 +95,7 @@ def _last_day(event: dict) -> dict:
 
 
 def call(tenant_id: str, name: str, args: dict) -> Any:
+    _owner_only()
     _repo()
     from core.mail import host
 
@@ -110,9 +137,9 @@ def call(tenant_id: str, name: str, args: dict) -> Any:
             if args.get("item"):
                 return _draft_brief(host.attach_item(tenant_id, draft_id, str(args["item"]), "agent",
                                                      inline=bool(args.get("inline"))))
-            source = _confined(tenant_id, args.get("file"))
+            source, origin = _own_file(tenant_id, args.get("file"))
             return _draft_brief(host.add_attachment(tenant_id, draft_id, source.name, source.read_bytes(), "agent",
-                                                    inline=bool(args.get("inline"))))
+                                                    inline=bool(args.get("inline")), origin=origin))
         if action == "detach":
             return _draft_brief(host.remove_attachment(tenant_id, draft_id, str(args.get("attachment_id") or ""),
                                                        "agent"))

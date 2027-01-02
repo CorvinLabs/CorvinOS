@@ -62,7 +62,7 @@ function outcomeOfError(e: unknown): Outcome {
 
 const TIER = {
   buildin: { label: "Built-in", origin: "vetted", icon: ShieldCheck,
-    blurb: "Maintainer-reviewed source from the marketplace's buildin tree. Installs as origin “vetted”; enabling needs no consent." },
+    blurb: "Maintainer-reviewed source from the marketplace's buildin tree. Installs as origin “vetted”; only plugins that handle personal data ask for your consent when you enable them." },
   contributor: { label: "Contributor", origin: "community", icon: Users,
     blurb: "Community source from the marketplace's contributor tree. Installs as origin “community”; enabling records your explicit consent." },
 } as const;

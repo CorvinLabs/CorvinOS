@@ -24,6 +24,14 @@ const invalidAddress = (value: string) => value.split(/[,;]/).map((v) => v.trim(
 /** What was typed and is not on the server yet survives leaving the composer. */
 const unsaved = new Map<string, { form: Form; dirty: Set<Key>; seen: Form | null }>();
 
+const size = (bytes: number) => bytes >= 1048576 ? `${(bytes / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`;
+const EVERY: Record<string, string> = { DAILY: "day", WEEKLY: "week", MONTHLY: "month", YEARLY: "year" };
+/** A repeating invitation says so; a rule that is more than "every week" is shown in full. */
+function repeats(ev: { repeats: string; extra_days: number }) {
+  const plain = /^FREQ=(DAILY|WEEKLY|MONTHLY|YEARLY)$/.exec(ev.repeats);
+  return [plain ? `Repeats every ${EVERY[plain[1]]}, without an end` : ev.repeats && `Repeats: ${ev.repeats}`, ev.extra_days ? `${ev.extra_days} more date(s)` : ""].filter(Boolean).join(" · ");
+}
+
 /** When an invited event is: days for an all-day one (its end is the day after), else the reader's local time. */
 function days(ev: { start: string; end: string; all_day: boolean }) {
   if (!ev.all_day) return `${new Date(ev.start).toLocaleString("en-GB")} – ${new Date(ev.end).toLocaleString("en-GB")}`;
@@ -216,7 +224,7 @@ export function Compose({ draftId, accounts, csrf, onClose, onVersion }: {
       {accounts.length > 1 && (
         <label className="flex items-center gap-2 text-xs">
           <span className="w-14 shrink-0 text-muted-foreground">From</span>
-          <select aria-label="From" className={field} value={form.account_id} onChange={(e) => change({ account_id: e.target.value })}>
+          <select aria-label="From" className={field} disabled={!!draft.invite} title={draft.invite ? "An invitation names the account it was made with" : undefined} value={form.account_id} onChange={(e) => change({ account_id: e.target.value })}>
             {accounts.map((a) => <option key={a.account_id} value={a.account_id}>{a.email}</option>)}
           </select>
         </label>
@@ -232,8 +240,9 @@ export function Compose({ draftId, accounts, csrf, onClose, onVersion }: {
           {draft.attachments.map((a) => (
             <li key={a.id} className="flex items-center gap-1 rounded-md border border-border bg-card px-2 py-1 text-xs">
               {a.inline ? <ImageIcon className="h-3 w-3" /> : <Paperclip className="h-3 w-3" />}
-              <span>{a.name}</span>
-              <span className="text-muted-foreground">{Math.max(1, Math.round(a.size / 1024))} KB{a.inline ? " · in the text" : ""}</span>
+              {a.added_by === "agent" && <Sparkles aria-label="Added by the agent" className="h-3 w-3 text-accent" />}
+              <a className="underline" href={mail.draftFileUrl(draftId, a.id)} download={a.name}>{a.name}</a>
+              <span className="text-muted-foreground">{size(a.size)}{a.inline ? " · in the text" : ""}</span>
               <button aria-label={`Remove ${a.name}`} onClick={() => void run(() => mail.detach(draftId, a.id, csrf))}><X className="h-3 w-3" /></button>
             </li>
           ))}
@@ -259,6 +268,9 @@ export function Compose({ draftId, accounts, csrf, onClose, onVersion }: {
             {!!card.reply_elsewhere.length && (
               <p className="rounded-md border border-amber-500/50 bg-amber-500/10 px-2 py-1 text-xs">The mail you answer asks for replies to {card.reply_elsewhere.join(", ")}, not to its sender.</p>
             )}
+            {card.invisible > 0 && (
+              <p role="alert" className="rounded-md border border-amber-500/50 bg-amber-500/10 px-2 py-1 text-xs">This mail contains {card.invisible} invisible character{card.invisible === 1 ? "" : "s"}. Text can be hidden in them; write the passage again if you do not know where they come from.</p>
+            )}
             <dl className="grid grid-cols-[4.5rem_1fr] gap-x-3 gap-y-1 text-xs">
               <dt className="text-muted-foreground">From</dt><dd>{card.from}</dd>
               <dt className="text-muted-foreground">To</dt>
@@ -273,12 +285,20 @@ export function Compose({ draftId, accounts, csrf, onClose, onVersion }: {
               </dd>
               <dt className="text-muted-foreground">Subject</dt><dd>{card.subject || "(none)"}</dd>
               <dt className="text-muted-foreground">Files</dt>
-              <dd>{card.attachments.length ? card.attachments.map((a) => a.name).join(", ") : "none"}</dd>
+              <dd className="flex flex-col gap-0.5">
+                {card.attachments.map((a) => (
+                  <span key={a.id} className="break-all">
+                    <a className="underline" href={mail.draftFileUrl(draftId, a.id)} download={a.name}>{a.name}</a> <span className="text-muted-foreground">{size(a.size)}</span>
+                    {a.added_by === "agent" && <span className="ml-2 rounded bg-amber-500/20 px-1.5 text-[11px] text-amber-600">added by the agent{a.origin ? ` from ${a.origin}` : ""} - open it first</span>}
+                  </span>
+                ))}
+                {!card.attachments.length && "none"}
+              </dd>
               {card.invite?.events.map((ev, i) => (
                 <React.Fragment key={i}>
                   <dt className="text-muted-foreground">{card.invite!.method === "REPLY" ? "Reply to" : "Invites to"}</dt>
                   <dd className="whitespace-pre-wrap break-words">
-                    {[ev.title, days(ev), ev.location, ev.notes, ev.attendees.join(", ")].filter(Boolean).join("\n")}
+                    {[ev.title, days(ev), repeats(ev), ev.location, ev.notes, ev.attendees.join(", ")].filter(Boolean).join("\n")}
                   </dd>
                 </React.Fragment>
               ))}

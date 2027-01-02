@@ -39,6 +39,7 @@ import sys
 import contextlib
 import threading
 import time
+import urllib.parse
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -2252,11 +2253,11 @@ def _file_text(path: Path) -> str:
     return said
 
 
-def _purge_office_store(root: Path, subject_id: str, after=lambda folder: None) -> tuple[int, int, list[str]]:
+def _purge_office_store(root: Path, subject_id: str, after=lambda folder: None, flags: int = 0) -> tuple[int, int, list[str]]:
     """``(removed, unsearchable, errors)``. One folder is one item; an item that mentions the subject anywhere -
     content, undo history, exports - goes as a whole. One unreadable item never keeps the others from being erased."""
     removed, unread, errors = 0, 0, []
-    named = re.compile(rf"(?<![\w.-]){re.escape(subject_id)}(?![\w-]|\.\w)")
+    named = re.compile(rf"(?<![\w.-]){re.escape(subject_id)}(?![\w-]|\.\w)", flags)
     if not subject_id or not root.is_dir():
         return 0, 0, []
     for folder in sorted(p for p in root.iterdir() if p.is_dir()):
@@ -2372,12 +2373,16 @@ class OfficeStorageHandler:
             return _result(self.layer_id, t0, 0, absent=True, absent_reason="office storage absent",
                            empty_reason="", applied_reason="")
         removed, unread, errors = 0, 0, []
-        for store in ("sheets", "files", "mail/drafts"):
+        for store in ("sheets", "files"):
             done = _purge_office_store(office / store, subject_id)
             removed, unread, errors = removed + done[0], unread + done[1], errors + done[2]
         try:
             if (office / "mail").is_dir():
-                with _office_index_lock(office / "mail"):  # the lock the Mail panel writes under
+                from core.mail import host as mail_host
+
+                with mail_host._changing(self.tenant_id):  # the lock the Mail panel writes under
+                    done = _purge_office_store(office / "mail" / "drafts", subject_id, flags=re.IGNORECASE)
+                    removed, unread, errors = removed + done[0], unread + done[1], errors + done[2]
                     removed += self._mail(office / "mail", subject_id, self.tenant_id)
         except Exception as exc:  # noqa: BLE001
             errors.append(f"mail: {type(exc).__name__}")
@@ -2390,9 +2395,12 @@ class OfficeStorageHandler:
 
     @staticmethod
     def _mail(store: Path, subject_id: str, tenant_id: str) -> int:
-        """Calendar entries that mention the subject, and a mail account that is the subject's (with its password)."""
+        """Calendar entries and subscriptions that mention the subject, and a mail account that is the subject's, with
+        its password and its drafts. Called under the lock of core/mail/host."""
         if not subject_id:
             return 0
+        from core.mail import host
+
         named = re.compile(rf"(?<![\w.-]){re.escape(subject_id)}(?![\w-]|\.\w)", re.IGNORECASE)
         mentions = lambda record: bool(named.search(json.dumps(record, ensure_ascii=False)))  # noqa: E731
         removed = 0
@@ -2400,20 +2408,32 @@ class OfficeStorageHandler:
         if calendar.is_file():
             data = json.loads(calendar.read_text(encoding="utf-8"))
             kept = [event for event in data.get("events", []) if not mentions(event)]
-            if len(kept) != len(data.get("events", [])):
-                removed += len(data["events"]) - len(kept)
-                data["events"] = kept
-                calendar.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+            subscriptions = data.get("subscriptions", [])
+            gone = []
+            for entry in subscriptions:
+                key = host._secret_key("CAL_URL", entry["id"])
+                try:
+                    url = host._secret(tenant_id, key, entry.get("host") or "")
+                except Exception:  # noqa: BLE001 - no address stored: the entry itself decides
+                    url = ""
+                if mentions(entry) or named.search(urllib.parse.unquote(url)):
+                    host._forget_secret(tenant_id, key)
+                    host._subscribed.pop(f"{tenant_id}:{entry['id']}", None)
+                    gone.append(entry)
+            dropped = len(data.get("events", [])) - len(kept) + len(gone)
+            if dropped:
+                removed += dropped
+                data["events"], data["subscriptions"] = kept, [s for s in subscriptions if s not in gone]
+                host._write(calendar, data)
         accounts = store / "accounts.json"
         if accounts.is_file():
             records = json.loads(accounts.read_text(encoding="utf-8"))
             gone = [record for record in records if mentions(record)]
             if gone:
-                from core.mail import host
-
                 for record in gone:
+                    removed += host._forget_drafts(tenant_id, record["account_id"])
                     host._forget_secret(tenant_id, host._secret_key("MAIL_PW", record["account_id"]))
-                accounts.write_text(json.dumps([r for r in records if r not in gone], ensure_ascii=False), encoding="utf-8")
+                host._write(accounts, [r for r in records if r not in gone])
                 removed += len(gone)
         return removed
 

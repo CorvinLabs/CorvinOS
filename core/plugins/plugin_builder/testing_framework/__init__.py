@@ -32,7 +32,7 @@ from .base_fixtures import (
     plugin_registry,
     temp_plugin_home,
 )
-from .test_runners import (
+from .runners import (
     PluginTestRunner,
     PluginStructure,
     TestResult,

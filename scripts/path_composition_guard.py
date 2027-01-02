@@ -93,7 +93,7 @@ PATH_CTORS = frozenset({"Path", "PurePath", "PosixPath", "WindowsPath",
 # Production modules whose file name happens to start with ``test_``.
 TEST_NAMED_PRODUCTION = frozenset({
     "core/audit/test_isolation.py",
-    "core/plugins/plugin_builder/testing_framework/test_runners.py",
+    "core/plugins/plugin_builder/testing_framework/runners.py",
     "core/skills/os_skills/definition_of_done_verifier/checks/test_evidence.py",
 })
 EXCLUDED_TOP_DIRS = frozenset({"benchmark", "benchmarks"})

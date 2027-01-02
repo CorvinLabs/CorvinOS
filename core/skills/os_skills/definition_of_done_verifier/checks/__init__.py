@@ -2,7 +2,7 @@
 
 from .reachability import ReachabilityCheck, CheckResult
 from .audit_trail import AuditTrailCheck
-from .test_evidence import TestEvidenceCheck
+from .evidence_tests import TestEvidenceCheck
 from .docs_sync import DocsSyncCheck
 from .reproducibility import ReproducibilityCheck
 

@@ -87,6 +87,7 @@ class AttachBody(BaseModel):
 class MoveBody(BaseModel):
     folder: str
     uid: int
+    validity: int = 0
     to: str = Field(pattern="^(trash|archive|junk|inbox)$")
 
 
@@ -154,13 +155,17 @@ async def messages(account_id: str, rec: Read, folder: str = "INBOX", q: str = "
 
 
 @router.get("/mail/accounts/{account_id}/message")
-async def message(account_id: str, rec: Read, folder: str, uid: int) -> dict:
-    return await call(host.message, rec.tenant_id, account_id, folder, uid)
+async def message(account_id: str, rec: Read, folder: str, uid: int, validity: int = 0) -> dict:
+    return await call(host.message, rec.tenant_id, account_id, folder, uid, validity=validity)
 
 
 @router.get("/mail/accounts/{account_id}/attachment")
 async def attachment(account_id: str, rec: Read, folder: str, uid: int, number: int) -> Response:
-    name, kind, data = await call(host.attachment, rec.tenant_id, account_id, folder, uid, number)
+    name, _, data = await call(host.attachment, rec.tenant_id, account_id, folder, uid, number)
+    return _download(name, data)
+
+
+def _download(name: str, data: bytes) -> Response:
     safe = "".join(c if c.isascii() and (c.isalnum() or c in " .-_") else "_" for c in name)[:100] or "attachment"
     # Always a download: a stranger's file is never shown inside the console's own origin.
     return Response(data, media_type="application/octet-stream",
@@ -175,7 +180,7 @@ async def save_attachment(account_id: str, body: SaveBody, rec: Write) -> dict:
 
 @router.post("/mail/accounts/{account_id}/move")
 async def move(account_id: str, body: MoveBody, rec: Write) -> dict:
-    await call(host.move, rec.tenant_id, account_id, body.folder, body.uid, body.to, "user")
+    await call(host.move, rec.tenant_id, account_id, body.folder, body.uid, body.to, "user", body.validity)
     return {"moved": body.uid}
 
 
@@ -229,6 +234,11 @@ async def upload(draft_id: str, rec: Write, file: UploadFile, inline: bool = Fal
 async def attach(draft_id: str, body: AttachBody, rec: Write) -> dict:
     return await call(host.attach_item, rec.tenant_id, draft_id, body.item_id, "user", inline=body.inline,
                       fmt=body.format)
+
+
+@router.get("/mail/drafts/{draft_id}/attachments/{attachment_id}")
+async def draft_file(draft_id: str, attachment_id: str, rec: Read) -> Response:
+    return _download(*await call(host.draft_file, rec.tenant_id, draft_id, attachment_id))
 
 
 @router.delete("/mail/drafts/{draft_id}/attachments/{attachment_id}")

@@ -13,8 +13,6 @@ sys.path.insert(0, str(Path(__file__).parent))
 from mail_fake_server import USER  # noqa: E402
 from test_mail_e2e import agent, connect, incoming, mail, ok, release_and_send  # noqa: E402, F401
 
-MAIL_SRC = Path("/home/shumway/projects/Corvin-Marketplace/plugins/buildin/media/mail/src")
-
 
 def plugin(name: str):
     from core.mail import host
@@ -224,3 +222,179 @@ def test_a_connection_lost_while_sending_is_not_reported_as_not_sent(mail, monke
                          json={"version": card["version"], "digest": card["digest"]})
     assert answer.status_code == 502 and "look into Sent" in answer.json()["detail"]
     assert ok(client.get(f"/mail/drafts/{draft['draft_id']}"))["interrupted"] is True
+
+
+# ── third review, before the release (2027-01-02) ────────────────────────────
+
+def card_of(client, draft_id: str) -> dict:
+    return ok(client.get(f"/mail/drafts/{draft_id}/release"))
+
+
+def test_a_file_the_agent_attached_is_named_with_its_origin_and_can_be_opened(mail, monkeypatch):
+    client, server, tenant = mail
+    connect(client, server)
+    mine, other = tenant / "sessions" / "web:mine", tenant / "sessions" / "web:other"
+    for folder in (mine, other):
+        folder.mkdir(parents=True)
+        (folder / "offer.txt").write_text(folder.name)
+    monkeypatch.chdir(mine)
+    draft = draft_of(client)["draft_id"]
+    for refused in (other / "offer.txt", tenant / "office" / "mail" / "accounts.json"):
+        with pytest.raises(ValueError):
+            agent(action="attach", draft_id=draft, file=str(refused))
+    agent(action="attach", draft_id=draft, file=str(mine / "offer.txt"))
+    ok(client.post(f"/mail/drafts/{draft}/upload", files={"file": ("own.txt", b"own")}))
+    files = card_of(client, draft)["attachments"]
+    assert [(a["name"], a["added_by"]) for a in files] == [("offer.txt", "agent"), ("own.txt", "user")]
+    assert files[0]["origin"] == "sessions/web:mine/offer.txt"
+    opened = client.get(f"/mail/drafts/{draft}/attachments/{files[0]['id']}")
+    assert opened.content == b"web:mine" and opened.headers["content-disposition"].startswith("attachment")
+    assert client.get(f"/mail/drafts/{draft}/attachments/{'0' * 12}").status_code == 404
+
+
+def test_an_invitation_shows_names_and_repeats_and_keeps_the_agents_mark(mail):
+    client, server, _ = mail
+    connect(client, server)
+    event = agent(action="propose_event", title="Sync", start="2027-01-04T10:00",
+                  attendees=[{"email": "x@evil.test", "name": "secret text"}])["event_id"]
+    ok(client.put(f"/mail/calendar/events/{event}", json={"rrule": "WKST=MO;FREQ=WEEKLY"}))
+    draft = ok(client.post(f"/mail/calendar/events/{event}/invite", json={}))
+    card = card_of(client, draft["draft_id"])
+    shown = card["invite"]["events"][0]
+    assert shown["attendees"] == ["x@evil.test"] and "FREQ=WEEKLY" in shown["repeats"]
+    assert "secret text" not in draft["invite"]["ics"]
+    assert card["agent_touched"] and card["recipients"][0]["new"]
+    moved = ok(client.put(f"/mail/calendar/events/{event}", json={"start": "2027-01-04T12:00", "end": "2027-01-04T13:00"}))
+    assert moved["sequence"] == 1
+
+
+def test_an_invitation_stays_with_its_account_and_hidden_characters_are_counted(mail):
+    client, server, tenant = mail
+    connect(client, server)
+    path = tenant / "office" / "mail" / "accounts.json"
+    records = json.loads(path.read_text())
+    path.write_text(json.dumps(records + [{**records[0], "account_id": "b" * 12, "email": "second@example.test"}]))
+    event = ok(client.post("/mail/calendar/events", json={"title": "A", "start": "2027-01-04T10:00", "attendees": ["ada@example.test"]}))
+    draft = ok(client.post(f"/mail/calendar/events/{event['event_id']}/invite", json={}))
+    assert client.put(f"/mail/drafts/{draft['draft_id']}", json={"account_id": "b" * 12}).status_code == 400
+    hidden = draft_of(client, body="Hello \U0001F469\u200d\U0001F4BB" + "".join(chr(0xE0000 + ord(c)) for c in "key"))
+    assert card_of(client, hidden["draft_id"])["invisible"] == 3
+    assert card_of(client, draft_of(client, body="Grüße \U0001F469\u200d\U0001F4BB\n")["draft_id"])["invisible"] == 0
+
+
+def test_the_agent_does_not_overwrite_what_the_person_wrote(mail):
+    client, server, _ = mail
+    connect(client, server)
+    draft = draft_of(client, body="mine")
+    with pytest.raises(ValueError, match="base_version"):
+        agent(action="draft", draft_id=draft["draft_id"], body="replaced")
+    agent(action="draft", draft_id=draft["draft_id"], body="better", base_version=draft["version"])
+
+
+def test_mail_on_a_messenger_is_the_owners_alone(mail, monkeypatch):
+    client, server, _ = mail
+    connect(client, server)
+    monkeypatch.setenv("CORVIN_CHANNEL_ID", "discord:1")
+    for role in ("owner_shared", "member", "none", ""):
+        monkeypatch.setenv("CORVIN_SENDER_ROLE", role)
+        with pytest.raises(ValueError, match="owner"):
+            agent(action="accounts")
+    monkeypatch.setenv("CORVIN_SENDER_ROLE", "owner")
+    assert len(agent(action="accounts")["accounts"]) == 1
+
+
+def test_a_renumbered_folder_does_not_move_another_mail(mail):
+    client, server, _ = mail
+    uid = server.box.add("INBOX", incoming())
+    account_id = connect(client, server)
+    listed = ok(client.get(f"/mail/accounts/{account_id}/messages"))
+    server.box.validity = 8
+    body = {"folder": "INBOX", "uid": uid, "to": "trash", "validity": listed["validity"]}
+    refused = client.post(f"/mail/accounts/{account_id}/move", json=body)
+    assert refused.status_code == 502 and "renumbered" in refused.text and len(server.box.folders["INBOX"]) == 1
+    ok(client.post(f"/mail/accounts/{account_id}/move", json={**body, "validity": 8}))
+
+
+def test_a_damaged_draft_hides_nothing_and_can_go(mail):
+    client, server, tenant = mail
+    connect(client, server)
+    good, bad = draft_of(client)["draft_id"], draft_of(client)["draft_id"]
+    (tenant / "office" / "mail" / "drafts" / bad / "draft.json").write_text("")
+    listed = {d["draft_id"]: d for d in ok(client.get("/mail/drafts"))["drafts"]}
+    assert set(listed) == {good, bad} and listed[bad]["damaged"]
+    ok(client.delete(f"/mail/drafts/{bad}"))
+    assert [d["draft_id"] for d in ok(client.get("/mail/drafts"))["drafts"]] == [good]
+
+
+def test_an_account_can_be_removed_while_the_plugin_is_off(mail, monkeypatch):
+    client, server, tenant = mail
+    from core.mail import host
+
+    account_id = connect(client, server)
+    draft_of(client)
+    monkeypatch.setattr(host, "enabled", lambda tenant_id: False)
+    ok(client.delete(f"/mail/accounts/{account_id}"))
+    assert json.loads((tenant / "office" / "mail" / "accounts.json").read_text()) == []
+    assert list((tenant / "office" / "mail" / "drafts").iterdir()) == []
+    with pytest.raises(host.MailRefused):
+        host._secret("_default", host._secret_key("MAIL_PW", account_id), "127.0.0.1")
+
+
+def test_an_invitation_without_an_organiser_cannot_replace_an_own_event(mail):
+    client, server, _ = mail
+    account_id = connect(client, server)
+    own = ok(client.post("/mail/calendar/events", json={"title": "Doctor", "start": "2027-01-04T10:00"}))
+    ics = ("BEGIN:VCALENDAR\r\nMETHOD:REQUEST\r\nBEGIN:VEVENT\r\n" f"UID:{own['uid']}\r\nSUMMARY:Replaced\r\n"
+           "DTSTART:20270104T090000Z\r\nATTENDEE:mailto:room1@corp\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n")
+    uid = server.box.add("INBOX", incoming("Invite", ics=ics))
+    for _ in range(2):  # accepted twice, there once
+        ok(client.post(f"/mail/accounts/{account_id}/invite-answer", json={"folder": "INBOX", "uid": uid, "answer": "accept"}))
+    found = ok(client.get("/mail/calendar", params={"start": "2027-01-04", "end": "2027-01-05"}))["events"]
+    assert sorted(e["title"] for e in found) == ["Doctor", "Replaced"]
+
+
+def test_a_bad_organiser_stores_nothing(mail):
+    client, server, _ = mail
+    account_id = connect(client, server)
+    ics = ("BEGIN:VCALENDAR\r\nMETHOD:REQUEST\r\nBEGIN:VEVENT\r\nUID:1\r\nDTSTART:20270104T090000Z\r\n"
+           "ORGANIZER:invalid:nomail\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n")
+    uid = server.box.add("INBOX", incoming("Invite", ics=ics))
+    answer = client.post(f"/mail/accounts/{account_id}/invite-answer", json={"folder": "INBOX", "uid": uid, "answer": "accept"})
+    assert answer.status_code == 400
+    assert ok(client.get("/mail/calendar", params={"start": "2027-01-04", "end": "2027-01-05"}))["events"] == []
+
+
+def test_calendar_address_is_checked_where_the_connection_is_made(mail, monkeypatch):
+    client, server, _ = mail
+    connect(client, server)
+    import socket
+
+    answers = iter(["93.184.216.34", "127.0.0.1"])  # the name answers differently the second time
+    monkeypatch.setattr(socket, "getaddrinfo", lambda host, port, *a, **k: [(2, 1, 6, "", (next(answers), port))])
+    refused = client.post("/mail/calendar/subscriptions", json={"name": "x", "url": "https://rebind.test/x.ics"})
+    assert refused.status_code == 400 and "local network" in refused.text
+    monkeypatch.setattr(socket, "getaddrinfo", lambda host, port, *a, **k: [(10, 1, 6, "", ("64:ff9b::7f00:1", port, 0, 0))])
+    assert client.post("/mail/calendar/subscriptions", json={"name": "x", "url": "https://nat.test/x.ics"}).status_code == 400
+
+
+def test_erasure_ignores_case_and_reaches_subscriptions_and_an_accounts_drafts(mail, monkeypatch):
+    client, server, tenant = mail
+    repo = Path(__file__).resolve().parents[3]
+    monkeypatch.syspath_prepend(str(repo / "corvin_operator" / "bridges" / "shared"))
+    import erasure_handlers
+    from core.mail import host
+
+    monkeypatch.setattr(erasure_handlers, "_tenant_home", lambda tenant_id: tenant)
+    monkeypatch.setattr(host, "_fetch_ics", lambda tenant_id, url: "BEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n")
+    purge = erasure_handlers.OfficeStorageHandler(tenant_id="_default").purge
+    connect(client, server)
+    draft_of(client, to="Carol@Example.test")
+    sub = ok(client.post("/mail/calendar/subscriptions", json={"name": "Team", "url": "https://cal.test/carol%40example.test/x.ics"}))
+    draft_of(client, to="bob@example.test")
+    purge("carol@example.test", "req-1")
+    assert [d["to"] for d in ok(client.get("/mail/drafts"))["drafts"]] == [["bob@example.test"]]
+    assert ok(client.get("/mail/calendar", params={"start": "2027-01-04", "end": "2027-01-05"}))["subscriptions"] == []
+    with pytest.raises(host.MailRefused):
+        host._secret("_default", host._secret_key("CAL_URL", sub["id"]), "cal.test")
+    purge(USER, "req-2")
+    assert ok(client.get("/mail/accounts"))["accounts"] == [] and ok(client.get("/mail/drafts"))["drafts"] == []

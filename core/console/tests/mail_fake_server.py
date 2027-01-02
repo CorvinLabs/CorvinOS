@@ -15,6 +15,7 @@ class Mailbox:
         self.sent: list[tuple[list[str], bytes]] = []  # (envelope recipients, message)
         self.refuse: set[str] = set()
         self.next_uid = 1
+        self.validity = 7
 
     def add(self, folder: str, raw: bytes, flags: tuple = ()) -> int:
         uid, self.next_uid = self.next_uid, self.next_uid + 1
@@ -63,6 +64,7 @@ class _Imap(socketserver.StreamRequestHandler):
                     self.say(f"{tag} NO no such folder")
                     continue
                 self.say(f"* {len(box.folders[folder])} EXISTS")
+                self.say(f"* OK [UIDVALIDITY {box.validity}] numbering")
             elif command == "APPEND":
                 box.add(_unquote(rest.split(" ", 1)[0]), payload, ("\\Seen",))
             elif command == "UID":

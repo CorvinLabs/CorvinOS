@@ -346,7 +346,8 @@ export function InstallFlowModal({ plugin, csrf, open, onOpenChange, onSuccess, 
               </p>
             ) : (
               <p className="text-xs text-muted-foreground" data-testid="install-enable-note">
-                The plugin is turned on as soon as it is installed.
+                The plugin is turned on as soon as it is installed. One that handles personal data, such as Mail &amp;
+                Calendar, stays off until you enable it with your consent.
               </p>
             )}
             <div className="flex justify-end gap-2">

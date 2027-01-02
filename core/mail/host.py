@@ -20,6 +20,7 @@ import sys
 import tempfile
 import threading
 import time
+import unicodedata
 import uuid
 from pathlib import Path
 from typing import Any, Iterator
@@ -33,6 +34,7 @@ _PACKAGE = "corvin_mail_plugin"
 _ID = re.compile(r"[0-9a-f]{12}")
 MAX_ATTACHMENTS_TOTAL = 25 * 1024 * 1024
 MAX_ICS = 5 * 1024 * 1024
+VIEW_SECONDS = 5  # for working out every appearance in one calendar view
 _load_lock = threading.Lock()
 _lock = threading.RLock()
 _subscribed: dict[str, tuple[float, list[dict]]] = {}
@@ -113,6 +115,8 @@ def _write(path: Path, data: Any) -> None:
     fd, tmp = tempfile.mkstemp(dir=path.parent, suffix=".tmp")
     with open(fd, "w", encoding="utf-8") as out:
         json.dump(data, out, ensure_ascii=False, indent=1)
+        out.flush()
+        os.fsync(out.fileno())  # an empty file after a power cut would be a lost draft
     index._replace(tmp, path)
 
 
@@ -236,14 +240,22 @@ def add_account(tenant_id: str, data: dict, password: str, actor: str) -> dict:
 
 
 def remove_account(tenant_id: str, account_id: str, actor: str) -> None:
-    _account(tenant_id, account_id)
+    """Works with the plugin switched off as well: a stored password must always be removable."""
     with _changing(tenant_id):
+        records = _read(root(tenant_id) / "accounts.json", [])
+        if not any(a["account_id"] == account_id for a in records):
+            raise MailNotFound(account_id)
         audit.emit("mail.account_removed", tenant_id=tenant_id, account_id=account_id, added_by=actor)
         _forget_secret(tenant_id, _secret_key("MAIL_PW", account_id))
-        _write(root(tenant_id) / "accounts.json", [a for a in accounts(tenant_id) if a["account_id"] != account_id])
-        for draft in drafts(tenant_id):
-            if draft["account_id"] == account_id:
-                shutil.rmtree(root(tenant_id) / "drafts" / draft["draft_id"], ignore_errors=True)
+        _forget_drafts(tenant_id, account_id)
+        _write(root(tenant_id) / "accounts.json", [a for a in records if a["account_id"] != account_id])
+
+
+def _forget_drafts(tenant_id: str, account_id: str) -> int:
+    gone = [d for d in _stored_drafts(tenant_id) if d.get("account_id") == account_id]
+    for draft in gone:
+        shutil.rmtree(root(tenant_id) / "drafts" / draft["draft_id"], ignore_errors=True)
+    return len(gone)
 
 
 @contextlib.contextmanager
@@ -270,19 +282,19 @@ def messages(tenant_id: str, account_id: str, folder: str = "INBOX", query: str 
     return result
 
 
-def _raw(tenant_id: str, account_id: str, folder: str, uid: int, mark_seen: bool = False) -> bytes:
+def _raw(tenant_id: str, account_id: str, folder: str, uid: int, mark_seen: bool = False, validity: int = 0) -> bytes:
     with _session(tenant_id, account_id) as (transport, client, _, _):
-        raw = transport.fetch(client, folder, uid)
+        raw = transport.fetch(client, folder, uid, validity)
         if mark_seen:
             transport.set_flag(client, folder, uid, "\\Seen", True)
     return raw
 
 
-def message(tenant_id: str, account_id: str, folder: str, uid: int, *, actor: str = "user") -> dict:
+def message(tenant_id: str, account_id: str, folder: str, uid: int, *, actor: str = "user", validity: int = 0) -> dict:
     """A person who opens a message marks it read; the agent leaves it as it was."""
     if actor == "agent":
         audit.emit("mail.agent_read", tenant_id=tenant_id, account_id=account_id, added_by=actor)
-    raw = _raw(tenant_id, account_id, folder, uid, mark_seen=actor == "user")
+    raw = _raw(tenant_id, account_id, folder, uid, mark_seen=actor == "user", validity=validity)
     result = engine(tenant_id, "message").parse(raw)
     if result["invite"]:
         parsed = engine(tenant_id, "ics").parse(result["invite"])
@@ -310,14 +322,14 @@ def save_attachment(tenant_id: str, account_id: str, folder: str, uid: int, numb
     return item
 
 
-def move(tenant_id: str, account_id: str, folder: str, uid: int, to: str, actor: str) -> None:
+def move(tenant_id: str, account_id: str, folder: str, uid: int, to: str, actor: str, validity: int = 0) -> None:
     """``to`` is a role: trash, archive, junk or inbox. Nothing is deleted for good here."""
     with _session(tenant_id, account_id) as (transport, client, _, _):
         target = next((f["id"] for f in transport.folders(client) if f["role"] == to), None)
         if target is None:
             raise MailRefused(f"this account has no {to} folder")
         audit.emit("mail.message_moved", tenant_id=tenant_id, account_id=account_id, added_by=actor)
-        transport.move(client, folder, uid, target)
+        transport.move(client, folder, uid, target, validity)
 
 
 # ── drafts ───────────────────────────────────────────────────────────────────
@@ -345,8 +357,31 @@ def get_draft(tenant_id: str, draft_id: str) -> dict:
 
 def drafts(tenant_id: str) -> list[dict]:
     engine(tenant_id, "accounts")
-    found = [_read(p, None) for p in (root(tenant_id) / "drafts").glob("*/draft.json")]
-    return sorted((_seen(d) for d in found if d), key=lambda d: d["updated_at"], reverse=True)
+    return sorted((_seen(d) for d in _stored_drafts(tenant_id)), key=lambda d: d["updated_at"], reverse=True)
+
+
+def _stored_drafts(tenant_id: str) -> list[dict]:
+    """A draft whose file is damaged is listed as such, so that it hides no other one and can be deleted."""
+    found = []
+    for path in (root(tenant_id) / "drafts").glob("*/draft.json"):
+        try:
+            draft = _read(path, None)
+            if draft is None:
+                continue
+            draft["account_id"], draft["updated_at"], draft["version"]  # noqa: B018
+        except (ValueError, KeyError, TypeError):
+            draft = {"draft_id": path.parent.name, "version": 0, "account_id": "", "to": [], "cc": [], "bcc": [],
+                     "subject": "(damaged draft)", "body": "", "attachments": [], "status": "draft", "updated_at": 0,
+                     "agent_touched": False, "damaged": True}
+        found.append(draft)
+    return found
+
+
+def _is_address(tenant_id: str, value: Any) -> bool:
+    try:
+        return bool(engine(tenant_id, "accounts").address(str(value or "")))
+    except ValueError:
+        return False
 
 
 def _addresses(tenant_id: str, values: Any) -> list[str]:
@@ -373,8 +408,10 @@ def save_draft(tenant_id: str, fields: dict, actor: str, draft_id: str | None = 
                 raise MailRefused("this draft is being sent")
             if base_version is not None and base_version != draft["version"]:
                 raise MailRefused("the draft changed in the meantime; read it again")
-            if actor == "agent" and draft["edited_by_user"] and base_version is None:
-                raise MailRefused("the person edited this draft; pass base_version from get_draft")
+            if actor == "agent" and base_version is None and (draft["edited_by_user"] or draft["created_by"] == "user"):
+                raise MailRefused("the person wrote in this draft; pass base_version from get_draft")
+            if draft["invite"] and fields.get("account_id") not in (None, "", draft["account_id"]):
+                raise MailRefused("an invitation names the account it was made with; make it again from the other account")
         else:
             account_id = fields.get("account_id") or next((a["account_id"] for a in accounts(tenant_id)), None)
             if not account_id:
@@ -396,7 +433,7 @@ def save_draft(tenant_id: str, fields: dict, actor: str, draft_id: str | None = 
             draft["reply"] = fields["reply"]
         if fields.get("invite") is not None:
             draft["invite"] = fields["invite"]
-        draft["agent_touched"] = draft["agent_touched"] or actor == "agent"
+        draft["agent_touched"] = draft["agent_touched"] or actor == "agent" or bool(fields.get("from_agent"))
         draft["edited_by_user"] = draft["edited_by_user"] or (actor == "user" and draft["version"] > 0)
         draft["status"] = "ready" if fields.get("ready") else "draft"
         return _store_draft(tenant_id, draft, actor)
@@ -456,7 +493,8 @@ def reply_draft(tenant_id: str, account_id: str, folder: str, uid: int, mode: st
 
 
 def add_attachment(tenant_id: str, draft_id: str, name: str, data: bytes, actor: str, *, kind: str = "",
-                   inline: bool = False, source: str = "upload") -> dict:
+                   inline: bool = False, source: str = "upload", origin: str = "") -> dict:
+    """``origin``: where the agent took the file from; the person reads it on the release card."""
     name = re.sub(r"[\x00-\x1f/\\]+", "_", name or "").strip(" .")[:120] or "attachment"
     kind = kind or mimetypes.guess_type(name)[0] or "application/octet-stream"
     if inline and kind not in ("image/png", "image/jpeg", "image/gif", "image/webp"):
@@ -471,7 +509,8 @@ def add_attachment(tenant_id: str, draft_id: str, name: str, data: bytes, actor:
         folder.mkdir(exist_ok=True, mode=0o700)
         (folder / ident).write_bytes(data)
         draft["attachments"].append({"id": ident, "name": name, "type": kind, "size": len(data), "inline": inline,
-                                     "source": source, "sha256": hashlib.sha256(data).hexdigest()})
+                                     "source": source, "added_by": actor, "origin": origin[:300],
+                                     "sha256": hashlib.sha256(data).hexdigest()})
         draft["agent_touched"] = draft["agent_touched"] or actor == "agent"
         draft["status"] = "draft"
         return _store_draft(tenant_id, draft, actor)
@@ -487,7 +526,18 @@ def attach_item(tenant_id: str, draft_id: str, item_id: str, actor: str, *, inli
         out, name, kind = service.download(tenant_id, item_id, Path(tmp), fmt or entry["extension"], actor)
         data = Path(out).read_bytes()
     return add_attachment(tenant_id, draft_id, name, data, actor, kind=kind.split(";")[0], inline=inline,
-                          source=item_id)
+                          source=item_id, origin=f"Storage: {entry.get('name') or name}")
+
+
+def draft_file(tenant_id: str, draft_id: str, attachment_id: str) -> tuple[str, bytes]:
+    """An attachment of a draft as it would be sent, for the person to look at."""
+    found = next((a for a in get_draft(tenant_id, draft_id)["attachments"] if a["id"] == attachment_id), None)
+    if found is None:
+        raise MailNotFound(attachment_id)
+    data = (_draft_dir(tenant_id, draft_id) / "files" / found["id"]).read_bytes()
+    if hashlib.sha256(data).hexdigest() != found["sha256"]:
+        raise MailRefused("an attachment changed on disk; remove it and attach it again")
+    return found["name"], data
 
 
 def remove_attachment(tenant_id: str, draft_id: str, attachment_id: str, actor: str) -> dict:
@@ -505,7 +555,8 @@ def remove_attachment(tenant_id: str, draft_id: str, attachment_id: str, actor: 
 def delete_draft(tenant_id: str, draft_id: str, actor: str) -> None:
     with _changing(tenant_id):
         folder = _draft_dir(tenant_id, draft_id)
-        _not_sending(get_draft(tenant_id, draft_id))
+        with contextlib.suppress(json.JSONDecodeError):  # a damaged draft can go as well
+            _not_sending(get_draft(tenant_id, draft_id))
         audit.emit("mail.draft_deleted", tenant_id=tenant_id, draft_id=draft_id, added_by=actor)
         shutil.rmtree(folder)
 
@@ -516,6 +567,17 @@ def _digest(sender: dict, draft: dict) -> str:
                draft["body"], [[a["id"], a["name"], a["type"], a["sha256"], a["inline"]] for a in draft["attachments"]],
                draft["invite"], draft["reply"]]
     return hashlib.sha256(json.dumps(content, sort_keys=True).encode()).hexdigest()
+
+
+_JOINERS = "\u200c\u200d\ufe0e\ufe0f\u00ad"  # part of ordinary writing and of emoji
+
+
+def _invisible(texts: list[str]) -> int:
+    """Characters that are sent but not seen: text hidden in them would leave unnoticed."""
+    return sum(1 for text in texts for c in text
+               if c not in _JOINERS and c not in "\n\t" and (
+                   unicodedata.category(c) in ("Cf", "Co", "Cn", "Cc") or 0xFE00 <= ord(c) <= 0xFE0D
+                   or 0xE0100 <= ord(c) <= 0xE01EF))
 
 
 def release_card(tenant_id: str, draft_id: str) -> dict:
@@ -532,11 +594,15 @@ def release_card(tenant_id: str, draft_id: str) -> dict:
         invite = {"method": draft["invite"]["method"], "events": [
             {"title": e.get("title", ""), "all_day": bool(e.get("all_day")), "start": e.get("start", ""), "end": e.get("end", ""),
              "location": e.get("location", ""), "notes": e.get("notes", ""),
-             "attendees": [a["email"] for a in e.get("attendees", [])]} for e in parsed["events"][:5]]}
+             "repeats": e.get("rrule", ""), "extra_days": len(e.get("rdates", [])),
+             "attendees": [f"{a['name']} <{a['email']}>" if a.get("name") else a["email"] for a in e.get("attendees", [])]}
+            for e in parsed["events"][:5]]}
+    shown = [draft["subject"], draft["body"], *(a["name"] for a in draft["attachments"]),
+             *(str(v) for e in (invite or {"events": []})["events"] for v in (e["title"], e["location"], e["notes"], *e["attendees"]))]
     return {"draft_id": draft_id, "version": draft["version"], "digest": _digest(record, draft),
             "from": record["email"], "recipients": recipients, "subject": draft["subject"], "body": draft["body"],
             "attachments": draft["attachments"], "agent_touched": draft["agent_touched"], "invite": invite,
-            "reply_elsewhere": reply.get("reply_elsewhere", [])}
+            "reply_elsewhere": reply.get("reply_elsewhere", []), "invisible": _invisible(shown)}
 
 
 def send(tenant_id: str, draft_id: str, version: int, digest: str, actor: str = "user") -> dict:
@@ -608,7 +674,7 @@ def send(tenant_id: str, draft_id: str, version: int, digest: str, actor: str = 
 # ── calendar ─────────────────────────────────────────────────────────────────
 
 _EVENT_FIELDS = ("title", "start", "end", "all_day", "location", "notes", "rrule", "attendees", "organizer", "uid",
-                 "calendar_id", "sequence", "exdates", "tz", "recurrence_id")
+                 "calendar_id", "sequence", "exdates", "rdates", "tz", "recurrence_id")
 
 
 def calendar(tenant_id: str) -> dict:
@@ -635,8 +701,9 @@ def _local_zone(ics) -> str:
 
 
 def save_event(tenant_id: str, fields: dict, actor: str, event_id: str | None = None,
-               base_rev: int | None = None) -> dict:
-    """An event the agent creates or changes is a proposal until the person accepts it."""
+               base_rev: int | None = None, *, received: bool = False) -> dict:
+    """An event the agent creates or changes is a proposal until the person accepts it. ``received``: it comes from
+    somebody's invitation."""
     with _changing(tenant_id):
         data = calendar(tenant_id)
         old = None
@@ -652,6 +719,8 @@ def save_event(tenant_id: str, fields: dict, actor: str, event_id: str | None = 
                              "location": "", "notes": "", "rrule": "", "attendees": [], "exdates": [], "sequence": 0,
                              "created_by": actor})
         event.update({k: v for k, v in fields.items() if k in _EVENT_FIELDS and v is not None})
+        if received:
+            event["received"] = True
         event["title"] = " ".join(str(event.get("title") or "").split())[:300]
         if not event["title"] or not event.get("start"):
             raise MailRefused("an event needs a title and a start")
@@ -668,18 +737,24 @@ def save_event(tenant_id: str, fields: dict, actor: str, event_id: str | None = 
         ics = engine(tenant_id, "ics")
         named = ics.zone(event.get("tz", ""))
         event["tz"] = named.key if named else _local_zone(ics)
-        rule = str(event.get("rrule") or "").strip().upper()
-        if rule and not re.fullmatch(r"FREQ=[A-Z0-9=;,+\-]{1,200}", rule):
+        rule = str(event.get("rrule") or "").strip().upper().strip(";")
+        if rule and not (len(rule) <= 300 and re.fullmatch(r"[A-Z\-]+=[A-Z0-9,+\-]+(;[A-Z\-]+=[A-Z0-9,+\-]+)*", rule)
+                         and "FREQ=" in rule):
             raise MailRefused("that repeat rule is not one a calendar understands")
         event["rrule"] = rule
         event["rev"] = (old or {}).get("rev", 0) + 1
         event.setdefault("uid", f"{event['event_id']}@corvinos")
         before = {a["email"].lower(): a for a in (old or {}).get("attendees", [])}
-        event["attendees"] = [a if isinstance(a, dict) else before.get(a.lower(), {"email": a, "name": ""})
+        if actor == "agent" and not received:  # a name travels in the invitation; the agent gives addresses only
+            event["attendees"] = [str(a.get("email", "")) if isinstance(a, dict) else str(a) for a in event["attendees"]]
+        event["attendees"] = [dict(a) if isinstance(a, dict) else before.get(a.lower(), {"email": a, "name": ""})
                               for a in event["attendees"]][:100]
         rules = engine(tenant_id, "accounts")
         for person in event["attendees"]:
             person["email"] = rules.address(person.get("email", ""))
+            person["name"] = " ".join(str(person.get("name") or "").split())[:120]
+        if old and old.get("invited") and any(event.get(k) != old.get(k) for k in _EVENT_FIELDS):
+            event["sequence"] = int(old.get("sequence", 0)) + 1  # the guests' calendars ignore a change without it
         event["status"] = "proposed" if actor == "agent" else "confirmed"
         audit.emit("mail.event_saved", tenant_id=tenant_id, event_id=event["event_id"], added_by=actor)
         data["events"] = [e for e in data["events"] if e["event_id"] != event["event_id"]] + [event]
@@ -702,8 +777,6 @@ def delete_event(tenant_id: str, event_id: str, actor: str) -> None:
 
 def _check_url(tenant_id: str, url: str, local_allowed: bool) -> None:
     """Every address the request goes to, the first one and each redirect."""
-    import ipaddress
-    import socket
     import urllib.parse
 
     parsed = urllib.parse.urlsplit(url)
@@ -715,15 +788,30 @@ def _check_url(tenant_id: str, url: str, local_allowed: bool) -> None:
     if local:
         return
     try:
-        found = {info[4][0].split("%")[0] for info in socket.getaddrinfo(host, parsed.port or 443)}
-    except (OSError, ValueError):
+        _public_addresses(host, parsed.port or 443)
+    except (OSError, ValueError) as exc:
+        if isinstance(exc, MailRefused):
+            raise
         raise MailRefused("the calendar address could not be read") from None
-    if any(not ipaddress.ip_address(address).is_global for address in found):
-        raise MailRefused("a calendar address must not point into this computer or its local network")
+
+
+def _public_addresses(host: str, port: int) -> list[str]:
+    import ipaddress
+    import socket
+
+    found = list(dict.fromkeys(info[4][0].split("%")[0] for info in socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)))
+    for text in found:
+        address = ipaddress.ip_address(text)
+        if address in ipaddress.ip_network("64:ff9b::/96"):  # a translator reaches the IPv4 address inside it
+            address = ipaddress.ip_address(int(address) & 0xFFFFFFFF)
+        if not address.is_global:
+            raise MailRefused("a calendar address must not point into this computer or its local network")
+    return found
 
 
 def _fetch_ics(tenant_id: str, url: str) -> str:
     import http.client
+    import socket
     import urllib.parse
     import urllib.request
 
@@ -734,11 +822,25 @@ def _fetch_ics(tenant_id: str, url: str) -> str:
             _check_url(tenant_id, target, local)
             return super().redirect_request(request, fp, code, message, headers, target)
 
+    class Checked(http.client.HTTPSConnection):
+        """Connects to an address that was checked in the same step: a name cannot change its answer in between."""
+
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            self._create_connection = lambda where, *rest: socket.create_connection(
+                (_public_addresses(*where)[0], where[1]), *rest)
+
+    class Https(urllib.request.HTTPSHandler):
+        def https_open(self, request):
+            return self.do_open(Checked, request, context=self._context)
+
     _check_url(tenant_id, url, local)
     request = urllib.request.Request(url, headers={"User-Agent": "CorvinOS calendar"})
     try:
-        with urllib.request.build_opener(Redirects).open(request, timeout=20) as answer:
+        with urllib.request.build_opener(urllib.request.ProxyHandler({}), Redirects, Https).open(request, timeout=20) as answer:
             raw = answer.read(MAX_ICS + 1)
+    except MailRefused:
+        raise
     except (OSError, ValueError, http.client.HTTPException):
         raise MailRefused("the calendar address could not be read") from None
     if len(raw) > MAX_ICS or b"BEGIN:VCALENDAR" not in raw[:2000]:
@@ -793,11 +895,22 @@ def events(tenant_id: str, first: str, last: str) -> dict:
     out: list[dict] = []
     problems: list[str] = []
 
+    spent = 0.0
+
     def add(event: dict, extra: dict) -> None:
+        nonlocal spent
+        if spent > VIEW_SECONDS:
+            return
+        began = time.monotonic()
         try:  # one odd event never takes the calendar down
+            if ics.unreadable_rule(event):
+                problems.append(f"{str(event.get('title', 'An event'))[:60]} repeats by a rule that is not supported; only its first day is shown")
             out.extend({**seen, **extra} for seen in ics.occurrences(event, start, end))
         except Exception:  # noqa: BLE001
             problems.append(f"{str(event.get('title', 'An event'))[:60]} cannot be shown")
+        spent += time.monotonic() - began
+        if spent > VIEW_SECONDS:
+            problems.insert(0, "A calendar takes too long to work out; some events are missing")
 
     for event in data["events"]:
         # An editor changes the series, so every appearance carries where the series starts.
@@ -859,7 +972,13 @@ def invite_draft(tenant_id: str, event_id: str, account_id: str | None, actor: s
     organizer = {"email": record["email"], "name": record["name"]}
     text = engine(tenant_id, "ics").build([{**event, "organizer": organizer}], "REQUEST")
     when = event["start"][:16].replace("T", " ")
-    return save_draft(tenant_id, {"account_id": record["account_id"], "to": [a["email"] for a in event["attendees"]],
+    with _changing(tenant_id):
+        data = calendar(tenant_id)
+        for stored in data["events"]:
+            if stored["event_id"] == event_id:
+                stored["invited"] = True
+        _write(root(tenant_id) / "calendar.json", data)
+    return save_draft(tenant_id, {"account_id": record["account_id"], "from_agent": event.get("created_by") == "agent", "to": [a["email"] for a in event["attendees"]],
                                   "subject": f"Invitation: {event['title']} ({when})",
                                   "body": f"{event['title']}\n{when}\n{event['location']}\n\n{event['notes']}".strip(),
                                   "invite": {"ics": text, "method": "REQUEST"}}, actor)
@@ -878,13 +997,17 @@ def answer_invite(tenant_id: str, account_id: str, folder: str, uid: int, answer
         raise MailRefused("this mail cancels or answers an event; there is nothing to accept")
     event = invite["events"][0]
     record = _account(tenant_id, account_id)
+    organizer = _addresses(tenant_id, [(event.get("organizer") or {}).get("email")
+                                       or next((p["email"] for p in original["from"]), "")])[0]  # before anything is stored
+    event["attendees"] = [a for a in event.get("attendees", []) if _is_address(tenant_id, a.get("email"))]  # rooms, groups
     saved = None
     if answer != "decline":
         def organiser(e: dict) -> str:
             return str((e.get("organizer") or {}).get("email") or "").lower()
 
         # Whoever was invited knows the UID: it only replaces an event of the same organiser, never a newer one.
-        mine = [e for e in calendar(tenant_id)["events"] if e["uid"] == event["uid"] and organiser(e) == organiser(event)]
+        mine = [e for e in calendar(tenant_id)["events"] if e["uid"] == event["uid"]
+                and organiser(e) == organiser(event) and (organiser(e) or e.get("received"))]
         moved = event.get("recurrence_id")
         existing = next((e for e in mine if e.get("recurrence_id") == moved), None)
         if existing and existing.get("sequence", 0) > event.get("sequence", 0):
@@ -892,12 +1015,11 @@ def answer_invite(tenant_id: str, account_id: str, folder: str, uid: int, answer
         series = next((e for e in mine if not e.get("recurrence_id") and e.get("rrule")), None)
         if moved and series:  # take that one day out of the series; the series itself stays as it is
             save_event(tenant_id, {"exdates": sorted({*series.get("exdates", []), moved})}, actor, series["event_id"])
-        fields = {"location": "", "notes": "", "rrule": "", "attendees": [], "all_day": False, "end": ""}
+        fields = {"location": "", "notes": "", "rrule": "", "rdates": [], "attendees": [], "all_day": False, "end": ""}
         fields.update({k: event[k] for k in _EVENT_FIELDS if k in event})
         fields["exdates"] = sorted({*event.get("exdates", []), *((existing or {}).get("exdates", []))})
-        saved = save_event(tenant_id, fields, actor, existing["event_id"] if existing else None)
+        saved = save_event(tenant_id, fields, actor, existing["event_id"] if existing else None, received=True)
     reply = {**event, "attendees": [{"email": record["email"], "name": record["name"], "status": status}]}
-    organizer = (event.get("organizer") or {}).get("email") or original["from"][0]["email"]
     draft = save_draft(tenant_id, {
         "account_id": account_id, "to": [organizer],
         "subject": f"{status.title()}: {event.get('title', '')}",

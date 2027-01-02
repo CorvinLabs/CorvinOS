@@ -1,6 +1,7 @@
-# Office suite: one storage, four apps
+# Office suite: Documents, Sheets, Slides, Paint, Mail & Calendar
 
-Documents, Sheets, Slides and Paint share one storage per tenant. Design: Corvin-Knowledge NOTE-0040.
+Documents, Sheets, Slides and Paint share one storage per tenant; Mail & Calendar attaches from it and saves into it.
+All five are installed with CorvinOS (`default_plugins.yaml`, `required: true`). Design: Corvin-Knowledge NOTE-0040.
 
 ## Where files live
 
@@ -74,13 +75,23 @@ mirrored. Design: Corvin-Knowledge NOTE-0041.
 
 - **Sending:** only `POST /mail/drafts/{id}/send` (session + CSRF + draft version + the `digest` of the release
   card, which covers sender, recipients, subject, text, attachments and invitation). The SMTP envelope is exactly
-  the recipient list of the card. A connection that breaks while sending leaves the draft marked `interrupted`.
+  the recipient list of the card. The card links every file, names those the agent added with their origin, shows
+  the repeat rule and the guests' names of an invitation and counts invisible characters. A connection that breaks while sending leaves the draft marked `interrupted`.
 - **Server settings** travel with the password in the vault; a changed `accounts.json` cannot redirect it.
   `office/mail/` itself is not yet a path-gate protected tree. The agent
-  tool has no send action. This does not stop a program the worker writes and runs as the same OS user.
+  tool has no send action, attaches files of its own chat only (not by path from `office/` or another chat) and, on a
+  messenger, works only in the owner's private chat (`CORVIN_SENDER_ROLE`). `path_gate` refuses shell calls
+  of the worker to `/v1/console/mail/*`. **Limit:** none of this stops a program the worker writes and runs as the same
+  OS user: `auth/local-login` gives any local process a session. That needs OS-level isolation of the worker.
 - **Mail text is third-party data:** handed to the model with a notice; HTML is converted to text server-side;
-  attachments are only ever downloaded.
-- **Calendar:** what the agent creates is `proposed` until the person accepts it.
+  attachments are only ever downloaded. Headers are cut at 8 KB (addresses 64 KB), a mail inside a mail is one
+  attachment, and a structure built to exhaust the reader is not taken apart. A message number is only used with the
+  folder numbering (UIDVALIDITY) it was listed with.
+- **Calendar:** what the agent creates is `proposed` until the person accepts it. An invitation replaces only an event
+  that came from the same organiser. A repeat rule with unsupported parts (BYWEEKNO, BYYEARDAY, BYHOUR ...) shows its
+  first day and a notice, never wrong days.
+- **Erasure:** drafts (any spelling), events, subscriptions with their address, and an account that is the subject's
+  with its password and drafts.
 - **Consent:** `pii_risk: high`, so the plugin is installed with CorvinOS but never auto-enabled.
 - **Audit:** `mail.*` events carry ids and counts, never addresses, subjects or text.
 - **Not supported:** OAuth (Microsoft 365, Outlook.com), CalDAV, push, rules, scheduled sending.
@@ -92,4 +103,4 @@ mirrored. Design: Corvin-Knowledge NOTE-0041.
 
 `core/console/tests/test_office_e2e.py` (every route, across the apps, and the agent tools), `test_office_review_2026_12_29.py`,
 `web-next/tests/unit/office-pages.test.tsx`,
-`web-next/tests/e2e-fresh/office-suite.spec.ts` (browser, fresh install, all four apps and the storage).
+`web-next/tests/e2e-fresh/office-suite.spec.ts` (browser, fresh install, the storage apps and the storage).

@@ -20,15 +20,15 @@ export interface Message {
   date: string | null; text: string; attachments: { index: number; name: string; type: string; size: number }[];
   invite: { method: string; events: CalendarEvent[] } | null;
 }
-export interface Attachment { id: string; name: string; type: string; size: number; inline: boolean }
+export interface Attachment { id: string; name: string; type: string; size: number; inline: boolean; added_by?: string; origin?: string }
 export interface Draft {
   draft_id: string; version: number; account_id: string; to: string[]; cc: string[]; bcc: string[]; subject: string;
   body: string; attachments: Attachment[]; agent_touched: boolean; status: "draft" | "ready" | "sending";
-  updated_at: number; interrupted?: boolean;
+  updated_at: number; interrupted?: boolean; damaged?: boolean; invite?: unknown;
 }
 export interface ReleaseCard {
-  draft_id: string; version: number; digest: string; from: string; subject: string; body: string; reply_elsewhere: string[]; agent_touched: boolean;
-  invite: { method: string; events: { title: string; all_day: boolean; start: string; end: string; location: string; notes: string; attendees: string[] }[] } | null;
+  draft_id: string; version: number; digest: string; from: string; subject: string; body: string; reply_elsewhere: string[]; agent_touched: boolean; invisible: number;
+  invite: { method: string; events: { title: string; all_day: boolean; start: string; end: string; location: string; notes: string; attendees: string[]; repeats: string; extra_days: number }[] } | null;
   recipients: { email: string; field: "to" | "cc" | "bcc"; new: boolean }[]; attachments: Attachment[];
 }
 export interface CalendarData {
@@ -51,15 +51,16 @@ export const addAccount = (body: Record<string, unknown>, csrf: string) => send<
 export const removeAccount = (id: string, csrf: string) => send(acc(id), csrf, undefined, "DELETE");
 export const folders = (id: string) => get<{ folders: Folder[] }>(`${acc(id)}/folders`);
 export const messages = (id: string, folder: string, q: string, limit: number) =>
-  get<{ total: number; items: Summary[] }>(`${acc(id)}/messages?folder=${enc(folder)}&q=${enc(q)}&limit=${limit}`);
-export const message = (id: string, folder: string, uid: number) =>
-  get<Message>(`${acc(id)}/message?folder=${enc(folder)}&uid=${uid}`);
+  get<{ total: number; validity?: number; items: Summary[] }>(`${acc(id)}/messages?folder=${enc(folder)}&q=${enc(q)}&limit=${limit}`);
+/** `validity`: the numbering the list was read with; a server may renumber a folder. */
+export const message = (id: string, folder: string, uid: number, validity = 0) =>
+  get<Message>(`${acc(id)}/message?folder=${enc(folder)}&uid=${uid}&validity=${validity}`);
 export const attachmentUrl = (id: string, folder: string, uid: number, n: number) =>
   `${BASE}${acc(id)}/attachment?folder=${enc(folder)}&uid=${uid}&number=${n}`;
 export const saveAttachment = (id: string, folder: string, uid: number, number: number, csrf: string) =>
   send<{ id: string; name: string }>(`${acc(id)}/save-attachment`, csrf, { folder, uid, number });
-export const move = (id: string, folder: string, uid: number, to: string, csrf: string) =>
-  send(`${acc(id)}/move`, csrf, { folder, uid, to });
+export const move = (id: string, folder: string, uid: number, to: string, validity: number, csrf: string) =>
+  send(`${acc(id)}/move`, csrf, { folder, uid, to, validity });
 export const reply = (id: string, folder: string, uid: number, mode: string, csrf: string) =>
   send<Draft>(`${acc(id)}/reply`, csrf, { folder, uid, mode });
 export const answerInvite = (id: string, folder: string, uid: number, answer: string, csrf: string) =>
@@ -73,6 +74,7 @@ export const changeDraft = (id: string, body: Record<string, unknown>, csrf: str
 export const deleteDraft = (id: string, csrf: string) => send(`/mail/drafts/${enc(id)}`, csrf, undefined, "DELETE");
 export const attachItem = (id: string, item_id: string, inline: boolean, csrf: string) =>
   send<Draft>(`/mail/drafts/${enc(id)}/attach`, csrf, { item_id, inline });
+export const draftFileUrl = (id: string, attachment: string) => `${BASE}/mail/drafts/${enc(id)}/attachments/${enc(attachment)}`;
 export const detach = (id: string, attachment: string, csrf: string) =>
   send<Draft>(`/mail/drafts/${enc(id)}/attachments/${enc(attachment)}`, csrf, undefined, "DELETE");
 export const releaseCard = (id: string) => get<ReleaseCard>(`/mail/drafts/${enc(id)}/release`);

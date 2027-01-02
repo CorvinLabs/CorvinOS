@@ -5159,6 +5159,13 @@ _MCP_SERVER_SELF_START_RE = re.compile(
     r"(?:^|[\s/=])(?:python[0-9.]*|pypy[0-9.]*|py|uv|uvx)(?:\s|$)[^;&|\n\r]*?"
     r"(?:-m\s*skill_forge\.mcp_server\b|skill_forge[/\\]*mcp_server\.py\b"
     r"|forge\.py\s+mcp\b|-m\s*forge\s+mcp\b)")
+# The mail routes of the console belong to the person: a worker that calls them from its shell would release a mail
+# nobody looked at. Like every rule here it stops the naive call, not a program written to get around it.
+_MAIL_ROUTE_RE = re.compile(r"/mail/(?:drafts|accounts|calendar)\b")
+_WEB_CALL_RE = re.compile(r"(?i)\b(?:curl|wget|https?|xh|ncat?|socat|telnet|invoke-webrequest|invoke-restmethod|iwr|irm)(?:\.exe)?\s")
+_MAIL_ROUTE_HINT = (
+    "path_gate: the mail and calendar routes of the console are for the person. Use the tool assistant.mail: it reads, "
+    "drafts and proposes; the person checks and sends in the Mail panel.")
 _MCP_SERVER_SELF_START_HINT = (
     "path_gate: a worker may not start the skill-forge / forge MCP server itself - its "
     "caller persona would be whatever this command sets (attribution, not identity). "
@@ -5292,6 +5299,9 @@ def _check_unguarded(payload: dict) -> tuple[bool, str]:
             return True, ""
         if _MCP_SERVER_SELF_START_RE.search(re.sub(r"[\"'\\]", "", cmd)):
             return False, _MCP_SERVER_SELF_START_HINT  # RL-5
+        _plain = re.sub(r"[\"'\\]", "", cmd)
+        if _MAIL_ROUTE_RE.search(_plain) and _WEB_CALL_RE.search(_plain):
+            return False, _MAIL_ROUTE_HINT
         if tool == "PowerShell":
             _ps_t = _powershell_deny(cmd)
             if _ps_t:

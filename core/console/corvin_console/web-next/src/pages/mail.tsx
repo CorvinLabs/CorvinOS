@@ -123,8 +123,9 @@ export function MailPage() {
     queryKey: ["mail", "messages", id, folder, query, limit], queryFn: () => api.messages(id, folder, query, limit),
     enabled: !!id && tab === "mail", refetchInterval: 60_000, retry: false,
   });
+  const validity = list.data?.validity ?? 0;
   const open = useQuery({
-    queryKey: ["mail", "message", id, folder, uid], queryFn: () => api.message(id, folder, uid!),
+    queryKey: ["mail", "message", id, folder, uid], queryFn: () => api.message(id, folder, uid!, validity),
     enabled: !!id && uid !== null, retry: false, staleTime: 60_000,
   });
   const drafts = useQuery({ queryKey: ["mail", "drafts"], queryFn: api.drafts, refetchInterval: 4000, enabled: setup.isSuccess, retry: false });
@@ -151,10 +152,12 @@ export function MailPage() {
       .finally(() => setPending(false));
   };
   const answer = (mode: "reply" | "reply_all" | "forward") => openDraft(() => api.reply(id, folder, uid!, mode, csrf));
-  const moveTo = (to: string) => api.move(id, folder, uid!, to, csrf).then(() => {
+  const moveTo = (to: string) => api.move(id, folder, uid!, to, validity, csrf).then(() => {
     setUid(null);
     void qc.invalidateQueries({ queryKey: ["mail", "messages"] });
   }, fail);
+  const dropDamaged = (d: api.Draft) => void askConfirm("This draft cannot be read. Delete it?", { ok: "Delete" })
+    .then((yes) => { if (yes) api.deleteDraft(d.draft_id, csrf).then(() => void drafts.refetch(), fail); });
   const message = open.data;
   const listError = setup.error ?? folders.error ?? list.error ?? open.error;
 
@@ -214,8 +217,8 @@ export function MailPage() {
                     </button>
                   ))}
                   {!!drafts.data?.drafts.length && <h2 className="mt-3 px-2 text-[11px] font-semibold uppercase text-muted-foreground">Drafts</h2>}
-                  {(drafts.data?.drafts ?? []).slice(0, 12).map((d) => (
-                    <button key={d.draft_id} onClick={() => setDraftId(d.draft_id)} className={cn("flex items-center gap-1 rounded px-2 py-1 text-left text-xs", draftId === d.draft_id ? "bg-accent/20 text-accent" : "hover:bg-muted")}>
+                  {(drafts.data?.drafts ?? []).map((d) => (
+                    <button key={d.draft_id} onClick={() => (d.damaged ? dropDamaged(d) : setDraftId(d.draft_id))} className={cn("flex items-center gap-1 rounded px-2 py-1 text-left text-xs", draftId === d.draft_id ? "bg-accent/20 text-accent" : "hover:bg-muted")}>
                       {d.agent_touched && <Sparkles className="h-3 w-3 shrink-0 text-accent" />}
                       <span className="truncate">{d.subject || "(no subject)"}</span>
                       {d.status === "ready" && <span className="ml-auto shrink-0 rounded bg-accent/20 px-1 text-[10px]">ready</span>}
