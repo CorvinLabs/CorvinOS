@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable
 
 from .code_exec import code_available
+from .fetch import allowed_hosts, url_host
 from .node_types import NODE_TYPES, deliver_text
 from .node_resources import new_trial_root
 from .readiness import _shims
@@ -26,6 +27,8 @@ from .validator import WorkflowInvalid, _selectors_of, validate
 MAX_ROUNDS = 5
 DEFAULT_ROUNDS = 4
 SAMPLE_ITEMS = 3
+FETCH_SAMPLE = 10  # requests are cheap, and a calculation needs more than three rows to be judged
+_HOST_BLOCKED = "the operator has not allowed the host "
 _OUTPUT_CHARS = 6000
 _CHANNEL_WORDS = {"email": ("email", "e-mail", "mail"), "whatsapp": ("whatsapp",), "telegram": ("telegram",),
                   "discord": ("discord",), "slack": ("slack",)}
@@ -83,7 +86,8 @@ class DecodeResult:
 # ── stage 1: static feasibility ─────────────────────────────────────────────
 
 
-def static_findings(yaml_text: str, request: str, *, connectors: list[str], datasources: list[str]) -> list[Finding]:
+def static_findings(yaml_text: str, request: str, *, connectors: list[str], datasources: list[str],
+                    tenant_id: str = "_default") -> list[Finding]:
     """What can be known without running anything. ``request`` is the operator's own words only."""
     try:
         doc = WorkflowDoc.from_dict(_parse_yaml(yaml_text))
@@ -94,6 +98,7 @@ def static_findings(yaml_text: str, request: str, *, connectors: list[str], data
         return [Finding("static", "", f"the YAML does not parse ({type(e).__name__})")]
     out: list[Finding] = []
     words = request.lower()
+    allowed = set(allowed_hosts(tenant_id))
     for n in doc.graph:
         nid, kind = n["id"], n.get("type", "agent")
         if kind == "code" and not code_available():
@@ -107,6 +112,8 @@ def static_findings(yaml_text: str, request: str, *, connectors: list[str], data
         for tool in n.get("tools") or []:
             if tool not in connectors:
                 out.append(Finding("static", nid, f"needs the connector {tool!r}, which is not connected"))
+        if kind == "fetch" and url_host(n["url"]) not in allowed:
+            out.append(Finding("static", nid, _HOST_BLOCKED + url_host(n["url"])))
         if "data" in (n.get("resources") or []) and not datasources:
             out.append(Finding("static", nid, "reads a registered data source, but none is registered"))
     return out
@@ -127,6 +134,17 @@ def _unproven(graph: list[dict[str, Any]]) -> list[str]:
                 blocked.add(n["id"])
                 changed = True
     return [n["id"] for n in graph if n["id"] in blocked]
+
+
+def _sampled_fetch(*, node, engine, state, inputs, audit):
+    from .code_exec import _resolve_selector
+
+    if isinstance(node.get("items_from"), str):
+        items = _resolve_selector(node["items_from"], state=state, inputs=inputs)
+        if isinstance(items, list) and len(items) > FETCH_SAMPLE:
+            inputs = {**inputs, "__sample__": items[:FETCH_SAMPLE]}
+            node = {**node, "items_from": "__sample__"}
+    return NODE_TYPES["fetch"]["execute"](node=node, engine=engine, state=state, inputs=inputs, audit=audit)
 
 
 def _sampled_fan_out(*, node, engine, state, inputs, audit):
@@ -157,7 +175,7 @@ def trial_run(yaml_text: str, engine: Any, tenant_id: str, cancel: Any) -> tuple
     if not kept:
         return [], {}, unproven
     data["orchestration"]["graph"] = kept
-    shims = {**_shims({}), "fan_out": _sampled_fan_out, "deliver": _checked_deliver}
+    shims = {**_shims({}), "fan_out": _sampled_fan_out, "deliver": _checked_deliver, "fetch": _sampled_fetch}
     shims.pop("peer_agent")
     root = None
     if hasattr(engine, "trial_root") and any("forge" in (n.get("resources") or []) for n in kept):
@@ -331,7 +349,8 @@ def decode(
     for number in range(1, limit + 1):
         if cancel.is_set():
             raise DecodeCancelled("stopped")
-        m = Measurement(static_findings(yaml_text, request, connectors=connectors or [], datasources=datasources or []))
+        m = Measurement(static_findings(yaml_text, request, connectors=connectors or [], datasources=datasources or [],
+                                        tenant_id=tenant_id))
         if not m.findings:
             progress(f"Round {number}: trial run")
             m.stage = "trial"
@@ -353,6 +372,10 @@ def decode(
             break
         if stalled >= 2 and m.stage != "review":  # the reviewers' count is noisy; the round limit bounds them
             reason = "two repairs in a row did not reduce the defects"
+            break
+        hosts = sorted({f.problem[len(_HOST_BLOCKED):] for f in m.findings if f.problem.startswith(_HOST_BLOCKED)})
+        if hosts:  # only the operator can change this: no repair, no further round
+            reason = f"allow web access to {', '.join(hosts)} (Ready tab), then verify again"
             break
         if number == limit:
             reason = f"defects are left after {limit} round(s)"

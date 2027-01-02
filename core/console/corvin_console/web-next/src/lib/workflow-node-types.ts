@@ -20,6 +20,7 @@ export const SUPPORTED_NODE_TYPES = [
   "ask_human",
   "approval",
   "peer_agent",
+  "fetch",
 ] as const;
 
 export type NodeTypeId = (typeof SUPPORTED_NODE_TYPES)[number];
@@ -146,6 +147,13 @@ export function fieldsFor(spec: Record<string, unknown>): FieldSpec[] {
         { path: "agent_id", label: "peer agent", kind: "peer", required: true },
         { path: "instruction", label: "instruction", kind: "textarea", required: true, hint: "sent to the peer agent; it leaves this installation" },
         { path: "timeout_s", label: "timeout_s", kind: "number", hint: "optional, 1-900 seconds, default 300" },
+      ];
+    case "fetch":
+      return [
+        { path: "url", label: "url", kind: "text", required: true, hint: "https://host/path, placeholders {item} and {input.name}" },
+        { path: "items_from", label: "items_from", kind: "text", hint: "a list: one request per entry" },
+        { path: "format", label: "format", kind: "select", options: ["json", "text"] as const },
+        { path: "select", label: "select", kind: "pairs", hint: "json only, one 'field=path.in.answer' per line" },
       ];
     default:
       return [];
@@ -382,6 +390,12 @@ export const NODE_PALETTE: readonly PaletteEntry[] = [
       agent_id: peer?.agent_id ?? "",
       instruction: "Describe what the peer agent should do.",
     }),
+  },
+  {
+    type: "fetch",
+    label: "Fetch",
+    emoji: "🌐",
+    create: (id) => ({ id, type: "fetch", depends_on: [], url: "https://en.wikipedia.org/wiki/Main_Page", format: "text" }),
   },
 ];
 

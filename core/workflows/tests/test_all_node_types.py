@@ -94,7 +94,7 @@ def test_example_uses_every_registered_node_type(_doc):
     used = {n["type"] for n in doc.graph}
     # peer_agent sends to another installation: it is not part of an example that tests run end to end
     # (it needs a paired peer). Its own suites: test_peer_agent_node.py and tests/federation/.
-    expected = set(NODE_TYPES) - {"peer_agent"}
+    expected = set(NODE_TYPES) - {"peer_agent", "fetch"}  # fetch needs the network: test_fetch_step.py
     assert used == expected, f"missing: {sorted(expected - used)}"
     assert {n["mode"] for n in doc.graph if n["type"] == "route"} == {"condition", "classify"}
 
@@ -294,7 +294,7 @@ def test_example_plus_peer_agent_runs_through_pause_and_resume_sending_exactly_o
     p.write_text(_y.safe_dump(data, sort_keys=False), encoding="utf-8")
     doc = load_workflow(p)
     validate(doc)
-    assert {n["type"] for n in doc.graph} == set(NODE_TYPES)  # every registered type, peer_agent included
+    assert {n["type"] for n in doc.graph} == set(NODE_TYPES) - {"fetch"}  # every registered type but fetch, peer_agent included
 
     eng = _stub()
     run = DAGRunner(doc, engine=eng, console_run=True, tenant_id="_default").run({})

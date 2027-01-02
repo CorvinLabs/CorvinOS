@@ -70,7 +70,7 @@ def check_graph(graph: list[dict[str, Any]]) -> str | None:
             RESOURCES.get(r, ("", (), False, ""))[2] for r in _names(node, "resources"))
 
     for n in graph:
-        if "web" not in _names(n, "resources"):
+        if "web" not in _names(n, "resources") and n.get("type") != "fetch":
             continue
         seen: set[str] = set()
         stack = [n.get("id")]

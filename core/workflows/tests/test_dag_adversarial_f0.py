@@ -498,13 +498,13 @@ def test_adr_0771_worker_model_selector_is_still_not_built__negative_control():
 
 
 def test_every_node_type_the_planner_prompt_does_not_name_is_still_accepted_by_the_validator__finding_h_pl_2():
-    """FINDING H-PL-2: the design-chat prompt offers 7 node types; the validator accepts all 11. A planner
+    """FINDING H-PL-2: the design-chat prompt offers 8 node types; the validator accepts all 11. A planner
     (or an injected task) can therefore produce a `code`, `peer_agent`, `route` or `answer` node. The
     containment tests (jail, design-time no-side-effect) are what carry that risk today."""
     src = (_REPO / "core/console/corvin_console/routes/workflows.py").read_text(encoding="utf-8")
     prompt = src.split('_AWP_YAML_PROMPT = """', 1)[1].split('"""', 1)[0]
     offered = set(re.search(r"Only these node types: ([a-z_ |]+)", prompt).group(1).replace(" ", "").split("|"))
-    assert offered == {"agent", "fan_out", "delegation_loop", "deliver", "approval", "code", "merge"}
+    assert offered == {"agent", "fan_out", "delegation_loop", "deliver", "approval", "code", "merge", "fetch"}
     assert set(NODE_TYPES) - offered == {"route", "answer", "ask_human", "peer_agent"}
     assert "model:" not in prompt, "H-PL-2: the planner prompt does not know the node `model:` field"
 

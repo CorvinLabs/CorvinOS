@@ -66,6 +66,24 @@ null or empty text) fails the step. Rule **R13** refuses a selector into a field
 object as JSON; a delegation loop's result, never its protocol). Nothing to send, or no chat to send to, fails the step. Only a run started
 in the console completes with `delivered: false` and shows the text, because the operator is its reader.
 
+## The `fetch` step (`fetch.py`)
+
+Reads public web data without a model: `url` (https, host written out, placeholders `{item}` / `{input.name}`),
+optional `items_from` (one request per entry, up to 600, six at a time), `format: json|text`, `select` (dotted paths
+kept from a JSON answer). A single fetch returns the selected fields or `data` / `text`; a batch returns `rows`,
+`count`, `failed`. More than 20 % failed requests fail the step. No model, no cookies, no credentials.
+
+- **Deny by default.** Only hosts on the tenant's allowlist (`global/workflows/fetch_hosts.json`, changed only by
+  `PUT /v1/console/workflow-fetch-hosts` - in the editor: Ready → Web access - each change audited). The L35 egress
+  policy is asked too, so `forbidden_hosts` always wins.
+- Every resolved address must be public (NAT64 is judged by the address inside); the connection is pinned to it; each
+  redirect is judged like a new request. 60 s per request, 10 minutes per step, 3 MB per answer, 40 MB per step.
+- **R12:** like `web`, it may not follow private data. Workflow inputs and a human's reply are not covered; in a run
+  started from a chat they may carry that person's data to an allowed host.
+- A model prompt gets an excerpt of fetched data (`_fit_state`); code steps read all of it.
+- A trial run (Verify) really reads, ten entries of a list. A host that is not allowed ends the verification with that
+  reason. The synthetic check requests nothing.
+
 ## Verify: trial run, reviewers, repairs (`decoder.py`)
 
 `POST /v1/console/workflows/{wid}/verify` (also `GET` for progress and `POST …/verify/cancel`; the Ready tab) runs up to

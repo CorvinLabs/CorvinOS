@@ -31,6 +31,7 @@ import os
 import re
 from typing import Any, Callable
 
+from .fetch import execute_fetch, validate_fetch
 from .node_resources import spec_of
 
 # Forward references — runner imports node_types, node_types imports nothing.
@@ -1367,6 +1368,7 @@ NODE_TYPES: dict[str, dict[str, Any]] = {
     "ask_human": {"validate": _validate_ask_human, "execute": _execute_ask_human},
     "approval": {"validate": _validate_approval, "execute": _execute_approval},
     "peer_agent": {"validate": _validate_peer_agent, "execute": _execute_peer_agent},
+    "fetch": {"validate": validate_fetch, "execute": execute_fetch},
 }
 
 
@@ -1405,7 +1407,7 @@ def validate_common_fields(node: dict[str, Any]) -> None:
                          f"route in mode classify do); remove 'model'")
 
 
-_ENGINE_FREE_TYPES = frozenset({"code", "merge", "answer", "ask_human", "approval", "deliver", "peer_agent"})
+_ENGINE_FREE_TYPES = frozenset({"code", "merge", "answer", "ask_human", "approval", "deliver", "peer_agent", "fetch"})
 
 
 def node_requires_engine(node: dict[str, Any]) -> bool:

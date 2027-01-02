@@ -115,6 +115,12 @@ def _run(job: dict[str, Any], tenant_id: str, wid: str, yaml_text: str) -> str:
     for n in graph:
         if n["type"] == "route" and (result.outputs.get(n["id"]) or {}).get("mode") == "classify":
             replies[n["id"]] = {"class": result.outputs[n["id"]].get("case")}
+    for n in graph:
+        out = result.outputs.get(n["id"])
+        if n["type"] == "fetch" and isinstance(out, dict):
+            small = {k: (v[:3] if isinstance(v, list) else v[:2000] if isinstance(v, str) else v) for k, v in out.items()}
+            if len(json.dumps(small, default=str)) <= 8000:
+                replies[n["id"]] = small
     case = json.loads(json.dumps({
         "stub_responses": replies,
         "expect": {"state": "complete", "nodes_reached": sorted(result.outputs)}}, default=str))

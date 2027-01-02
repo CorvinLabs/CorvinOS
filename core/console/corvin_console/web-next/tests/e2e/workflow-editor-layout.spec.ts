@@ -257,3 +257,37 @@ test("Verify follows the check, shows what was proven and offers the repaired dr
   await page.getByTestId("verify-use-proposal").click();
   await expect.poll(async () => (await (await page.request.get(`${API}/workflows/${wid}`)).json()).yaml).toContain("really ok?");
 });
+
+test("a fetch step needs its host allowed: asked for in Ready, allowed with one click, removable", async ({ page }) => {
+  const h = await headers(page.request);
+  const yaml = `awp: "1.0.0"
+workflow:
+  name: qa_fetch
+  description: fetch e2e
+orchestration:
+  engine: dag
+  graph:
+    - id: page
+      type: fetch
+      depends_on: []
+      url: "https://allow-me.example.org/data"
+      format: text
+`;
+  await page.request.put(`${API}/workflow-fetch-hosts`, { headers: h, data: { hosts: [] } });
+  const put = await page.request.put(`${API}/workflows/${wid}/yaml`, { headers: h, data: { yaml } });
+  expect(put.status(), await put.text()).toBe(200);
+  await openEditor(page);
+  await page.getByRole("button", { name: "Test", exact: true }).click();
+  await side(page, "output").click();
+  await expect(page.getByTestId("run-outputs")).toContainText("is not allowed", { timeout: 20_000 });
+
+  await side(page, "ready").click();
+  await expect(page.getByTestId("fetch-hosts-panel")).toContainText("allow-me.example.org is not allowed yet");
+  await page.getByRole("button", { name: "Allow allow-me.example.org" }).click();
+  await expect(page.getByTestId("fetch-hosts-panel")).not.toContainText("not allowed yet");
+  expect((await (await page.request.get(`${API}/workflow-fetch-hosts`)).json()).hosts).toEqual(["allow-me.example.org"]);
+  await page.getByRole("button", { name: "Remove allow-me.example.org" }).click();
+  await expect(page.getByTestId("fetch-hosts-panel")).toContainText("not allowed yet");
+  expect((await page.request.put(`${API}/workflow-fetch-hosts`, { headers: h, data: { hosts: ["127.0.0.1"] } })).status()).toBe(400);
+  expect((await page.request.put(`${API}/workflow-fetch-hosts`, { data: { hosts: [] } })).status()).toBe(403);
+});

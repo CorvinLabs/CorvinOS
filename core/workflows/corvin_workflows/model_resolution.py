@@ -272,7 +272,7 @@ def validate_node_model(value: Any, deps: Any = None) -> None:
 # there is no node-level model to honour (ADR-2308 scope). Types registered by a plugin are not
 # listed: their fields are theirs.
 NO_MODEL_TYPES = frozenset({"delegation_loop", "deliver", "code", "merge", "answer", "ask_human",
-                            "approval", "peer_agent"})
+                            "approval", "peer_agent", "fetch"})
 
 
 def in_scope(node: dict[str, Any]) -> bool:

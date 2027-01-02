@@ -100,6 +100,7 @@ import { WorkflowComposer, type WorkflowComposerHandle } from "@/components/work
 import { NodeSpecEditor } from "@/components/workflows/NodeSpecEditor";
 import { ReadinessPanel } from "@/components/workflows/ReadinessPanel";
 import { VerifyPanel } from "@/components/workflows/VerifyPanel";
+import { FetchHostsPanel } from "@/components/workflows/FetchHostsPanel";
 import { NODE_PALETTE, nextNodeId, type PaletteEntry, type PeerTarget } from "@/lib/workflow-node-types";
 import { listPeerAgents } from "@/lib/api/federation";
 import { firstChoice, peerChoices } from "@/lib/peer-agent-choices";
@@ -191,6 +192,7 @@ const NODE_TYPE_COLOR: Record<string, string> = {
   route: "hsl(38 90% 60%)",      // amber — branching, same family as condition
   answer: "hsl(142 60% 44%)",    // emerald — same family as deliver
   ask_human: "hsl(38 85% 55%)",  // amber — same family as approval
+  fetch: "hsl(199 80% 55%)",      // blue — reads data, no model
   peer_agent: "hsl(262 52% 60%)",  // violet — same family as delegation_loop (hands work to another agent)
 };
 
@@ -205,6 +207,7 @@ const NODE_TYPE_ICON: Record<string, string> = {
   answer: "💬",
   ask_human: "🙋",
   peer_agent: "🤝",
+  fetch: "🌐",
   agent: "→",
 };
 
@@ -2641,6 +2644,8 @@ export function WorkflowEditorPage() {
   const [chatOpen, setChatOpen] = React.useState(() => readPref(CHAT_OPEN_KEY) !== "0");
   const [composerSlot, setComposerSlot] = React.useState<HTMLDivElement | null>(null);
   const toggleSide = (next: boolean) => { storePref(CHAT_OPEN_KEY, next ? "1" : "0"); setChatOpen(next); };
+  // A finished run opens Output - unless the operator chose another tab while it ran.
+  const choseTabRef = React.useRef(false);
   const showChatTab = React.useCallback(() => setSideTab("chat"), []);
   const showSide = (tab: typeof sideTab) => { setSideTab(tab); toggleSide(true); };
 
@@ -2734,7 +2739,7 @@ export function WorkflowEditorPage() {
     } else if (evt.type === "run_completed") {
       if (!evt.ok) setRunError(evt.error ?? (evt.synthetic ? "The synthetic check failed." : "The run failed."));
       void qc.invalidateQueries({ queryKey: ["workflow-runs", wid] });
-      if (!evt.dry_run) showSide("output");
+      if (!evt.dry_run && !choseTabRef.current) showSide("output");
       return "ended";
     }
     return undefined;
@@ -2776,6 +2781,7 @@ export function WorkflowEditorPage() {
   };
 
   const resetRunUi = () => {
+    choseTabRef.current = false;
     setIsRunning(true);
     setRunError(null);
     setNodeStates({});
@@ -3101,7 +3107,7 @@ export function WorkflowEditorPage() {
           {chatOpen && (
             <div role="tablist" aria-label="Side bar" className="flex flex-wrap gap-1">
               {([["chat", "Chat"], ["node", "Node"], ["io", "I/O"], ["output", "Output"], ["ready", "Ready"], ["explain", "Explain"]] as const).map(([id, label]) => (
-                <button key={id} role="tab" aria-selected={sideTab === id} onClick={() => setSideTab(id)}
+                <button key={id} role="tab" aria-selected={sideTab === id} onClick={() => { choseTabRef.current = true; setSideTab(id); }}
                   data-testid={`inspector-tab-${id}`}
                   className={cn("border-b-2 px-2 py-1 text-xs", sideTab === id ? "border-accent text-accent" : "border-transparent")}>
                   {label}
@@ -3142,6 +3148,7 @@ export function WorkflowEditorPage() {
               <RunOutputs wid={wid!} csrf={session!.csrf_token} />
             ) : sideTab === "ready" ? (
               <>
+                <FetchHostsPanel yaml={yaml} csrf={session!.csrf_token} />
                 <VerifyPanel wid={wid!} csrf={session!.csrf_token} />
                 <ReadinessPanel wid={wid!} csrf={session!.csrf_token} phase={phase} onPhaseChange={setPhase} />
               </>

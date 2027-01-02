@@ -413,6 +413,16 @@ export async function getReadiness(wid: string): Promise<ReadinessReport> {
   return api(`/workflows/${encodeURIComponent(wid)}/readiness`);
 }
 
+// ── Web access of fetch steps ───────────────────────────────────────────────
+
+export async function getFetchHosts(): Promise<{ hosts: string[] }> {
+  return api("/workflow-fetch-hosts");
+}
+
+export async function putFetchHosts(hosts: string[], csrf: string): Promise<{ hosts: string[] }> {
+  return api("/workflow-fetch-hosts", { method: "PUT", csrf, body: { hosts } });
+}
+
 // ── Verify (real trial run, reviewers, repairs) ─────────────────────────────
 
 export interface VerifyState {

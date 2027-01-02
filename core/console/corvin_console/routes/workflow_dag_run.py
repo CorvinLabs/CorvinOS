@@ -34,7 +34,7 @@ from typing import Any, AsyncIterator, Callable
 _log = logging.getLogger(__name__)
 
 # Node types the console's own executor does not implement (see workflows._stream_run).
-DAG_ONLY_TYPES = frozenset({"code", "merge", "route", "answer", "ask_human", "approval", "peer_agent"})
+DAG_ONLY_TYPES = frozenset({"code", "merge", "route", "answer", "ask_human", "approval", "peer_agent", "fetch"})
 
 _MAX_OUTPUT_CHARS = 50_000
 _TERMINAL_EVENTS = frozenset({"run_completed", "error"})

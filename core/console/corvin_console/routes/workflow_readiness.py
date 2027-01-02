@@ -116,6 +116,39 @@ def audit_report(tenant_id: str, sid_fingerprint: str, wid: str, report) -> None
     )
 
 
+@router.get("/workflow-fetch-hosts")
+def get_fetch_hosts(rec: Annotated[session_auth.SessionRecord, Depends(require_session)]) -> dict[str, Any]:
+    """The hosts ``fetch`` steps of this tenant may read from."""
+    from corvin_workflows.fetch import allowed_hosts  # noqa: PLC0415
+
+    return {"hosts": allowed_hosts(rec.tenant_id)}
+
+
+@router.put("/workflow-fetch-hosts")
+def put_fetch_hosts(
+    body: dict[str, Any],
+    rec: Annotated[session_auth.SessionRecord, Depends(require_csrf)],
+) -> dict[str, Any]:
+    """Replace the allowlist. An operator action in the console; no workflow or agent can call it."""
+    from corvin_workflows.fetch import allowed_hosts, save_allowed_hosts  # noqa: PLC0415
+
+    hosts = body.get("hosts")
+    if set(body) != {"hosts"} or not isinstance(hosts, list) or not all(isinstance(h, str) for h in hosts):
+        raise HTTPException(http_status.HTTP_400_BAD_REQUEST, "expected {'hosts': [name, ...]}")
+    before = set(allowed_hosts(rec.tenant_id))
+    try:
+        after = save_allowed_hosts(rec.tenant_id, hosts)
+    except ValueError as exc:
+        raise HTTPException(http_status.HTTP_400_BAD_REQUEST, str(exc)) from exc
+    for host in sorted(set(after) - before):
+        console_audit.action_performed(tenant_id=rec.tenant_id, sid_fingerprint=rec.sid_fingerprint,
+                                       action="workflow.fetch_host_allowed", target_kind="host", target_id=host)
+    for host in sorted(before - set(after)):
+        console_audit.action_performed(tenant_id=rec.tenant_id, sid_fingerprint=rec.sid_fingerprint,
+                                       action="workflow.fetch_host_removed", target_kind="host", target_id=host)
+    return {"hosts": after}
+
+
 @router.get("/workflows/{wid}/readiness")
 def get_readiness(
     wid: str,

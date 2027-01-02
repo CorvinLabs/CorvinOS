@@ -237,8 +237,19 @@ def _shims(stubs: dict[str, dict[str, Any]]) -> dict[str, Any]:
         out.update({k: v for k, v in override.items() if k != "__raise__"})
         return out
 
+    def fetch(*, node, engine, state, inputs, audit):
+        # Nothing is requested: the step is validated (R10) and answers what the acceptance case stored for it.
+        audit("synthetic.fetch", node_id=node["id"])
+        override = stubs.get(node["id"])
+        if override is not None:
+            return dict(override)
+        fields = {name: None for name in node.get("select") or {}}
+        if isinstance(node.get("items_from"), str):
+            return {"fetched": True, "rows": [], "count": 0, "failed": []}
+        return {"fetched": True, "text": "synthetic page", "data": {}, **fields}
+
     return {"deliver": deliver, "answer": answer, "ask_human": ask_human, "approval": approval,
-            "peer_agent": peer_agent}
+            "peer_agent": peer_agent, "fetch": fetch}
 
 
 # ---------------------------------------------------------------------------

@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+### Added — Workflows: a `fetch` step reads web data without a model (2027-01-02)
+- One address or one per entry of a list (up to 600), https only, only to hosts allowed under Ready → Web access. All S&P 500 price series take about 20 seconds.
+
 ### Added — Workflows: steps can use the OS resources they declare (2027-01-01)
 - `resources:` on agent and fan_out steps: web, data, knowledge, artifacts, storage, forge, skills. Everything else stays denied.
 - `tools:`, `forge_tools:` and `skills:` now work; before, the CLI was never allowed to call them. Such steps run on the DAG engine, so they have web access only with `resources: [web]`.

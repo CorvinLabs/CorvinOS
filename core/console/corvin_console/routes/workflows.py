@@ -5235,7 +5235,19 @@ Connectors that are connected here (field 'tools: [id]'): {connectors}
 Registered data sources (use resource 'data' and name the source in the instructions): {datasources}
 'web' may not be combined with, or follow, a step that reads data, knowledge, storage, artifacts, skills
 or a connector. Fetching many series from the web is not possible; say so instead of planning it.
-A 'code' step runs sandboxed Python without network for exact calculations:
+A 'fetch' step reads public web data without a model, over https GET - one address, or one per entry of a list (up to
+600). Use it for tables, APIs and time series; web research by an agent is only for reading and judging a few pages.
+Hosts the operator has allowed: {fetch_hosts}. Another host may be planned; say that it must be allowed first.
+    - id: prices
+      type: fetch
+      depends_on: [list_step]
+      url: "https://query1.finance.yahoo.com/v8/finance/chart/{{item}}?range=1y&interval=1d"
+      items_from: list_step.tickers          # omit for a single address
+      format: json                           # or text (an HTML or CSV page, parse it in a code step)
+      select: {{close: chart.result.0.indicators.quote.0.close}}   # json only: keep just what is needed
+A single fetch returns the selected fields (or 'data' / 'text'); with items_from it returns 'rows' (each with 'item'
+and the selected fields), 'count' and 'failed'. Always let a code step reduce fetched data before an agent reads it.
+A 'code' step runs sandboxed Python (standard library only) without network for exact calculations:
     - id: compute
       type: code
       language: python3
@@ -5254,7 +5266,7 @@ If the request cannot be done with this, output only one line: GAP: <what is mis
 for delivery and named the channel.
 
 STRICT RULES — violations will break the system:
-- Only these node types: agent | fan_out | delegation_loop | deliver | approval | code | merge
+- Only these node types: agent | fan_out | delegation_loop | deliver | approval | code | merge | fetch
 - agent must always be: assistant
 - ALL nodes require depends_on (list, may be empty)
 - ALL nodes require instructions (one clear sentence describing what this step does)
@@ -5364,11 +5376,23 @@ def _grant_note(graph: list[dict[str, Any]]) -> str:
     for n in graph:
         spec = n.get("spec") or n
         grants = [str(x) for key in ("resources", "tools", "forge_tools", "skills") for x in (spec.get(key) or [])]
+        if spec.get("type") == "fetch":
+            grants.append(f"reads {str(spec.get('url', '')).split('/')[2] if '//' in str(spec.get('url', '')) else '?'}")
         if spec.get("type") == "deliver":
             grants.append(f"sends to {(spec.get('config') or {}).get('channel', '?')}")
         if grants:
             lines.append(f"- {spec.get('id')}: {', '.join(grants)}")
     return ("\n\nAccess this draft asks for:\n" + "\n".join(lines)) if lines else ""
+
+
+def _fetch_hosts(tenant_id: str | None) -> list[str]:
+    if not tenant_id:
+        return []
+    try:
+        from corvin_workflows.fetch import allowed_hosts  # noqa: PLC0415
+        return allowed_hosts(tenant_id)
+    except Exception:  # noqa: BLE001 - no workflow package
+        return []
 
 
 def _datasource_names(tenant_id: str | None) -> list[str]:
@@ -5439,7 +5463,7 @@ def _generate_awp_yaml(chat: list[dict[str, Any]], user_msg: str, wid: str,
     except Exception:  # noqa: BLE001 - no workflow package: plan without resources
         resources = "  (none)"
     prompt = _AWP_YAML_PROMPT.format(
-        history=history, resources=resources, current=_current_block(current_yaml, findings),
+        history=history, resources=resources, fetch_hosts=", ".join(_fetch_hosts(tenant_id)) or "none yet", current=_current_block(current_yaml, findings),
         connectors=", ".join(_get_connected_connector_ids(tenant_id or "")) or "none",
         datasources=", ".join(_datasource_names(tenant_id)) or "none",
     )
