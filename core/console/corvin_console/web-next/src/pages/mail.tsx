@@ -104,6 +104,7 @@ export function MailPage() {
   const [query, setQuery] = React.useState("");
   const [limit, setLimit] = React.useState(50);
   const [uid, setUid] = React.useState<number | null>(null);
+  const [validity, setValidity] = React.useState(0); // the folder numbering the open mail was listed with
   const [draftId, setDraftId] = React.useState<string | null>(null);
   const [draftVersion, setDraftVersion] = React.useState(0);
   const [day, setDay] = React.useState("");
@@ -123,9 +124,8 @@ export function MailPage() {
     queryKey: ["mail", "messages", id, folder, query, limit], queryFn: () => api.messages(id, folder, query, limit),
     enabled: !!id && tab === "mail", refetchInterval: 60_000, retry: false,
   });
-  const validity = list.data?.validity ?? 0;
   const open = useQuery({
-    queryKey: ["mail", "message", id, folder, uid], queryFn: () => api.message(id, folder, uid!, validity),
+    queryKey: ["mail", "message", id, folder, uid, validity], queryFn: () => api.message(id, folder, uid!, validity),
     enabled: !!id && uid !== null, retry: false, staleTime: 60_000,
   });
   const drafts = useQuery({ queryKey: ["mail", "drafts"], queryFn: api.drafts, refetchInterval: 4000, enabled: setup.isSuccess, retry: false });
@@ -236,7 +236,7 @@ export function MailPage() {
                     {list.data && !list.data.items.length && <li className="p-3 text-xs text-muted-foreground">{query ? "Nothing found." : "This folder is empty."}</li>}
                     {(list.data?.items ?? []).map((m) => (
                       <li key={m.uid}>
-                        <button onClick={() => { setUid(m.uid); setDraftId(null); }} className={cn("block w-full border-b border-border px-3 py-2 text-left", uid === m.uid && !draftId ? "bg-accent/15" : "hover:bg-muted")}>
+                        <button onClick={() => { setUid(m.uid); setValidity(list.data?.validity ?? 0); setDraftId(null); }} className={cn("block w-full border-b border-border px-3 py-2 text-left", uid === m.uid && !draftId ? "bg-accent/15" : "hover:bg-muted")}>
                           <span className="flex items-baseline gap-2"><span className={cn("min-w-0 flex-1 truncate text-xs", !m.seen && "font-semibold")}>{who(m.from)}</span><span className="shrink-0 text-[11px] text-muted-foreground">{when(m.date)}</span></span>
                           <span className={cn("flex items-center gap-1 text-xs", m.seen ? "text-muted-foreground" : "font-medium")}>
                             {!m.seen && <span aria-label="Unread" className="h-1.5 w-1.5 shrink-0 rounded-full bg-accent" />}

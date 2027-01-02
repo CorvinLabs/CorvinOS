@@ -350,6 +350,7 @@ _BASE_ENV_ALLOWLIST: frozenset[str] = frozenset({
     "CORVIN_TENANT_ID",
     "CORVIN_CALLER_PERSONA",
     "CORVIN_CHANNEL_ID",
+    "CORVIN_SENDER_ROLE",
     # Layer 30 — Forge / SkillForge env-floor (ADR-0022).
     "CORVIN_DELEGATE_INJECT_SKILLS",
     "CORVIN_DELEGATE_INJECT_SKILLS_UNGRADED",
